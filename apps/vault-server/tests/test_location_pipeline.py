@@ -24,6 +24,12 @@ def run(deps, clock, events):
     return deps.records.get("1a2b3c4d")
 
 
+def _say(deps, text, hour=7, minute=45):
+    day = deps.conversations_dir / "2026-11-13"
+    day.mkdir(parents=True, exist_ok=True)
+    (day / "156175834.md").write_text(f"---\ntype: conversation\n---\n\n### {hour:02d}:{minute:02d} [user]\n{text}\n")
+
+
 def loop_without_stops():
     return Track(t(13, 7, 40)).stay(10).walk_to(250).walk_to(0).stay(5)
 
@@ -32,14 +38,33 @@ def loop_with_a_stop():
     return Track(t(13, 10, 0)).stay(10).walk_to(700).stay(6).walk_to(0).stay(5)
 
 
-def test_routine_loop_asks_and_gets_an_arrival_message(tmp_path):
+def test_routine_loop_is_named_from_the_guess_and_waits_for_you(tmp_path):
+    # 2026-12-02: "don't approve automatically", not "don't name".
     model = FakeModel({"trip": [guess("x", history_id="h1")]})
     deps, clock = make_deps(tmp_path, model)
     seed_dog_walk_labels(deps.labels_dir)
     rec = run(deps, clock, events_for(loop_without_stops()))
-    assert rec["purpose"] is None and rec["closed"] is True
-    assert rec["trip_question"]["options"][0]["name"] == "Dog walk"
+    assert rec["purpose"]["name"] == "Dog walk" and rec["purpose"]["source"] == "guess"
+    assert rec["closed"] is True and not rec.get("confirmed")
+    assert rec["trip_question"]["options"] == []          # nothing else to offer
+    block = deps.events.get_events("2026-11-13")[0]
+    assert block["name"] == "Dog walk" and block["proposed"] is True
     assert [i["kind"] for i in deps.outbox.serve()] == ["arrival"]
+
+
+def test_the_other_guesses_stay_as_buttons(tmp_path):
+    model = FakeModel({"trip": [guess("Dog walk", cites=["c1"]), guess("Errand", "plausible", cites=["c1"])]})
+    deps, clock = make_deps(tmp_path, model)
+    _say(deps, "going out")
+    rec = run(deps, clock, events_for(loop_without_stops()))
+    assert rec["purpose"]["name"] == "Dog walk"
+    assert [o["name"] for o in rec["trip_question"]["options"]] == ["Errand"]
+
+
+def test_no_guess_still_asks(tmp_path):
+    deps, clock = make_deps(tmp_path, FakeModel({"trip": []}))
+    rec = run(deps, clock, events_for(loop_without_stops()))
+    assert rec["purpose"] is None and rec["trip_question"] is not None
 
 
 def test_unknown_stop_asks_once(tmp_path):
@@ -145,10 +170,30 @@ def test_a_stop_answer_names_it_and_learns_the_place(tmp_path):
     run(deps, clock, events_for(loop_with_a_stop()))
     apply_answer("1a2b3c4d", "s1", "Sauna", "Sauna on Ben Yehuda", deps)
     rec = deps.records.get("1a2b3c4d")
-    # Naming a stop does not confirm why the trip happened (final review I-10).
-    assert rec["stops"]["s1"]["status"] == "named" and rec["confirmed"] is False
+    # What you did there is the trip's; where is the stop's (2026-12-02).
+    assert rec["purpose"] == {"name": "Sauna", "destination": None, "source": "stop_answer"}
+    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "Sauna on Ben Yehuda"
     assert "stop:s1" in rec["blocks"]
     assert any(p.name == "Sauna on Ben Yehuda" and p.lat for p in load_places(deps.places_path))
+
+
+def test_a_stop_answer_without_a_place_names_only_the_stop(tmp_path):
+    deps, clock = make_deps(tmp_path)
+    run(deps, clock, events_for(loop_with_a_stop()))
+    apply_answer("1a2b3c4d", "s1", "Band practice", None, deps)
+    rec = deps.records.get("1a2b3c4d")
+    # Naming a stop does not confirm why the trip happened (final review I-10).
+    assert rec["stops"]["s1"]["name"] == "Band practice" and rec["confirmed"] is False
+    assert (rec["purpose"] or {}).get("source") != "stop_answer"
+
+
+def test_a_stop_answer_never_overrides_your_trip_answer(tmp_path):
+    deps, clock = make_deps(tmp_path)
+    run(deps, clock, events_for(loop_with_a_stop()))
+    apply_answer("1a2b3c4d", None, "Errands", None, deps)
+    apply_answer("1a2b3c4d", "s1", "Coffee", "Café Xoho", deps)
+    rec = deps.records.get("1a2b3c4d")
+    assert rec["purpose"]["name"] == "Errands" and rec["stops"]["s1"]["name"] == "Coffee"
 
 
 def test_a_trip_answer_sets_the_purpose(tmp_path):

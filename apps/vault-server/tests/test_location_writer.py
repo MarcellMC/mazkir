@@ -160,6 +160,38 @@ def test_big_disagreement_is_reported_not_written(store):
     assert e["end_time"] == "2026-11-06T10:20:00"
 
 
+def _written_at(events, day, event_id, when):
+    events.update_event(date=day, event_id=event_id, updates={"created_at": when})
+
+
+def test_a_plan_takes_the_times_location_saw(store):                       # band practice, 2 Dec
+    events, _ = store
+    e = events.create_event(date="2026-11-06", name="Dog walk", start_time="2026-11-06T09:00:00",
+                            end_time="2026-11-06T10:00:00")
+    _written_at(events, "2026-11-06", e["id"], "2026-11-04T15:13:48+02:00")          # scheduled two days ahead
+    rec = apply(record(t(6, 9, 20), t(6, 10, 40), purpose=WALK), store)
+    [block] = events.get_events("2026-11-06")
+    assert block["start_time"].startswith("2026-11-06T09:20") and block["end_time"].startswith("2026-11-06T10:40")
+    assert rec["merged"]["trip"]["disagree"] is None
+    assert set(rec["merged"]["trip"]["filled"]) == {"start_time", "end_time"}     # waits for ✓, restorable on ✕
+
+
+def test_a_block_logged_after_the_fact_keeps_your_times(store):
+    events, _ = store
+    e = events.create_event(date="2026-11-06", name="Dog walk", start_time="2026-11-06T09:45:00",
+                            end_time="2026-11-06T10:20:00")
+    _written_at(events, "2026-11-06", e["id"], "2026-11-06T10:30:00+02:00")
+    rec = apply(record(t(6, 9, 45), t(6, 10, 38), purpose=WALK), store)
+    assert rec["merged"]["trip"]["disagree"] == {"field": "end_time", "location_value": "10:38"}
+
+
+def test_a_guessed_destination_keeps_the_trip_one_block():                  # 2 Dec: one trip, stops inside
+    stops = [stop("s1", t(7, 8, 0), t(7, 8, 20))]
+    rec = record(t(7, 7, 54), t(7, 8, 30), stops, purpose={"name": "Dog walk", "destination": "Dog park",
+                                                           "source": "guess"}, named={"s1": ("Dog park", "Dog park")})
+    assert [s.part for s in plan_blocks(rec, [])] == ["trip", "stop:s1"]
+
+
 def test_a_short_stated_block_does_not_swallow_a_trip(store):             # I-11
     events, _ = store
     events.create_event(date="2026-11-06", name="Phone call", start_time="2026-11-06T10:00:00",
@@ -325,7 +357,7 @@ def test_a_pinned_part_dropped_from_the_plan_is_kept(store):             # I-6e
 
 # --- legs only while moving (spec §6) ------------------------------------------
 
-TRAVEL = {"name": "Coffee", "destination": "Gan Meir", "source": "guess"}
+TRAVEL = {"name": "Coffee", "destination": "Gan Meir", "source": "answer"}
 
 
 def _three_stops(s2_end):

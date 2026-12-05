@@ -17,6 +17,8 @@ export interface ReceiptLine {
   reason: string;
   status: string;
   buttons: ReceiptButton[];
+  /** 1 for a line drawn under the one above it (a trip's stops). */
+  depth?: number;
 }
 
 export interface Receipt {

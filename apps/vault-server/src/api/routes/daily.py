@@ -39,6 +39,9 @@ class DailyBlock(BaseModel):
     # Started and not yet ended (a trip's stop, an open block): drawn up to
     # now, or to 24:00 on an earlier day, and carried from yesterday's file.
     ongoing: bool = False
+    # The location trip this block is part of: {id, part}, part "trip" for the
+    # trip's own block. The bot draws a trip's stops and legs under it.
+    trip: dict | None = None
 
 
 class GapProposal(BaseModel):
@@ -351,6 +354,8 @@ def _build_blocks_and_coverage(
                 f"{habit.get('completions_today', 0)}/{target}" if target else None
             ),
             ongoing=bool(e.get("_ongoing")),
+            trip=({"id": e["trip"].get("id"), "part": e["trip"].get("part")}
+                  if isinstance(e.get("trip"), dict) else None),
         ))
         all_intervals.append((start, end))
         if state == "approved":

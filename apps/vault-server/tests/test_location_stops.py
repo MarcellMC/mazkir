@@ -68,6 +68,29 @@ def test_a_strong_guess_about_the_place_is_offered_not_named(tmp_path):
     assert rec["stops"]["s1"]["options"][0] == {"name": "Coffee with Dana", "destination": "Café", "osm": None}
 
 
+def test_a_guess_naming_a_place_of_yours_somewhere_else_is_not_offered(tmp_path):
+    # 2 Dec: band practice, 160 m from home, was offered "Dog walk · Dog park Electra".
+    from src.services.fast_lane.places import learn_place
+    deps, clock = make_deps(tmp_path)
+    learn_place(deps.places_path, "Dog park", HOME[0], HOME[1], 20.0)       # 700 m from the stop
+    _say(deps, "out for a bit")
+    deps.claude.by_subject = {"stop": [guess("Dog walk", cites=["c1"], destination="Dog park"),
+                                       guess("Coffee", "plausible", cites=["c1"], destination="Café")]}
+    rec = run(deps, clock, events_for(walk_with_a_stop())[:2])
+    assert [o["name"] for o in rec["stops"]["s1"]["options"]] == ["Coffee"]
+
+
+def test_history_is_never_a_button_at_a_stop(tmp_path):
+    # 2 Dec: "Dog walk" offered at a 4 am stop 22 km from home, from history alone.
+    deps, clock = make_deps(tmp_path)
+    seed_dog_walk_labels(deps.labels_dir)
+    for f in deps.labels_dir.glob("*.json"):
+        f.write_text(f.read_text().replace('"destination": null', '"destination": "Dog park"'))
+    deps.claude.by_subject = {"stop": []}
+    rec = run(deps, clock, events_for(walk_with_a_stop())[:2])
+    assert rec["stops"]["s1"]["status"] == "asked" and rec["stops"]["s1"]["options"] == []
+
+
 def test_a_stop_left_unanswered_stays_unnamed_with_no_block(tmp_path):
     deps, clock = make_deps(tmp_path)
     deps.vault.read_daily_note.return_value = {"content": "- [ ] coffee with Dana\n"}
@@ -175,7 +198,7 @@ def test_a_guess_takes_your_habits_name(tmp_path):
     _say(deps, "Dog walking")
     deps.claude.by_subject = {"trip": [guess("Dog walking", cites=["c1"])]}
     rec = run(deps, clock, events_for(Track(t(13, 16, 0)).stay(10).walk_to(250).walk_to(0).stay(5)))
-    assert rec["trip_question"]["options"][0]["name"] == "Dog Walk"
+    assert rec["purpose"]["name"] == "Dog Walk"
 
 
 def test_your_history_name_wins_over_the_habit_name(tmp_path):
@@ -185,7 +208,7 @@ def test_your_history_name_wins_over_the_habit_name(tmp_path):
     _say(deps, "Dog walking")
     deps.claude.by_subject = {"trip": [guess("dog walks", cites=["c1"])]}
     rec = run(deps, clock, events_for(Track(t(13, 16, 0)).stay(10).walk_to(250).walk_to(0).stay(5)))
-    assert rec["trip_question"]["options"][0]["name"] == "Dog walk"
+    assert rec["purpose"]["name"] == "Dog walk"
 
 
 def test_an_answer_naming_the_trip_takes_the_usual_name_but_nothing_else_changes(tmp_path):

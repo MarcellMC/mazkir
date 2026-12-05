@@ -311,6 +311,10 @@ class EventsService:
             "assets": None,
             "tokens_earned": 0,
             "logical_id": logical_id,
+            # When it was written, so a block made ahead of its time (a plan)
+            # can be told from one logged after the fact: location corrects a
+            # plan's times, never a fact you stated (location writer, _merge).
+            "created_at": _dt.now().astimezone().isoformat(timespec="seconds"),
         }
 
         if photo_path:

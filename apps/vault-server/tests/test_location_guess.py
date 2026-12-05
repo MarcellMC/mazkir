@@ -85,3 +85,13 @@ def test_describe_names_a_known_place():
     trip = trip_with_stop(place_id="gan-meir")
     text = describe_trip(trip, trip.stops[0], [Place("gan-meir", "Gan Meir")], t(10, 10, 28), TZ)
     assert "Gan Meir" in text and "Stopped since 10:24 (4 min)" in text
+
+
+def test_a_guess_citing_an_address_keeps_its_purpose_but_not_the_address():
+    # 2 Dec: "Band practice" at a friend's address was dropped whole.
+    address = SimpleNamespace(group="address", label="Fein 5", osm="n1", kind="address")
+    lines = [ContextLine("c1", "block", "Band practice 10:00–14:00")]
+    payload = {"guesses": [{**g("Band practice", cites=["c1"], destination="Fein 5"), "map_id": "m1"}]}
+    kept, dropped = guess("trip", "…", [], lines, Fake(payload), map_places=[address], **KW)
+    assert [(k.purpose, k.destination, k.osm) for k in kept] == [("Band practice", None, None)]
+    assert dropped == []

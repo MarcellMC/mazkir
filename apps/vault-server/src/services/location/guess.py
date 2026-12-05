@@ -231,8 +231,15 @@ def guess(subject: str, trip_text: str, history: list[HistoryCandidate], lines: 
                 dropped.append({"purpose": purpose, "reason": "unknown map id"})
                 continue
             if place.group != "place":
-                # A street is context, never an answer: one tap would make it a place of yours.
-                dropped.append({"purpose": purpose, "reason": "cites an address"})
+                # A street is context, never an answer: one tap would make it a
+                # place of yours. The guess itself may still be good (2026-12-02:
+                # "Band practice" at a friend's address), so it stands on the
+                # context lines it cites, without the address as its place.
+                if purpose and cites and all(c in line_ids for c in cites):
+                    kept.append(Guess(purpose, likelihood, None, cites,
+                                      None if destination == place.label else destination))
+                else:
+                    dropped.append({"purpose": purpose, "reason": "cites an address"})
                 continue
             kept.append(Guess(purpose or place.label, likelihood, None, cites, destination or place.label,
                               mid, place.osm))

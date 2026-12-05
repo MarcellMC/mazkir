@@ -29,7 +29,9 @@ from typing import Any, Callable
 
 from opentelemetry.trace import Status, StatusCode
 
-from src.services.fast_lane.places import PAUSE_KIND, add_pause_spot, learn_place, load_places, nearest
+from src.services.fast_lane.places import (PAUSE_KIND, add_pause_spot, learn_place, load_places, match_place,
+                                           nearest)
+from src.services.geo import haversine_m
 from src.services.location.context import gather_context
 from src.services.location.decide import Decision, Option, decide
 from src.services.location.edits import _settle_legs, absorb_added, trip_of, window_end
@@ -189,7 +191,11 @@ def _on_stopped(rec: dict, ev: TrackerEvent, deps: TripDeps, places) -> None:
     # live then. It waits for the arrival message as a ? line with the same
     # options (spec §5): the same question, asked once, at home.
     fresh = (deps.now() - ev.ts) <= STALE_QUESTION
-    d = decide(guesses, history, known_place=known, may_ask=True,
+    if base_stop is not None:
+        guesses = _here_only(guesses, base_stop, places, dropped)
+    # History is what you did on other trips: context for the model, never a
+    # button at a stop (2026-12-02: "Dog walk" offered at 4 am, 22 km away).
+    d = decide(guesses, [], known_place=known, may_ask=True,
                at_stop=True, map_options=map_options)
     if d.action == "name":
         info.update(status="named", name=d.name, place=d.destination or (known.name if known else None))
@@ -207,6 +213,23 @@ def _on_stopped(rec: dict, ev: TrackerEvent, deps: TripDeps, places) -> None:
         deps.records.save(rec)
         deps.outbox.add("question", receipt, rec["id"], key=question_key(rec["id"], sid))
     _log(deps, ev.kind, rec, sid, history, guesses, dropped, d, extra={"map": info.get("map") or []})
+
+
+ELSEWHERE_SLACK_M = 50.0
+
+
+def _here_only(guesses: list[Guess], stop, places, dropped: list) -> list[Guess]:
+    """Drop a guess naming a place of yours that is somewhere else: this stop is not there."""
+    kept = []
+    for g in guesses:
+        place = match_place(g.destination, places) if g.destination else None
+        if (place is not None and place.lat is not None and place.lng is not None
+                and haversine_m(stop.lat, stop.lng, place.lat, place.lng)
+                > (place.radius_m or 0.0) + ELSEWHERE_SLACK_M):
+            dropped.append({"purpose": g.purpose, "reason": f"{place.name} is elsewhere"})
+            continue
+        kept.append(g)
+    return kept
 
 
 def _map(stop, deps: TripDeps):
@@ -274,9 +297,35 @@ def close_trip(rec: dict, deps: TripDeps, places, event: str = "BACK_HOME") -> N
     trip = trip_of(rec)
     guesses, dropped, history = _guess("trip", trip, None, deps, places)
     d = decide(guesses, history, known_place=None, may_ask=True)
-    if d.action == "ask":
+    best = _best_guess(guesses, history)
+    if best is not None:
+        # Named from the best guess, never approved (2026-12-02, the user's
+        # rule: "don't approve automatically", not "don't name"). The other
+        # options stay as buttons; ✓ approves, ✎ or a reply corrects.
+        rec["purpose"] = {"name": best.name, "destination": best.destination, "source": "guess"}
+        rest = [o for o in d.options if name_key(o.name) != name_key(best.name)]
+        rec["trip_question"] = {"options": [o.to_dict() for o in rest], "asked_at": deps.now().isoformat(),
+                                "guessed": True}
+        _apply(rec, deps, places)
+        d = Decision("name", best.name, best.destination, tuple(rest), reason="best guess, pending")
+    elif d.action == "ask":
         rec["trip_question"] = {"options": [o.to_dict() for o in d.options], "asked_at": deps.now().isoformat()}
     _log(deps, event, rec, None, history, guesses, dropped, d)
+
+
+HISTORY_NAMES = 0.75                   # a history candidate this good names a trip with no live guess
+
+
+def _best_guess(guesses: list[Guess], history) -> Option | None:
+    """What the trip most likely was: a strong guess, then a plausible one, then history that fits well."""
+    for level in ("strong", "plausible"):
+        g = next((g for g in guesses if g.likelihood == level), None)
+        if g is not None:
+            return Option(g.purpose, g.destination)
+    top = next(iter(history), None)
+    if top is not None and top.score >= HISTORY_NAMES:
+        return Option(top.purpose, top.destination)
+    return None
 
 
 def _apply(rec: dict, deps: TripDeps, places) -> None:
@@ -454,6 +503,14 @@ def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str |
             add_pause_spot(deps.places_path, stop.lat, stop.lng, stop.spread_m)
             info.update(status="unnamed", name=None, place=None)
         else:
+            own = rec.get("purpose") or {}
+            if place and purpose and name_key(purpose) != name_key(place) and own.get("source") in (None, "guess"):
+                # "Dog walk" at Dog park Electra: the activity is the trip's,
+                # the place is the stop's (2026-12-02).
+                rec["purpose"] = {"name": purpose, "destination": None, "source": "stop_answer"}
+                rec["confirmed"] = True
+                rec.pop("trip_question", None)
+                purpose = place
             info.update(status="named", name=purpose, place=place)
             info.pop("street", None)
             if place and street_named(deps.map_index, place, stop.lat, stop.lng):
