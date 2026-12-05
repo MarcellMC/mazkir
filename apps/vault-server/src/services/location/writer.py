@@ -46,6 +46,8 @@ DISAGREE = dt.timedelta(minutes=15)
 MERGE_OVERLAP = 0.5
 _MODE_WORDS = {"walk": "Walk", "ride": "Ride", "vehicle": "Drive"}
 _HUMAN = ("manual", "photo")
+GUESSED = ("guess", "stop_answer")      # purpose sources that are not your words about the whole trip
+PLAN_LEAD = dt.timedelta(minutes=5)     # a block written this long before it began was a plan
 
 
 @dataclass(frozen=True)
@@ -93,7 +95,9 @@ def plan_blocks(rec: dict[str, Any], places: list[Place]) -> list[BlockSpec]:
     info = rec.get("stops") or {}
     purpose = rec.get("purpose") or None
     named = [(s, info[s.id]) for s in trip.stops if (info.get(s.id) or {}).get("status") == "named"]
-    if purpose and purpose.get("destination"):
+    # A name Mazkir guessed is one trip with its stops inside it (2026-12-02):
+    # only your own words split a trip into legs.
+    if purpose and purpose.get("destination") and purpose.get("source") not in GUESSED:
         return _travel(trip, purpose, named, places)
     return _activity(trip, purpose, named, places)
 
@@ -338,6 +342,14 @@ def _trip_field(rec: dict, part: str) -> dict:
     return {"id": rec["id"], "part": part}
 
 
+def _is_plan(e: dict, zone: ZoneInfo) -> bool:
+    """A block you wrote before it began: scheduled, not reported."""
+    if e.get("intent") == "plan":
+        return True
+    created, start = _parse(e.get("created_at"), zone), _parse(e.get("start_time"), zone)
+    return created is not None and start is not None and created < start - PLAN_LEAD
+
+
 def _merge(rec: dict, spec: BlockSpec, day: str, e: dict, previous: dict | None, run_tool, zone) -> dict:
     if previous and previous.get("rejected"):
         return previous                        # you said ✕: location fills nothing here again
@@ -352,7 +364,11 @@ def _merge(rec: dict, spec: BlockSpec, day: str, e: dict, previous: dict | None,
         if value is None:
             continue
         current = _parse(e.get(field), zone)
-        stated = current is not None and (e.get(key) is None or e.get(key) in STATED or field in pinned)
+        # A plan's times were a forecast: what location saw replaces them, as a
+        # proposal until ✓ like anything else location fills (2026-12-02: band
+        # practice planned 10:00–14:00 stayed so while it ran 10:52–15:01).
+        stated = (current is not None and not _is_plan(e, zone) and field not in pinned
+                  and (e.get(key) is None or e.get(key) in STATED)) or (current is not None and field in pinned)
         if stated:
             if abs(current - value) > DISAGREE:
                 disagree = {"field": field, "location_value": value.astimezone(zone).strftime("%H:%M")}

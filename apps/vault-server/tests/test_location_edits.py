@@ -490,9 +490,8 @@ def test_arrival_line_ids_survive_an_edit(tmp_path):                  # finding 
     apply_answer(TRIP, "s2", "Bakery", None, deps)
     sent = rt.render_arrival(TRIP)
     bakery = next(line for line in sent["lines"] if line["text"] == "Bakery")
-    data = bakery["buttons"][0]["data"]                                # trip:<id>:<n>:ok
     apply_edit(TRIP, "add_stop", {"start": "10:37", "end": "10:41", "name": "Kiosk"}, deps)  # a line before it
-    line = data.split(":")[2]
+    line = str(bakery["id"])                                           # what a trip:<id>:<n>:ok tap carries
     out = rt.tap(TRIP, line, "ok")
     rec = deps.records.get(TRIP)
     frag = fragments(rec["blocks"]["stop:s2"])[0]
@@ -999,7 +998,7 @@ def test_a_corrected_proposal_of_the_joined_trip_stays_a_proposal(tmp_path):   #
     part = next(p for p, ref in first["blocks"].items() if ref.get("event_id") == corrected)
     assert e["trip"] == {"id": TRIP, "part": part}
     line = next(x for x in out["receipt"]["lines"] if x["text"] == e["name"])
-    assert line["buttons"] and line["buttons"][0]["data"].endswith(":ok")     # still asks for ✓
+    assert line["glyph"] == "●"                                                # still waits for ✓
     assert_no_event_owned_twice(deps)
 
 

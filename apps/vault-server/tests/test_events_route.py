@@ -487,6 +487,29 @@ class TestSetState:
         assert r.json()["state"] == "approved"
         assert fake.saved["2026-09-10"][0]["state"] == "approved"
 
+    def test_approving_a_trip_approves_the_stops_drawn_under_it(self, monkeypatch):
+        """2026-12-02: one ✓ on the trip settles its stops; another trip and a
+        stop you already dismissed are left alone."""
+        import src.main as main
+        trip = lambda tid, part: {"id": tid, "part": part}
+        fake = self._install(monkeypatch, [
+            {"id": "t1", "name": "Dog walk", "source": "manual", "proposed": True, "trip": trip("aa", "trip")},
+            {"id": "s1", "name": "Dog park", "source": "manual", "proposed": True, "trip": trip("aa", "stop:s1")},
+            {"id": "s2", "name": "Kiosk", "source": "manual", "proposed": True, "state": "dismissed",
+             "trip": trip("aa", "stop:s2")},
+            {"id": "x1", "name": "Other", "source": "manual", "proposed": True, "trip": trip("bb", "stop:s1")},
+        ])
+        monkeypatch.setattr(main, "get_vault", lambda: MagicMock())
+        monkeypatch.setattr(main, "get_calendar", lambda: None)
+        approved = []
+        fake.save_events = lambda date, evts: approved.extend(
+            e["id"] for e in evts if e.get("state") == "approved")
+
+        r = self._client().post("/events/2026-12-02/t1/state", json={"state": "approved"})
+
+        assert r.status_code == 200, r.text
+        assert sorted(set(approved)) == ["s1", "t1"]
+
     # --- a proposal reaches Google only once approved --------------------
 
     _PROPOSAL = {

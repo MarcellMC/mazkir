@@ -61,28 +61,77 @@ def test_arrival_lines_follow_block_state(events):
     b = events.create_event(date="2026-11-10", name="Coffee", start_time="2026-11-10T10:24:00",
                             end_time="2026-11-10T11:00:00", proposed=True)
     events.update_event(date="2026-11-10", event_id=a["id"], updates={"state": "approved"})
+    rec["purpose"] = {"name": "Coffee", "destination": "Café", "source": "answer"}
     rec["blocks"] = {"leg:1": {"date": "2026-11-10", "event_id": a["id"]},
                      "stop:s1": {"date": "2026-11-10", "event_id": b["id"]}}
     r = arrival_receipt(rec, events, TZ)
-    lines = r["lines"]
-    assert [l["glyph"] for l in lines[:2]] == ["✓", "●"]
-    assert lines[0]["buttons"] == []
-    assert [x["label"] for x in lines[1]["buttons"]] == ["✓", "✎"]
-    assert lines[1]["buttons"][1]["data"] == f"block:edit:2026-11-10:{b['id']}"
-    assert lines[1]["when"] == "10:24–11:00"
-    assert [x["data"] for x in lines[-1]["buttons"]] == ["trip:1a2b3c4d:all:ok", "trip:1a2b3c4d:all:no"]
-    assert lines[-1]["detail"] == "trip 1a2b3c4d"
+    head, leg, stop, footer = r["lines"]
+    # The trip on top: ✓ approves all of it; no block of its own, so no ✎.
+    assert head["text"] == "Coffee" and head["glyph"] == "●" and head["depth"] == 0
+    assert [x["data"] for x in head["buttons"]] == ["trip:1a2b3c4d:all:ok"]
+    # Its parts indented under it, in time order; only an open one has ✎.
+    assert [leg["glyph"], stop["glyph"]] == ["✓", "●"] and leg["depth"] == stop["depth"] == 1
+    assert leg["buttons"] == []
+    assert [x["data"] for x in stop["buttons"]] == [f"block:edit:2026-11-10:{b['id']}"]
+    assert stop["when"] == "10:24–11:00"
+    assert [x["data"] for x in footer["buttons"]] == ["trip:1a2b3c4d:all:no"]
+    assert footer["detail"] == "trip 1a2b3c4d"
     assert rec["arrival_lines"] == ["leg:1", "stop:s1"]
 
 
-def test_the_trip_line_says_how_long_and_how_far(events):
+def test_the_trip_line_says_how_far_in_km_and_how_long(events):
     rec = rec_with_stop()
     rec["trip"]["back_at"] = t(10, 13, 6).isoformat()
     rec["trip"]["stops"][0]["end"] = t(10, 12, 0).isoformat()
+    rec["purpose"] = {"name": "Dog walk", "destination": None, "source": "guess"}
     e = events.create_event(date="2026-11-10", name="Dog walk", start_time="2026-11-10T10:16:00",
                             end_time="2026-11-10T13:06:00", proposed=True)
     rec["blocks"] = {"trip": {"date": "2026-11-10", "event_id": e["id"]}}
-    assert arrival_receipt(rec, events, TZ)["lines"][0]["detail"] == "2 h 50 min, 1.1 km, 1 stop"
+    head = arrival_receipt(rec, events, TZ)["lines"][0]
+    assert (head["text"], head["when"], head["detail"]) == ("Dog walk", "10:16–13:06", "1.1 km · 2 h 50 min")
+    assert [x["label"] for x in head["buttons"]] == ["✓", "✎"]
+
+
+def test_a_short_trip_is_still_in_km(events):
+    rec = rec_with_stop()
+    rec["trip"]["distance_m"] = 120.0
+    rec["purpose"] = {"name": "Dog walk", "destination": None, "source": "guess"}
+    assert arrival_receipt(rec, events, TZ)["lines"][0]["detail"].startswith("0.1 km")
+
+
+def test_a_guessed_trip_offers_the_other_guesses_under_it(events):
+    rec = rec_with_stop()
+    rec["purpose"] = {"name": "Stage work", "destination": None, "source": "guess"}
+    rec["trip_question"] = {"options": [{"name": "Band practice setup"}], "guessed": True}
+    e = events.create_event(date="2026-11-10", name="Stage work", start_time="2026-11-10T10:16:00",
+                            end_time="2026-11-10T13:06:00", proposed=True)
+    rec["blocks"] = {"trip": {"date": "2026-11-10", "event_id": e["id"]}}
+    r = arrival_receipt(rec, events, TZ)
+    alt = r["lines"][1]
+    assert alt["depth"] == 1 and [b["label"] for b in alt["buttons"]] == ["Band practice setup", "✎ Something else"]
+    assert alt["buttons"][0]["data"] == "trip:1a2b3c4d:trip:a0"
+    assert r["open_question"] is None
+
+
+def test_once_you_answer_the_other_guesses_go(events):
+    rec = rec_with_stop()
+    rec["purpose"] = {"name": "Band practice setup", "destination": None, "source": "answer"}
+    rec["trip_question"] = {"options": [{"name": "Band practice setup"}], "guessed": True}
+    e = events.create_event(date="2026-11-10", name="Band practice setup", start_time="2026-11-10T10:16:00",
+                            end_time="2026-11-10T13:06:00", proposed=True)
+    rec["blocks"] = {"trip": {"date": "2026-11-10", "event_id": e["id"]}}
+    assert not any(line["text"] == "or was it…" for line in arrival_receipt(rec, events, TZ)["lines"])
+
+
+def test_with_no_guess_the_trip_line_is_the_question(events):
+    rec = rec_with_stop()
+    rec["trip_question"] = {"options": []}
+    e = events.create_event(date="2026-11-10", name="Trip 1.1 km", start_time="2026-11-10T10:16:00",
+                            end_time="2026-11-10T13:06:00", proposed=True)
+    rec["blocks"] = {"trip": {"date": "2026-11-10", "event_id": e["id"]}}
+    r = arrival_receipt(rec, events, TZ)
+    assert r["lines"][0]["glyph"] == "?" and "what was it?" in r["lines"][0]["text"]
+    assert r["open_question"]
 
 
 def test_a_merged_block_says_what_location_filled(events):
@@ -127,4 +176,5 @@ def test_a_split_block_shows_its_whole_span(events):                    # I-6d
     rec["blocks"] = {"stop:s1": {"date": "2026-11-09", "event_id": a["id"],
                                  "fragments": [{"date": "2026-11-09", "event_id": a["id"]},
                                                {"date": "2026-11-10", "event_id": b["id"]}]}}
-    assert arrival_receipt(rec, events, TZ)["lines"][0]["when"] == "23:10–04:10"
+    stop = next(x for x in arrival_receipt(rec, events, TZ)["lines"] if x["text"] == "Bar")
+    assert stop["when"] == "23:10–04:10"

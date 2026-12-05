@@ -31,6 +31,9 @@ export interface DailyBlock {
   /** Started and not yet ended (a trip's stop, an open block): `end` is now,
    *  or 24:00 on the day it began. Nothing to confirm until it ends. */
   ongoing?: boolean;
+  /** The location trip this block belongs to; `part` is `"trip"` for the
+   *  trip's own block, else a stop or leg drawn indented under it. */
+  trip?: { id: string; part: string } | null;
 }
 
 /** What probably filled a gap. A question, not an assertion: the row renders

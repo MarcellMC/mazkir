@@ -37,13 +37,18 @@ function cell(buttons: ReceiptButton[]): string {
     : "<td></td>";
 }
 
+/** A line drawn under the one above it (a trip's stops, 2026-12-02): the
+ *  indent goes in the first cell, which is where the eye reads structure. */
+const INDENT = "\u2003↳ ";
+
 function row(line: ReceiptLine): string {
   const when = line.when ? ` ${escapeHtml(line.when)}` : "";
+  const indent = line.depth ? INDENT : "";
   const subs = [line.detail, line.sync, line.reason]
     .filter((s): s is string => Boolean(s))
     .map((s) => ` <sub>${escapeHtml(s)}</sub>`)
     .join("");
-  return `<tr><td>${escapeHtml(line.glyph)}${when}</td><td>${escapeHtml(line.text)}${subs}</td>${cell(line.buttons)}</tr>`;
+  return `<tr><td>${indent}${escapeHtml(line.glyph)}${when}</td><td>${escapeHtml(line.text)}${subs}</td>${cell(line.buttons)}</tr>`;
 }
 
 export function buildReceiptRich(receipt: Receipt): InputRichMessage<InputFile> {

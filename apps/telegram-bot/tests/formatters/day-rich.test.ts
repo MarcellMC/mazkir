@@ -874,3 +874,39 @@ describe("a block still going on (2026-11-15)", () => {
     expect(out).toContain("● 23:57–…");
   });
 });
+
+describe("a trip's stops drawn under the trip (2026-12-02)", () => {
+  const trip = (part: string) => ({ id: "aa", part });
+  const day = (blocks: DailyBlock[]) => s5day({
+    blocks,
+    coverage: { covered_minutes: 0, unaccounted_minutes: 0, elapsed_minutes: 1440, confirmed_minutes: 0, pending_minutes: 0 },
+  } as Partial<DailyResponse>);
+
+  it("draws the stop indented, right after its trip, even when another block started between", () => {
+    const out = html(day([
+      s5block({ id: "t", start: "15:33", end: "16:01", title: "Dog walk", source: "manual", trip: trip("trip") }),
+      s5block({ id: "x", start: "15:35", end: "15:36", title: "Call", source: "manual", state: "approved" }),
+      s5block({ id: "s", start: "15:37", end: "15:57", title: "Dog park Electra", source: "manual", trip: trip("stop:s1") }),
+    ]));
+    expect(out).toContain(" ↳ ● 15:37–15:57");
+    expect(out.indexOf("Dog park Electra")).toBeLessThan(out.indexOf("Call"));
+  });
+
+  it("gives a stop only ✎ while its trip still waits, since the trip's ✓ settles it", () => {
+    const out = html(day([
+      s5block({ id: "t", start: "15:33", end: "16:01", title: "Dog walk", source: "manual", trip: trip("trip") }),
+      s5block({ id: "s", start: "15:37", end: "15:57", title: "Dog park Electra", source: "manual", trip: trip("stop:s1") }),
+    ]));
+    expect(out).toContain("block:approve:2026-09-10:t");
+    expect(out).not.toContain("block:approve:2026-09-10:s");
+    expect(out).toContain("block:edit:2026-09-10:s");
+  });
+
+  it("leaves a block of a trip with no block of its own as a plain row", () => {
+    const out = html(day([
+      s5block({ id: "l", start: "10:50", end: "10:52", title: "Walk to Band practice", source: "manual", trip: trip("leg:start-s1") }),
+    ]));
+    expect(out).not.toContain("↳");
+    expect(out).toContain("block:approve:2026-09-10:l");
+  });
+});

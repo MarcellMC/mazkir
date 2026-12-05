@@ -36,9 +36,9 @@ def _button(label: str, data: str) -> dict[str, str]:
 
 
 def _line(i: int, glyph: str, when: str, text: str, buttons: list[dict], detail: str | None = None,
-          reason: str = "", status: str = "") -> dict[str, Any]:
+          reason: str = "", status: str = "", depth: int = 0) -> dict[str, Any]:
     return {"id": i, "glyph": glyph, "when": when, "text": text, "detail": detail, "sync": None,
-            "reason": reason, "status": status, "buttons": buttons}
+            "reason": reason, "status": status, "buttons": buttons, "depth": depth}
 
 
 def _receipt(trip_id: str, lines: list[dict], open_question: str | None) -> dict[str, Any]:
@@ -47,7 +47,7 @@ def _receipt(trip_id: str, lines: list[dict], open_question: str | None) -> dict
         bits = [line["glyph"], line["when"], line["text"], line["detail"] or "", line["reason"] or ""]
         text = " ".join(b for b in bits if b)
         if text:
-            plain.append(text)
+            plain.append(("   ↳ " if line.get("depth") else "") + text)
     return {"turn_id": trip_id, "lines": lines, "undo": None, "open_question": open_question,
             "text": "\n".join(plain)}
 
@@ -160,8 +160,27 @@ def part_for_line(rec: dict, n: int) -> str | None:
     return part if part in (rec.get("arrival_lines") or []) else None
 
 
+def _km(metres: float) -> str:
+    return f"{metres / 1000:.1f} km"
+
+
+def _summary(trip: Trip) -> str:
+    """The trip's length, always in km (the user's ask, 2026-12-02), and how long it took."""
+    bits = [_km(trip.distance_m)]
+    if trip.back_at is not None:
+        bits.append(_duration((trip.back_at - trip.left_at).total_seconds()))
+    return " · ".join(bits)
+
+
 def arrival_receipt(rec: dict, events, tz: str) -> dict[str, Any]:
-    """One line per block of the trip, ✓ ✎ on each still open, ✓ All / ✕ Not right at the end.
+    """The trip as one line, its stops indented under it (2026-12-02).
+
+    The top line is the trip: its name (your words, else Mazkir's best guess,
+    else a question), its times and its length in km, with ✓ approving the
+    whole trip and ✎ editing its block. Under it, in time order, every other
+    block of the trip (stops, legs, a block of yours it completed) and any
+    stop still waiting for an answer. Other guesses for the trip sit under it
+    as buttons. ✕ Not right closes the message.
 
     Records the parts drawn, in order, in `rec["arrival_lines"]`, and each
     part's stable line number in `rec["line_ids"]` (what a tap carries); the
@@ -187,52 +206,75 @@ def arrival_receipt(rec: dict, events, tz: str) -> dict[str, Any]:
         e["end_time"] = pieces[-1].get("end_time")
         states = [resolve_state(p) for p in pieces]
         e["_state"] = "pending" if "pending" in states else states[0]
+        if e["_state"] == "dismissed":
+            continue
+        confirmed = bool(m and m.get("confirmed"))
+        e["_open"] = e["_state"] == "pending" or (kind == "merged" and not confirmed
+                                                  and bool(m.get("filled") or m.get("disagree")))
         found.append((e.get("start_time") or "", part, kind, ref, m, e))
     found.sort(key=lambda r: r[0])
+    any_open = any(r[5]["_open"] for r in found)
+    tid = rec["id"]
 
+    purpose = (rec.get("purpose") or {}).get("name")
+    question = rec.get("trip_question") or {}
+    options = [Option.from_dict(o) for o in question.get("options") or []]
+    head = next((r for r in found if r[1] == "trip"), None)
+    when = f"{_hm(trip.left_at, zone)}–{_hm(trip.back_at, zone)}"
+    n_head = line_id(rec, "trip") if head is not None else 0
+    if head is not None:
+        # The trip's block, as it is now: an edit or ✎ may have moved it.
+        when = f"{(head[5].get('start_time') or '')[11:16] or '…'}–{(head[5].get('end_time') or '')[11:16] or '…'}"
     lines: list[dict] = []
     open_question = None
+    order: list[str] = []
+    if not purpose and question:
+        # Nothing to guess from: the one question, on the trip's own line.
+        text = _question_text(trip, None, None, trip.back_at or trip.left_at, zone)
+        lines.append(_line(0, "?", "", text, _option_buttons(tid, "trip", options, pause=False), status="question"))
+        open_question = text + _tag(tid, None)
+    else:
+        name = purpose or (head[5].get("name") if head else None) or "Trip"
+        buttons = []
+        if any_open:
+            buttons.append(_button("✓", f"trip:{tid}:all:ok"))
+            if head is not None:
+                buttons.append(_button("✎", f"block:edit:{head[3]['date']}:{head[5]['id']}"))
+        state = "pending" if any_open else "approved"
+        lines.append(_line(n_head, _GLYPHS[state], when, name, buttons, _summary(trip),
+                           _merged_reason(head[4]) if head and head[4] else "", state))
+        if options and any_open and (rec.get("purpose") or {}).get("source") == "guess":
+            lines.append(_line(0, "?", "", "or was it…", [
+                *[_button(o.name, f"trip:{tid}:trip:a{i}") for i, o in enumerate(options[:3])],
+                _button("✎ Something else", f"trip:{tid}:trip:t")], status="question", depth=1))
+    if head is not None:
+        order.append("trip")
+
+    children: list[tuple[str, dict]] = []
+    for start, part, kind, ref, m, e in found:
+        if part == "trip":
+            continue
+        order.append(part)
+        n = line_id(rec, part)
+        span = f"{(e.get('start_time') or '')[11:16] or '…'}–{(e.get('end_time') or '')[11:16] or '…'}"
+        buttons = [_button("✎", f"block:edit:{ref['date']}:{e['id']}")] if e["_open"] else []
+        children.append((start, _line(n, _GLYPHS.get(e["_state"], "●"), span, e.get("name") or "", buttons, None,
+                                      _merged_reason(m) if m else "", e["_state"], depth=1)))
     for stop in trip.stops:
         info = (rec.get("stops") or {}).get(stop.id) or {}
         if info.get("status") == "later" and not info.get("answered"):
-            options = [Option.from_dict(o) for o in info.get("options") or []]
-            lines.append(_line(0, "?", "", _question_text(trip, stop.id, None, trip.back_at, zone),
-                               _option_buttons(rec["id"], stop.id, options, pause=True), status="question"))
-    question = rec.get("trip_question")
-    if question and not (rec.get("purpose") or {}).get("name"):
-        options = [Option.from_dict(o) for o in question.get("options") or []]
-        text = _question_text(trip, None, None, trip.back_at or trip.left_at, zone)
-        lines.append(_line(0, "?", "", text, _option_buttons(rec["id"], "trip", options, pause=False),
-                           status="question"))
-        open_question = text + _tag(rec["id"], None)
+            stop_options = [Option.from_dict(o) for o in info.get("options") or []]
+            children.append((_local_iso(stop.start, zone), _line(
+                0, "?", "", _question_text(trip, stop.id, None, trip.back_at, zone),
+                _option_buttons(tid, stop.id, stop_options, pause=True), status="question", depth=1)))
+    children.sort(key=lambda c: c[0])
+    lines.extend(line for _, line in children)
 
-    order: list[str] = []
-    any_open = False
-    for _, part, kind, ref, m, e in found:
-        order.append(part)
-        n = line_id(rec, part)
-        state = e["_state"]
-        confirmed = bool(m and m.get("confirmed"))
-        open_ = state == "pending" or (kind == "merged" and not confirmed and bool(m.get("filled") or m.get("disagree")))
-        any_open = any_open or open_
-        when = f"{(e.get('start_time') or '')[11:16] or '…'}–{(e.get('end_time') or '')[11:16] or '…'}"
-        detail = None
-        if part == "trip":
-            end = trip.back_at
-            bits = []
-            if end is not None:
-                bits.append(_duration((end - trip.left_at).total_seconds()))
-            bits.append(_metres(trip.distance_m))
-            if trip.stops:
-                bits.append(f"{len(trip.stops)} stop{'s' if len(trip.stops) != 1 else ''}")
-            detail = ", ".join(bits)
-        buttons = ([_button("✓", f"trip:{rec['id']}:{n}:ok"), _button("✎", f"block:edit:{ref['date']}:{e['id']}")]
-                   if open_ else [])
-        lines.append(_line(n, _GLYPHS.get(state, "●"), when, e.get("name") or "", buttons, detail,
-                           _merged_reason(m) if m else "", state))
-
-    footer = ([_button("✓ All", f"trip:{rec['id']}:all:ok"), _button("✕ Not right", f"trip:{rec['id']}:all:no")]
-              if any_open else [])
-    lines.append(_line(max(line_ids(rec).values(), default=0) + 1, "", "", "", footer, f"trip {rec['id']}"))
+    footer = [_button("✕ Not right", f"trip:{tid}:all:no")] if any_open else []
+    lines.append(_line(max(line_ids(rec).values(), default=0) + 1, "", "", "", footer, f"trip {tid}"))
     rec["arrival_lines"] = order
-    return _receipt(rec["id"], lines, open_question)
+    return _receipt(tid, lines, open_question)
+
+
+def _local_iso(ts: dt.datetime | None, zone: ZoneInfo) -> str:
+    return ts.astimezone(zone).isoformat() if ts else ""

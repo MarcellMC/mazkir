@@ -98,3 +98,14 @@ describe("buildReceiptRich", () => {
     expect(html({ turn_id: "t", lines: [], undo: null, open_question: null, text: "" })).toBe("<p>—</p>");
   });
 });
+
+describe("a trip's stops under it (2026-12-02)", () => {
+  it("indents a line with depth 1 and leaves depth 0 as it was", () => {
+    const out = html(withLines(
+      line({ glyph: "●", when: "15:33–16:01", text: "Dog walk", depth: 0 }),
+      line({ glyph: "●", when: "15:37–15:57", text: "Dog park Electra", depth: 1 }),
+    ));
+    expect(out).toContain("<td>● 15:33–16:01</td>");
+    expect(out).toContain("<td> ↳ ● 15:37–15:57</td>");
+  });
+});

@@ -102,10 +102,20 @@ function cellButtons(...buttons: string[]): string {
   return `<td><tg-button-row>${buttons.join("")}</tg-button-row></td>`;
 }
 
-function blockRow(b: DailyBlock, ahead: boolean, date: string): string {
-  const glyph = ahead
+/** A trip's stop or leg is drawn indented under the trip's own block
+ *  (2026-12-02), and while the trip still waits on you its ✓ settles them
+ *  too, so they carry only ✎. */
+const CHILD_INDENT = "\u2003↳ ";
+
+function tripParent(b: DailyBlock, blocks: DailyBlock[]): DailyBlock | undefined {
+  if (!b.trip || b.trip.part === "trip") return undefined;
+  return blocks.find((p) => p.trip?.id === b.trip!.id && p.trip.part === "trip");
+}
+
+function blockRow(b: DailyBlock, ahead: boolean, date: string, parent?: DailyBlock): string {
+  const glyph = (parent ? CHILD_INDENT : "") + (ahead
     ? GLYPH_AHEAD
-    : b.state === "approved" ? GLYPH_CONFIRMED : GLYPH_PENDING;
+    : b.state === "approved" ? GLYPH_CONFIRMED : GLYPH_PENDING);
   const title = `<td>${escapeHtml(b.title)}</td>`;
   const marker = b.habit_progress ? escapeHtml(b.habit_progress) : facetLabel(b);
 
@@ -154,6 +164,10 @@ function blockRow(b: DailyBlock, ahead: boolean, date: string): string {
     // populates activity/category that cell is usually empty on an approved
     // row, which matches the pre-Ship-5 rendering.
     return `<tr>${time}${title}<td>${marker}</td></tr>`;
+  }
+
+  if (parent && parent.state === "pending" && !parent.ongoing) {
+    return `<tr>${time}${title}${cellButtons(button("✎", `block:edit:${date}:${b.id}`))}</tr>`;
   }
 
   // The date rides in the callback because the button must address the day it
@@ -298,7 +312,11 @@ export function buildDayRich(data: DailyResponse): InputRichMessage<InputFile> {
   const rows = [
     ...data.blocks.map((b) => {
       const ahead = toMinutes(b.start) >= elapsedMinutes;
-      return { at: b.start, ahead, html: blockRow(b, ahead, data.date) };
+      const parent = tripParent(b, data.blocks);
+      // A child sorts right after its trip, in its own time order, so nothing
+      // else that started meanwhile lands between them.
+      const at = parent ? `${parent.start}|${b.start}` : b.start;
+      return { at, ahead, html: blockRow(b, ahead, data.date, parent) };
     }),
     // Gap rows never carry `◌`: the server already excludes future time
     // from `unaccounted`, so a gap starting at or after `elapsed_minutes`

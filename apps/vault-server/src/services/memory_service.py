@@ -142,15 +142,15 @@ class MemoryService:
         post = frontmatter.Post(new_content, **metadata)
         path.write_text(frontmatter.dumps(post), encoding="utf-8")
 
-    def _parse_messages(self, content: str) -> list[dict[str, str]]:
-        """Parse conversation markdown into message dicts."""
+    def _parse_messages(self, content: str, with_time: bool = False) -> list[dict[str, str]]:
+        """Parse conversation markdown into message dicts; `with_time` adds each one's "HH:MM"."""
         messages = []
-        pattern = r"### \d{2}:\d{2} \[(user|assistant)\]\n(.*?)(?=\n### \d{2}:\d{2} \[|$)"
+        pattern = r"### (\d{2}:\d{2}) \[(user|assistant)\]\n(.*?)(?=\n### \d{2}:\d{2} \[|$)"
         for match in re.finditer(pattern, content, re.DOTALL):
-            role = match.group(1)
-            text = match.group(2).strip()
+            role = match.group(2)
+            text = match.group(3).strip()
             if text:
-                messages.append({"role": role, "content": text})
+                messages.append({"role": role, "content": text, **({"time": match.group(1)} if with_time else {})})
         return messages
 
     # -- Conversation Decay (Task 10) ------------------------------------------
@@ -165,7 +165,7 @@ class MemoryService:
         metadata = dict(post.metadata)
         content = post.content
 
-        messages = self._parse_messages(content)
+        messages = self._parse_messages(content, with_time=True)
         if len(messages) <= self.window_size:
             return
 
@@ -178,12 +178,12 @@ class MemoryService:
         existing_summary = metadata.get("summary", "")
         new_summary = self._summarize_messages(existing_summary, old_messages)
 
-        # Rebuild content with only kept messages
-        now = datetime.datetime.now(self.tz)
+        # Rebuild content with only kept messages, each at the time it was
+        # said: stamping them with now (2026-12-02) put a whole day's kept
+        # messages at 16:49, and the location context reads these times.
         lines = []
         for msg in keep_messages:
-            time_str = now.strftime("%H:%M")
-            lines.append(f"\n### {time_str} [{msg['role']}]\n{msg['content']}\n")
+            lines.append(f"\n### {msg['time']} [{msg['role']}]\n{msg['content']}\n")
 
         metadata["summary"] = new_summary
         post = frontmatter.Post("\n".join(lines), **metadata)

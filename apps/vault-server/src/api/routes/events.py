@@ -532,4 +532,26 @@ async def set_event_state(date: date_type, event_id: str, body: SetStateBody):
         if habit:
             response["habit"] = {"name": habit["name"], "tokens_earned": habit["tokens_earned"],
                                  "new_streak": habit["new_streak"]}
+    await _settle_trip_parts(date, event, body, merged)
     return response
+
+
+async def _settle_trip_parts(date: date_type, event: dict, body: SetStateBody, day: list[dict]) -> None:
+    """✓ or ✕ on a trip's own block settles its stops and legs drawn under it (2026-12-02).
+
+    Only the parts still waiting on you: one you approved or dismissed keeps
+    its state. Best-effort, like the habit tick: the trip block's own state is
+    already written.
+    """
+    trip = event.get("trip") or {}
+    if trip.get("part") != "trip":
+        return
+    for other in day:
+        mine = other.get("trip") or {}
+        if (mine.get("id") != trip.get("id") or mine.get("part") == "trip"
+                or resolve_state(other) != "pending"):
+            continue
+        try:
+            await set_event_state(date, other["id"], body)
+        except HTTPException as exc:
+            logger.warning("trip part %s not settled: %s", other.get("id"), exc.detail)

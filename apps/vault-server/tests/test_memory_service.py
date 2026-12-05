@@ -370,6 +370,21 @@ class TestConversationDecay:
         assert result["summary"] != ""
         assert result["message_count"] == 8
 
+    def test_summarize_and_decay_keeps_each_message_at_its_own_time(self, memory_service):
+        # 2026-12-02: every kept message was re-stamped with the time of the decay.
+        memory_service.window_size = 4
+        memory_service._claude = MagicMock(complete=MagicMock(return_value="earlier"))
+        path = memory_service._get_conversation_path(123456)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = "".join(f"\n### 0{h}:15 [user]\nmsg {h}\n\n### 0{h}:16 [assistant]\nreply {h}\n" for h in range(1, 5))
+        path.write_text(f"---\ntype: conversation\nsummary: ''\n---\n{body}", encoding="utf-8")
+
+        memory_service.summarize_and_decay(123456)
+
+        kept = path.read_text(encoding="utf-8")
+        assert "### 03:15 [user]\nmsg 3" in kept and "### 04:16 [assistant]\nreply 4" in kept
+        assert "msg 1" not in kept
+
 
 def test_vault_snapshot_is_summary_line(memory_service):
     """B2: snapshot reports counts, not per-item lists."""
