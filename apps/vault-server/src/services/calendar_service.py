@@ -2,6 +2,7 @@
 import logging
 import re
 import socket
+import threading
 from datetime import date as date_type, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -39,6 +40,7 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from googleapiclient.http import HttpRequest
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,35 @@ SCOPES = ['https://www.googleapis.com/auth/calendar']
 # Color IDs for Google Calendar
 COLOR_GREEN = '10'  # Completed events
 COLOR_DEFAULT = None  # Use calendar default
+
+# Seconds a single Google call may take. Was 900, which let a hung read hold
+# its thread for a quarter of an hour.
+HTTP_TIMEOUT_S = 30
+
+
+class _SerializedCredentials:
+    """One set of OAuth credentials shared by every thread's transport.
+
+    `AuthorizedHttp` refreshes an expired token in `before_request`, and
+    again after a 401, by mutating the credentials in place. Two threads
+    refreshing at once would interleave those writes, so both go through
+    one lock. Everything else is read straight from the real credentials.
+    """
+
+    def __init__(self, credentials: Credentials):
+        self._credentials = credentials
+        self._lock = threading.Lock()
+
+    def before_request(self, request, method, url, headers):
+        with self._lock:
+            self._credentials.before_request(request, method, url, headers)
+
+    def refresh(self, request):
+        with self._lock:
+            self._credentials.refresh(request)
+
+    def __getattr__(self, name):
+        return getattr(self._credentials, name)
 
 
 class CalendarService:
@@ -86,6 +117,9 @@ class CalendarService:
         # into /day when GOOGLE_CALENDAR_INCLUDE env var is unset.
         self._calendar_include = calendar_include if calendar_include else ["Mazkir"]
         self._service = None
+        self._credentials: Optional[_SerializedCredentials] = None
+        # One transport per thread: see `_thread_http`.
+        self._local = threading.local()
         self._initialized = False
 
     async def initialize(self) -> bool:
@@ -100,18 +134,46 @@ class CalendarService:
                 logger.error("Failed to get Google credentials")
                 return False
 
-            # Create http client with 15 minute timeout
-            http = httplib2.Http(timeout=900)
-            authorized_http = google_auth_httplib2.AuthorizedHttp(creds, http=http)
-
-            # static_discovery=True avoids network fetch for API schema
-            self._service = build('calendar', 'v3', http=authorized_http, static_discovery=True)
+            self._credentials = _SerializedCredentials(creds)
+            # Transports made before this hold the old credentials.
+            self._local = threading.local()
+            # static_discovery=True avoids network fetch for API schema.
+            # `requestBuilder` gives every request the calling thread's own
+            # transport instead of the one `build` was handed.
+            self._service = build(
+                'calendar', 'v3',
+                http=self._thread_http(),
+                requestBuilder=self._request_on_this_thread,
+                static_discovery=True,
+            )
             self._initialized = True
             logger.info("Google Calendar service initialized successfully")
             return True
         except Exception as e:
             logger.error(f"Failed to initialize calendar service: {e}")
             return False
+
+    def _thread_http(self) -> google_auth_httplib2.AuthorizedHttp:
+        """This thread's transport, made on its first call.
+
+        httplib2 keeps one connection per host, and neither it nor
+        OpenSSL's `SSL` object may be used by two threads at once. When
+        one `Http` served the whole process, eight parallel `list_events`
+        calls shared one socket and the server died with SIGSEGV inside
+        `SSL_read_ex` (2026-12-03). The credentials are shared; the
+        connection never is.
+        """
+        http = getattr(self._local, "http", None)
+        if http is None:
+            http = google_auth_httplib2.AuthorizedHttp(
+                self._credentials, http=httplib2.Http(timeout=HTTP_TIMEOUT_S),
+            )
+            self._local.http = http
+        return http
+
+    def _request_on_this_thread(self, _http, *args, **kwargs) -> HttpRequest:
+        """`build`'s request factory, ignoring the transport it is handed."""
+        return HttpRequest(self._thread_http(), *args, **kwargs)
 
     def _get_credentials(self) -> Optional[Credentials]:
         """Get or refresh OAuth2 credentials.

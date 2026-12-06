@@ -89,3 +89,53 @@ def test_results_preserve_order():
     results = execute_calls_maybe_parallel(calls, tools=tools, ctx={})
     names = [r["data"]["name"] for r in results]
     assert names == ["a", "b", "c"]
+
+
+def _peak_tracking_tools(n: int):
+    """n parallel-safe tools sharing one counter of calls in flight."""
+    import threading
+
+    state = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def handler(params):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.05)
+        with lock:
+            state["now"] -= 1
+        return {"ok": True, "data": {}, "_items": []}
+
+    tools = _tools_dict([(f"c{i}", "safe", 0, True) for i in range(n)])
+    for entry in tools.values():
+        entry["handler"] = handler
+    return tools, state
+
+
+def test_a_large_batch_runs_at_most_max_workers_at_once():
+    """Eight calls asked for at once must not mean eight threads at once."""
+    from src.services.parallel_executor import MAX_PARALLEL_WORKERS
+
+    tools, state = _peak_tracking_tools(8)
+    calls = [{"name": f"c{i}", "params": {}, "risk": "safe"} for i in range(8)]
+    results = execute_calls_maybe_parallel(calls, tools=tools, ctx={})
+
+    assert all(r["ok"] for r in results)
+    assert 1 < state["peak"] <= MAX_PARALLEL_WORKERS
+
+
+def test_the_agents_batch_runs_at_most_max_workers_at_once(mock_services):
+    from src.services.agent_service import AgentService
+    from src.services.parallel_executor import MAX_PARALLEL_WORKERS
+
+    agent = AgentService(**mock_services)
+    tools, state = _peak_tracking_tools(8)
+    agent.tools.update(tools)
+    calls = [{"name": f"c{i}", "id": f"t{i}", "input": {}} for i in range(8)]
+    gate_info = {c["id"]: (0.9, "test") for c in calls}
+
+    results = agent._execute_tool_batch(calls, gate_info)
+
+    assert all(r[3]["ok"] for r in results)
+    assert 1 < state["peak"] <= MAX_PARALLEL_WORKERS

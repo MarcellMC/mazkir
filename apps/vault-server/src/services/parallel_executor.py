@@ -20,6 +20,11 @@ from src.services.tool_executor import execute_tool
 
 logger = logging.getLogger(__name__)
 
+# At most this many calls of one batch run at once. The model can ask for
+# any number (eight `list_events` on 2026-12-03), and each one may hold a
+# Google connection and a thread; the rest wait for a free worker.
+MAX_PARALLEL_WORKERS = 4
+
 
 def _run_serial(calls: list[dict], tools: dict, ctx: dict) -> list[dict]:
     return [
@@ -42,7 +47,8 @@ def execute_calls_maybe_parallel(
     Each call dict must have `name`, `params`, and `risk` keys.
 
     When all calls have `safe_for_parallel = True` in the tool registry, they
-    are run concurrently via asyncio.gather + ThreadPoolExecutor. Otherwise
+    are run concurrently via asyncio.gather + ThreadPoolExecutor, at most
+    `MAX_PARALLEL_WORKERS` at a time. Otherwise
     (mixed or all-unsafe batch) they execute serially in input order.
     """
     if not calls:
@@ -86,7 +92,7 @@ def execute_calls_maybe_parallel(
 
     async def _run_all() -> list[dict]:
         loop = asyncio.get_running_loop()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(calls), MAX_PARALLEL_WORKERS)) as pool:
             tasks = [
                 loop.run_in_executor(pool, lambda c=c: _run_one(c))
                 for c in calls
