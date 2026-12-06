@@ -2705,6 +2705,7 @@ class AgentService:
         """
         import concurrent.futures as _cf
         import asyncio as _asyncio
+        from src.services.parallel_executor import MAX_PARALLEL_WORKERS
 
         if not calls:
             return []
@@ -2756,7 +2757,7 @@ class AgentService:
 
         async def _run_all() -> list[tuple]:
             loop = _asyncio.get_running_loop()
-            with _cf.ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            with _cf.ThreadPoolExecutor(max_workers=min(len(calls), MAX_PARALLEL_WORKERS)) as pool:
                 tasks = [
                     loop.run_in_executor(pool, lambda c=c: _run_one(c))
                     for c in calls
