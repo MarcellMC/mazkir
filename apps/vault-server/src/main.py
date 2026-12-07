@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from src.config import settings
+from src import sandbox_guard
 from src.logging_setup import (
     configure_audit_log, configure_fast_lane_log, configure_location_trips_log, configure_logging,
 )
@@ -98,6 +99,8 @@ async def _location_clock_loop(runtime, notifier: "TelegramNotifier", interval_s
 async def lifespan(app: FastAPI):
     global vault, claude, calendar, memory, agent, timeline, generation, imagery, events, notes
     global coding_tasks, _coding_tasks_poller_task, _location_clock_task
+
+    sandbox_guard.enforce(settings)
 
     vault = VaultService(settings.vault_path, settings.vault_timezone)
     logger.info(f"Vault service initialized: {settings.vault_path}")
