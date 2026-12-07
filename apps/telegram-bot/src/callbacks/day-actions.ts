@@ -1,6 +1,6 @@
 import { Composer } from "grammy";
 import { api } from "../api/client.js";
-import { buildDayRich } from "../formatters/day-rich.js";
+import { renderDay } from "../bot-utils/day-view.js";
 import { buildBlockEditRich } from "../formatters/block-edit-rich.js";
 import { editRich } from "../bot-utils/send-rich.js";
 import { buildNavKeyboard } from "../keyboards/nav.js";
@@ -26,14 +26,14 @@ export function hhmm(minutes: number): string {
 /** Re-render the day in place. Every action ends here, because the day view IS
  *  the feedback — a toast alone leaves stale glyphs and stale numbers on
  *  screen. */
-async function rerender(ctx: any, date: string): Promise<void> {
+export async function rerender(ctx: any, date: string): Promise<void> {
   const fresh = await api.getDaily(date);
   // Drop the proposals this chat has waved away. Without this, ✕ recomputes
   // and redraws the very row it just dismissed (spec §4.3 writes nothing by
   // design), so the tap read as broken.
   const data = stripSuppressedProposals(ctx.chat!.id, fresh);
   setSelectedDate(ctx.chat!.id, data.date);
-  await editRich(ctx, buildDayRich(data), { reply_markup: buildNavKeyboard("day") });
+  await editRich(ctx, await renderDay(data), { reply_markup: buildNavKeyboard("day") });
   noteDayView(ctx.chat!.id);
 }
 

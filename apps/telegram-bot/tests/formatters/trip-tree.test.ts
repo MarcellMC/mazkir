@@ -67,10 +67,37 @@ describe("treeRows", () => {
     expect(r[2]).not.toContain("Walk");
     expect(r[2]).not.toContain("unnamed");
   });
-  it("indents parts 3 nbsp per depth", () => {
-    expect(rows[1]).toContain("<td>│" + "&nbsp;".repeat(3) + "●");
+  it("gives every rail its own narrow cell, and the text cell spans the rest (R28)", () => {
+    expect(rows[1]).toMatch(/^<tr><td>│<\/td><td>● /);
+    expect(rows[0]).toMatch(/^<tr><td colspan="2">┌ /);
     const deep = treeRows(card({ parts: [part({ depth: 2 })] }), { withButtons: false });
-    expect(deep[1]).toContain("<td>│" + "&nbsp;".repeat(6));
+    expect(deep[0]).toMatch(/^<tr><td colspan="3">┌ /);
+    expect(deep[1]).toMatch(/^<tr><td>│<\/td><td>│<\/td><td>✓ /);
+    expect(deep[2]).toMatch(/^<tr><td colspan="3">└ /);
+    expect(deep.join("")).not.toContain("│&nbsp;");
+  });
+  it("a shared table depth widens every row of a shallower trip", () => {
+    const r = treeRows(card(), { withButtons: false, depth: 2 });
+    expect(r[0]).toMatch(/^<tr><td colspan="3">┌ /);
+    expect(r[1]).toMatch(/^<tr><td>│<\/td><td colspan="2">● /);
+  });
+  it("draws ✓/✕/↶ as td: taps in /day, and ✎ stays tc:", () => {
+    const r = treeRows(card({ parts: [
+      part({ state: "pending" }), part({ id: "s2", state: "dismissed" }), part({ id: "s3", name: null, state: "asked" }),
+    ] }), { withButtons: true, tripButtons: true, day: true });
+    expect(r[0]).toContain('data="td:abcdef12:7:ok:trip" style="success"');
+    expect(r[0]).toContain('data="td:abcdef12:7:no:trip"');
+    expect(r[0]).toContain('data="tc:abcdef12:7:ed:trip"');
+    expect(r[1]).toContain("td:abcdef12:7:ok:p0");
+    expect(r[1]).toContain("tc:abcdef12:7:ed:p0");
+    expect(r[2]).toContain("td:abcdef12:7:rs:p1");
+    expect(r[3]).toContain("td:abcdef12:7:rm:p2");
+    expect(r[3]).toContain("tc:abcdef12:7:nm:p2");
+  });
+  it("an open trip in /day offers only ✎", () => {
+    const r = treeRows(card({ open: true, back: null }), { withButtons: true, tripButtons: true, day: true });
+    expect(r[0]).toContain("tc:abcdef12:7:ed:trip");
+    expect(r[0]).not.toContain("✓");
   });
   it("closes with home or still out", () => {
     expect(rows[rows.length - 1]).toMatch(/└ ⌂ <b><tg-time[^>]*>[^<]*<\/tg-time><\/b>&nbsp;&nbsp;home/);
