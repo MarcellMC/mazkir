@@ -21,7 +21,7 @@ Design: [`specs/2026-12-07-trip-card-sandbox-design.md`](specs/2026-12-07-trip-c
 | Server | your worktree's `apps/vault-server`, on port 8001 |
 | Bot | your worktree's `apps/telegram-bot`, talking to that server |
 
-The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token`. See
+The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (the token) and the live bot's `.env` (`AUTHORIZED_USER_ID`). See
 `infra/sandbox/sandbox.env.example` for the shape.
 
 ## What it guarantees
@@ -33,7 +33,7 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token`. 
   downloaded there.
 - **A separate bot.** It uses the test token, so replies and server notices go to the test chat.
 - **Guards.** `up` refuses to start, and says why, if the calendar switch is on, the token is the
-  live one, any path points into the live data or vault, or the worktree is the main checkout. The
+  live one, any path points into the live data or vault, the worktree is the main checkout, or the port (8001, or `MAZKIR_SANDBOX_PORT`) is busy. `check` runs the same tests. The port check matters when you try two worktrees at once. The
   server checks the same things on start-up (`MAZKIR_SANDBOX=1`), so a wrong `.env` cannot slip
   past the script.
 - **Traces are easy to tell apart.** The sandbox sets `OTEL_SERVICE_NAME` to
@@ -65,4 +65,8 @@ guards and exits non-zero if one fails. `--help` lists everything.
 - **`down` is narrow.** It stops what this sandbox started and nothing else.
 - **No Google means a thin calendar.** If a block is not in the snapshot, it will not appear.
 - **Model calls are real and cost money.** The sandbox agent answers typed messages with the same
-  models as live. It starts with no memory of your live chat, because `logs/` begins empty.
+  models as live. Other outside services (image generation, Wikimedia) still work too. Only Google
+  is cut off.
+- **Past conversations come along.** `snapshot` copies all of `memory/`, including saved
+  conversations, so the sandbox agent remembers the live chat. Only the tool-call history in
+  `logs/` starts empty.

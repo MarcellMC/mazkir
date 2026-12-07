@@ -77,7 +77,7 @@ It copies the live data into `~/dev/mazkir-sandbox/`, replacing what is there:
   the new roads table (§5.2) must be opened the same way, and a rebuild writes a new file and
   `os.replace`s it, which re-points only the sandbox's own name.
 
-`logs/` starts empty, so the sandbox agent remembers nothing from the live chat. A snapshot is
+`logs/` starts empty, so the sandbox agent has no record of the tools it ran in the live chat. Past conversations still come along, because they live in the copied `memory/`. A snapshot is
 about 60 MB of copies plus the hard links, and takes seconds. "Reset" means running `snapshot`
 again.
 
@@ -278,7 +278,7 @@ The scratchpad prototype is kept running until step 4 matches it, then it is del
 - No pre-rendering. Maps render when first opened and are cached per trip version (§5.4).
 - The sandbox has no Google at all, rather than a read-only Google. Calendar blocks come from the
   snapshot.
-- The sandbox agent starts with no conversation memory (empty `logs/`).
+- The sandbox agent keeps past conversations (they are in the copied `memory/`); only the tool-call history in `logs/` starts empty.
 - `data/map/` is hard-linked into the snapshot rather than copied.
 - Server-sent trip messages (questions, the arrival message) keep their current look for now.
 
