@@ -154,4 +154,50 @@ describe("ApiClient", () => {
     await api.ackLocationOutbox("n1");
     expect((fetch as any).mock.calls[0][0]).toBe("http://localhost:8000/locations/outbox/n1/ack");
   });
+
+  describe("trip card", () => {
+    const card = { id: "t1", version: 2, parts: [] };
+    it("tripCard and tripsOn hit the right paths", async () => {
+      const f = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ trips: [] })));
+      await api.tripCard("t 1");
+      expect(f.mock.calls[0]![0]).toBe("http://localhost:8000/locations/trips/t%201/card");
+      await api.tripsOn("2026-01-02");
+      expect(f.mock.calls[1]![0]).toBe("http://localhost:8000/locations/trips?date=2026-01-02");
+    });
+    it("tripEdit posts the body and returns ok", async () => {
+      const f = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "done" })));
+      const r = await api.tripEdit("t1", { version: 2, op: "approve", part: "trip" });
+      expect(f.mock.calls[0]![0]).toBe("http://localhost:8000/locations/trips/t1/edit");
+      expect(JSON.parse((f.mock.calls[0]![1] as RequestInit).body as string)).toEqual({ version: 2, op: "approve", part: "trip" });
+      expect(r).toEqual({ ok: true, card, toast: "done" });
+    });
+    it("tripEdit returns a 409 body instead of throwing", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "stale" }), { status: 409 }));
+      expect(await api.tripEdit("t1", { version: 1, op: "dismiss" })).toEqual({ ok: false, status: 409, card, toast: "stale" });
+    });
+    it("tripEdit throws ApiError on 404 and 503", async () => {
+      for (const status of [404, 503]) {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status }));
+        await expect(api.tripEdit("t1", { version: 1, op: "undo" })).rejects.toMatchObject({ status });
+      }
+    });
+    it("tripMap returns bytes, null on 404, and builds the query", async () => {
+      const f = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new Uint8Array([9, 8])));
+      const b = await api.tripMap("t1", "stop", "s1", "dark");
+      expect(Array.from(b!)).toEqual([9, 8]);
+      expect(f.mock.calls[0]![0]).toBe("http://localhost:8000/locations/trips/t1/map.png?view=stop&theme=dark&stop=s1");
+      f.mockResolvedValue(new Response("", { status: 404 }));
+      expect(await api.tripMap("t1", "trip", null, "light")).toBeNull();
+    });
+  });
+
+  it("config.tripCard is false unless TRIP_CARD=on", async () => {
+    vi.resetModules(); vi.doUnmock("../../src/config.js");
+    process.env.TELEGRAM_BOT_TOKEN = "x"; process.env.AUTHORIZED_USER_ID = "1";
+    delete process.env.TRIP_CARD;
+    expect((await import("../../src/config.js")).config.tripCard).toBe(false);
+    vi.resetModules(); process.env.TRIP_CARD = "on";
+    expect((await import("../../src/config.js")).config.tripCard).toBe(true);
+    delete process.env.TRIP_CARD;
+  });
 });

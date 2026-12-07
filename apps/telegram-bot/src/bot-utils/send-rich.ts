@@ -1,4 +1,6 @@
+import { InputFile as GrammyInputFile } from "grammy";
 import type { Context, InputFile } from "grammy";
+import { getMapFileId, setMapFileId, forgetMapFileId } from "../state/map-file-ids.js";
 import type { InputRichMessage } from "@grammyjs/types";
 import type { Message } from "grammy/types";
 import { markActiveSpanError } from "../tracing-utils.js";
@@ -102,5 +104,97 @@ export async function editRich(
     } else {
       await ctx.editMessageText(richToPlainText(msg));
     }
+  }
+}
+
+// --- Rich messages carrying a map (trip card spec §5.4, §6.1) ---------------
+
+/** The map for a card: `key` is its cache key (`mapCacheKey`); `bytes` are the
+ *  PNG, needed only when Telegram has not been given this image yet. */
+export interface RichPhoto { key: string; bytes?: Uint8Array }
+
+const IMG = '<img src="tg://photo?id=map"/>';
+
+/** The payload, and whether it uploads (a cache miss with bytes in hand). */
+function withPhoto(html: string, photo: RichPhoto | null): InputRichMessage<InputFile> {
+  if (!photo) return { html };
+  const fileId = getMapFileId(photo.key);
+  if (fileId) {
+    return { html: IMG + html, media: [{ id: "map", media: { type: "photo", media: fileId } }] };
+  }
+  if (!photo.bytes) return { html };
+  // grammY turns a nested InputFile into a multipart part and an attach:// reference.
+  return {
+    html: IMG + html,
+    media: [{ id: "map", media: { type: "photo", media: new GrammyInputFile(photo.bytes, "m.png") } }],
+  };
+}
+
+/** Telegram's file_id for the map, from the sent message's rich `photo` block
+ *  (the largest size is last). Undefined when the result has none. */
+export function photoFileId(result: unknown): string | undefined {
+  const blocks = (result as { rich_message?: { blocks?: unknown[] } } | null)?.rich_message?.blocks;
+  if (!Array.isArray(blocks)) return undefined;
+  for (const b of blocks as Record<string, unknown>[]) {
+    if (b?.type !== "photo") continue;
+    let ph = b.photo as unknown;
+    if (ph && !Array.isArray(ph) && typeof ph === "object") {
+      const o = ph as Record<string, unknown>;
+      ph = o.photo ?? o.sizes;
+    }
+    if (Array.isArray(ph) && ph.length) {
+      const id = (ph[ph.length - 1] as { file_id?: unknown })?.file_id;
+      if (typeof id === "string") return id;
+    }
+  }
+  return undefined;
+}
+
+function remember(photo: RichPhoto | null, result: unknown): void {
+  if (!photo) return;
+  const id = photoFileId(result);
+  if (id) setMapFileId(photo.key, id);
+}
+
+/** Send a rich message led by its map. A rejected payload degrades to plain
+ *  text, as `sendRich` does, and forgets the cached id in case that was why. */
+export async function sendRichWithPhoto(
+  ctx: Context,
+  html: string,
+  photo: RichPhoto | null,
+  extra?: Record<string, unknown>,
+): Promise<Message> {
+  const msg = withPhoto(html, photo);
+  try {
+    const sent = (await ctx.replyWithRichMessage(msg, extra as never)) as Message;
+    remember(photo, sent);
+    return sent;
+  } catch (err) {
+    if (photo) forgetMapFileId(photo.key);
+    markActiveSpanError(err);
+    logger.warn({ event_type: "rich_message_fallback", err: String(err) }, "rich_message_fallback");
+    return (await ctx.reply(richToPlainText(msg), extra as never)) as Message;
+  }
+}
+
+/** Edit a message in place with a map-led rich message (`photo: null` draws the
+ *  card with no image). "Message is not modified" is a no-op, as in `editRich`. */
+export async function editRichWithPhoto(
+  ctx: Context,
+  html: string,
+  photo: RichPhoto | null,
+  extra?: Record<string, unknown>,
+): Promise<void> {
+  const msg = withPhoto(html, photo);
+  try {
+    const res = extra ? await ctx.editMessageText(msg, extra as never) : await ctx.editMessageText(msg);
+    remember(photo, res);
+  } catch (err) {
+    if (isNotModifiedError(err)) return;
+    if (photo) forgetMapFileId(photo.key);
+    markActiveSpanError(err);
+    logger.warn({ event_type: "rich_edit_fallback", err: String(err) }, "rich_edit_fallback");
+    if (extra) await ctx.editMessageText(richToPlainText(msg), extra as never);
+    else await ctx.editMessageText(richToPlainText(msg));
   }
 }

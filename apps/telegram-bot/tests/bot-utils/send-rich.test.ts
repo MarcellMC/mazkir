@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { sendRich, richToPlainText } from "../../src/bot-utils/send-rich.js";
 
 function fakeCtx() {
@@ -147,5 +147,73 @@ describe("sendRich's return value", () => {
     };
     const sent = await sendRich(ctx as any, { html: "<b>hi</b>" });
     expect(sent?.message_id).toBe(78);
+  });
+});
+
+import { InputFile } from "grammy";
+import { sendRichWithPhoto, editRichWithPhoto, photoFileId } from "../../src/bot-utils/send-rich.js";
+import { getMapFileId, setMapFileId, resetMapFileIds } from "../../src/state/map-file-ids.js";
+
+const sentWithPhoto = (id: string) => ({
+  message_id: 5,
+  rich_message: { blocks: [{ type: "photo", photo: [{ file_id: "small" }, { file_id: id }] }] },
+});
+
+describe("rich messages with a map", () => {
+  beforeEach(() => resetMapFileIds());
+  const bytes = new Uint8Array([1, 2, 3]);
+
+  it("uploads on a cache miss, then stores the largest file_id", async () => {
+    const ctx = { ...fakeCtx(), editMessageText: vi.fn() };
+    ctx.replyWithRichMessage.mockResolvedValueOnce(sentWithPhoto("BIG"));
+    await sendRichWithPhoto(ctx as any, "<b>x</b>", { key: "k1", bytes });
+    const msg = ctx.replyWithRichMessage.mock.calls[0][0];
+    expect(msg.html).toBe('<img src="tg://photo?id=map"/><b>x</b>');
+    expect(msg.media[0].id).toBe("map");
+    expect(msg.media[0].media.type).toBe("photo");
+    expect(msg.media[0].media.media).toBeInstanceOf(InputFile);
+    expect(getMapFileId("k1")).toBe("BIG");
+  });
+
+  it("sends the cached file_id and no upload", async () => {
+    setMapFileId("k2", "CACHED");
+    const ctx = fakeCtx();
+    await sendRichWithPhoto(ctx as any, "x", { key: "k2" });
+    expect(ctx.replyWithRichMessage.mock.calls[0][0].media[0].media).toEqual({ type: "photo", media: "CACHED" });
+  });
+
+  it("sends no image when there is neither id nor bytes", async () => {
+    const ctx = fakeCtx();
+    await sendRichWithPhoto(ctx as any, "x", { key: "k3" });
+    expect(ctx.replyWithRichMessage.mock.calls[0][0]).toEqual({ html: "x" });
+  });
+
+  it("falls back to plain text and forgets the id when rejected", async () => {
+    setMapFileId("k4", "OLD");
+    const ctx = fakeCtx();
+    ctx.replyWithRichMessage.mockRejectedValueOnce(new Error("bad"));
+    await sendRichWithPhoto(ctx as any, "<b>hi</b>", { key: "k4" });
+    expect(ctx.reply.mock.calls[0][0]).toBe("hi");
+    expect(getMapFileId("k4")).toBeUndefined();
+  });
+
+  it("edit stores the file_id; photo null sends no image", async () => {
+    const ctx = { editMessageText: vi.fn().mockResolvedValue(sentWithPhoto("E1")) };
+    await editRichWithPhoto(ctx as any, "x", { key: "k5", bytes });
+    expect(getMapFileId("k5")).toBe("E1");
+    await editRichWithPhoto(ctx as any, "y", null);
+    expect(ctx.editMessageText.mock.calls[1][0]).toEqual({ html: "y" });
+  });
+
+  it("edit treats 'message is not modified' as a no-op", async () => {
+    const ctx = { editMessageText: vi.fn().mockRejectedValue(new Error("Bad Request: message is not modified")) };
+    await editRichWithPhoto(ctx as any, "x", null);
+    expect(ctx.editMessageText).toHaveBeenCalledOnce();
+  });
+
+  it("photoFileId reads the last size, or nothing", () => {
+    expect(photoFileId(sentWithPhoto("Z"))).toBe("Z");
+    expect(photoFileId({ message_id: 1 })).toBeUndefined();
+    expect(photoFileId(true)).toBeUndefined();
   });
 });

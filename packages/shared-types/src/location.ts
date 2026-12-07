@@ -63,3 +63,17 @@ export interface TripCardList {
   date: string;
   trips: TripCard[];
 }
+
+/** `POST /locations/trips/{id}/edit` body. `part` is a part id, `trip`, or `#<i>` (index into card.parts at `version`). */
+export interface TripEditBody {
+  version: number;
+  op: string;
+  part?: string;
+  args?: Record<string, unknown>;
+}
+
+/** The 200 answer, and the body of a 409 (a stale version or a refusal). */
+export interface TripEditResult {
+  card: TripCard;
+  toast: string;
+}

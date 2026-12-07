@@ -16,6 +16,10 @@ import type {
   ReceiptActionResponse,
   LocationIngestResponse,
   TripTapResult,
+  TripCard,
+  TripCardList,
+  TripEditBody,
+  TripEditResult,
 } from "@mazkir/shared-types";
 
 import { logger } from "../logger.js";
@@ -53,6 +57,12 @@ export interface StreamHandlers {
   onReceipt?: (receipt: Receipt) => void | Promise<void>;
   onReceiptUpdate?: (update: ReceiptUpdate) => void | Promise<void>;
 }
+
+/** `tripEdit`'s answer: `ok: true` for an applied edit, `ok: false, status: 409`
+ *  for a refusal or a stale version. Both carry the card to draw and a toast. */
+export type TripEditOutcome =
+  | ({ ok: true } & TripEditResult)
+  | ({ ok: false; status: 409 } & TripEditResult);
 
 /** A non-2xx answer from vault-server; the message text is unchanged. */
 export class ApiError extends Error {
@@ -117,6 +127,45 @@ export function createApiClient(baseUrl: string, apiKey: string) {
       );
       throw err;
     }
+  }
+
+  /** One edit on a trip card. A 409 (stale version, or a refusal) carries the
+   *  current card and a toast like a success does, so it is returned rather than
+   *  thrown: the caller redraws either way. Any other failure throws ApiError. */
+  async function tripEdit(tripId: string, body: TripEditBody): Promise<TripEditOutcome> {
+    const path = `/locations/trips/${encodeURIComponent(tripId)}/edit`;
+    const start = Date.now();
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(apiKey ? { "X-API-Key": apiKey } : {}) },
+      body: JSON.stringify(body),
+    });
+    logger.info(
+      { event_type: "api_call", method: "POST", path, status: res.status, ok: res.ok, duration_ms: Date.now() - start },
+      "api_call",
+    );
+    if (res.ok) return { ok: true, ...((await res.json()) as TripEditResult) };
+    if (res.status === 409) return { ok: false, status: 409, ...((await res.json()) as TripEditResult) };
+    throw new ApiError(res.status, res.statusText);
+  }
+
+  /** A trip's map as PNG bytes; null when there is none yet (404). Never logged. */
+  async function tripMap(
+    tripId: string, view: "trip" | "stop", stop: string | null, theme: "light" | "dark",
+  ): Promise<Uint8Array | null> {
+    const q = new URLSearchParams({ view, theme });
+    if (stop) q.set("stop", stop);
+    const path = `/locations/trips/${encodeURIComponent(tripId)}/map.png?${q}`;
+    const res = await fetch(`${baseUrl}${path}`, {
+      headers: apiKey ? { "X-API-Key": apiKey } : {},
+    });
+    logger.info(
+      { event_type: "api_call", method: "GET", path: path.split("?")[0], status: res.status, ok: res.ok },
+      "api_call",
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ApiError(res.status, res.statusText);
+    return new Uint8Array(await res.arrayBuffer());
   }
 
   return {
@@ -242,6 +291,13 @@ export function createApiClient(baseUrl: string, apiKey: string) {
     tripTap: (tripId: string, line: string, action: string) =>
       request<TripTapResult>(`/locations/trips/${encodeURIComponent(tripId)}/tap`,
         { method: "POST", body: JSON.stringify({ line, action }) }),
+    // Trip card (spec 2026-12-07 §4).
+    tripCard: (tripId: string) =>
+      request<TripCard>(`/locations/trips/${encodeURIComponent(tripId)}/card`),
+    tripsOn: (date: string) =>
+      request<TripCardList>(`/locations/trips?date=${encodeURIComponent(date)}`),
+    tripEdit,
+    tripMap,
   };
 }
 
