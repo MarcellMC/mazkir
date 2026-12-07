@@ -221,11 +221,22 @@ def _pause(tap: Tap) -> Done:
     return Done(toast=out.get("toast"))
 
 
+def _undo(tap: Tap) -> Done:
+    """↶: the last edit taken back (`card_undo`). ✓ is never an edit; ✕ has `restore_block`."""
+    from src.services.location import card_undo
+
+    try:
+        return Done(toast=card_undo.undo(tap.trip_id, tap.rt.deps))
+    except card_undo.Refusal as exc:
+        raise Refused(exc.status, exc.toast) from None
+
+
 OPS: dict[str, Callable[[Tap], Done]] = {
     **{op: _edit_trip(op) for op in EDIT_TOASTS},
     "approve": _settle("ok"),
     "dismiss": _settle("no"),
     "pause": _pause,
+    "undo": _undo,
 }
 EDIT_TRIP_OPS = frozenset(EDIT_TOASTS)
 
@@ -237,22 +248,35 @@ def prepare(rt, agent, trip_id: str, version: int, op: str, part: str | None, ar
     the trip's lock throughout, so nothing moves between the version check
     and the edit; a join takes its two locks in its own order instead.
     """
-    from contextlib import nullcontext
+    from contextlib import ExitStack
+
+    from src.services.location import card_undo
 
     if op not in OPS:
         raise Refused(422, "Unknown op")
-    # A join locks both trips in trip order itself; holding this one first could
-    # deadlock against it, so its version check runs unlocked (the join re-reads both).
-    held = nullcontext() if op == "join_trips" else rt.deps.records.lock_for(trip_id)
-    with held:
-        rec = rt.deps.records.get(trip_id)
+    deps = rt.deps
+    other_id = args.get("other_trip_id") if op == "join_trips" else None
+    with ExitStack() as held:
+        # A join locks both trips in the order `_join_trips` takes them (when
+        # each left), so it re-enters them on this thread and never waits on
+        # another; the undo snapshot of both is then taken with nothing moving.
+        for tid in (card_undo.first_of_join(deps, trip_id, other_id) if op == "join_trips" else [trip_id]):
+            held.enter_context(deps.records.lock_for(tid))
+        rec = deps.records.get(trip_id)
         if rec is None:
             raise Gone(trip_id)
         if version_of(rec) != version:
             raise Refused(409, STALE)
         from src.services.location.card import card
 
-        view = card(rec, rt.deps)
+        view = card(rec, deps)
         pid, info = resolve_part(view, part)
-        return OPS[op](Tap(rt=rt, agent=agent, trip_id=trip_id, rec=rec, view=view, part=pid, info=info,
+        entry = None
+        if op in card_undo.UNDOABLE:
+            other = deps.records.get(other_id) if other_id and other_id != trip_id else None
+            entry = card_undo.snapshot(rec, deps, op, other)
+        done = OPS[op](Tap(rt=rt, agent=agent, trip_id=trip_id, rec=rec, view=view, part=pid, info=info,
                            args=args))
+        if entry is not None:
+            card_undo.push(entry, deps)
+        return done

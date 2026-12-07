@@ -27,9 +27,6 @@ def near_places(deps, stop) -> list[tuple[str, str, float, float]]:
     return [(LETTERS[i], p.name, p.lat, p.lng) for i, p in enumerate(named[:5])]
 
 
-UNDO_WINDOW = dt.timedelta(hours=24)
-
-
 def _iso(ts: dt.datetime | None, zone: ZoneInfo) -> str | None:
     return ts.astimezone(zone).isoformat(timespec="seconds") if ts else None
 
@@ -99,15 +96,11 @@ def _has_map(deps, trip, fixes=None) -> bool:
     return len(map_points(fixes, trip)) >= MAP_MIN_POINTS
 
 
-def _can_undo(rec: dict[str, Any], now: dt.datetime) -> bool:
-    for entry in rec.get("undo") or []:
-        try:
-            at = dt.datetime.fromisoformat(entry["at"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if at.tzinfo is not None and now - at <= UNDO_WINDOW:
-            return True
-    return False
+def _can_undo(rec: dict[str, Any], deps, now: dt.datetime) -> bool:
+    """Whether ↶ would take back the top edit now: the very check the undo makes, so a refused one is never offered."""
+    from src.services.location.card_undo import can_undo
+
+    return can_undo(rec, deps, now)
 
 
 def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
@@ -166,7 +159,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),
             "open": trip.back_at is None,
             "km": round(distance / 1000, 1) if distance else None,
-            "parts": [p for _, p in parts], "can_undo": _can_undo(rec, now), "has_map": _has_map(deps, trip, fixes)}
+            "parts": [p for _, p in parts], "can_undo": _can_undo(rec, deps, now), "has_map": _has_map(deps, trip, fixes)}
 
 
 def day_cards(deps, date: dt.date) -> list[dict[str, Any]]:

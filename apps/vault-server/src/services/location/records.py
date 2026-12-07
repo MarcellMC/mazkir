@@ -142,6 +142,14 @@ class TripRecords:
             tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
             tmp.replace(path)
 
+    def delete(self, trip_id: str) -> None:
+        """Remove a record: only a split's second record, when the split is taken back."""
+        path = self._path(trip_id)
+        if path is None:
+            raise ValueError(f"not a trip id: {trip_id!r}")
+        with self._lock:
+            path.unlink(missing_ok=True)
+
     def all(self) -> list[dict[str, Any]]:
         if not self.dir.exists():
             return []

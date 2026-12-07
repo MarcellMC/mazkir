@@ -138,11 +138,15 @@ def test_version_reported_and_undo(tmp_path):
     deps, clock = make_deps(tmp_path)
     rec = build(deps)
     assert card(rec, deps)["version"] == 0 and card(rec, deps)["can_undo"] is False
+    from src.services.location import card_undo
+
     rec["version"] = 4
-    rec["undo"] = [{"at": (clock["now"] - dt.timedelta(hours=1)).isoformat()}]
+    deps.records.save(rec)
+    card_undo.push(card_undo.snapshot(rec, deps, "name_stop"), deps)   # an edit that changed nothing yet
+    rec = deps.records.get(rec["id"])
     out = card(rec, deps)
     assert out["version"] == 4 and out["can_undo"] is True
-    rec["undo"] = [{"at": (clock["now"] - dt.timedelta(hours=30)).isoformat()}]
+    rec["undo"][-1]["at"] = (clock["now"] - dt.timedelta(hours=30)).isoformat()
     assert card(rec, deps)["can_undo"] is False
 
 

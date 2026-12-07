@@ -580,3 +580,412 @@ def test_end_trip_at_the_stop_you_are_at_through_the_card(tmp_path, monkeypatch)
     feed(fixes[n:])
     assert len(deps.records.all()) == 2
     assert trip_of(deps.records.get(trip_id)).back_at.isoformat() == deps.records.get(trip_id)["edits"][-1]["end"]
+
+
+# --- undo (Task 10) ---------------------------------------------------------------
+
+DAY = "2026-11-13"
+
+
+class FakeCalendar:
+    def __init__(self, ok=True):
+        self.ok = ok
+        self.cancelled: list[str] = []
+        self.restored: list[str] = []
+
+    async def cancel_event(self, event_id):
+        self.cancelled.append(event_id)
+        return self.ok
+
+    async def uncancel_event(self, event_id):
+        self.restored.append(event_id)
+        return self.ok
+
+
+@pytest.fixture
+def uenv(tmp_path, monkeypatch):
+    deps, clock = closed_trip(tmp_path)
+    client, rt = _setup(tmp_path, monkeypatch, deps)
+    return client, deps, clock
+
+
+def named(deps, name):
+    return [e for e in deps.events.get_events(DAY) if e.get("name") == name]
+
+
+def undo(client, deps, trip=TRIP):
+    v = int(deps.records.get(trip).get("version") or 0)
+    return client.post(f"/locations/trips/{trip}/edit", json={"version": v, "op": "undo"})
+
+
+def card_of(client, trip=TRIP):
+    return client.get(f"/locations/trips/{trip}/card").json()
+
+
+def stop_parts(card):
+    return [p["id"] for p in card["parts"] if p["kind"] == "stop"]
+
+
+def test_undo_name_stop(uenv):
+    client, deps, _ = uenv
+    start = version(deps)
+    card = edit(client, start, "name_stop", "s1", name="Cafe").json()["card"]
+    assert card["can_undo"] is True and named(deps, "Cafe")
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["toast"] == "Undone"
+    assert part(body["card"], "s1")["name"] is None
+    assert body["card"]["version"] > card["version"]                # never back to an old version
+    assert body["card"]["can_undo"] is False
+    assert named(deps, "Cafe") == [] and "stop:s1" not in deps.records.get(TRIP)["blocks"]
+
+
+def test_undo_merge_restores_both_stops_and_blocks(uenv):
+    client, deps, _ = uenv
+    deps.calendar = FakeCalendar()
+    v = edit(client, version(deps), "name_stop", "s1", name="Market").json()["card"]["version"]
+    v = edit(client, v, "name_stop", "s2", name="Bakery").json()["card"]["version"]
+    r = edit(client, v, "approve", "s2")
+    assert r.status_code == 200, r.text
+    [bakery] = named(deps, "Bakery")
+    deps.events.update_event(date=DAY, event_id=bakery["id"], updates={"source_ids": {"calendar_id": "g-bakery"}})
+    [market] = named(deps, "Market")
+    r = edit(client, version(deps), "merge_stops", "s1", stop_ids=["s2"])
+    assert r.status_code == 200, r.text
+    assert stop_parts(r.json()["card"]) == ["s1"]
+    assert resolve_state(named(deps, "Bakery")[0]) == "dismissed" and deps.calendar.cancelled == ["g-bakery"]
+    assert named(deps, "Market")[0]["end_time"] != market["end_time"]
+
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    card = r.json()["card"]
+    assert stop_parts(card) == ["s1", "s2"]
+    assert part(card, "s2")["name"] == "Bakery" and part(card, "s2")["state"] == "approved"
+    [b] = named(deps, "Bakery")
+    assert b["id"] == bakery["id"] and resolve_state(b) == "approved"   # the same block, ✓ as it was
+    assert deps.calendar.restored == ["g-bakery"]                      # its Google entry un-cancelled
+    [m] = named(deps, "Market")
+    assert m["id"] == market["id"] and m["end_time"] == market["end_time"]
+    assert not deps.records.get(TRIP)["blocks"]["stop:s2"].get("cancelled")
+
+
+def test_undo_twice_walks_back(uenv):
+    client, deps, _ = uenv
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    edit(client, v, "name_stop", "s2", name="Shop")
+    card = undo(client, deps).json()["card"]
+    assert part(card, "s2")["name"] is None and part(card, "s1")["name"] == "Cafe"
+    assert card["can_undo"] is True
+    card = undo(client, deps).json()["card"]
+    assert part(card, "s1")["name"] is None and card["can_undo"] is False
+    assert named(deps, "Cafe") == [] and named(deps, "Shop") == []
+
+
+def test_undo_empty_409(uenv):
+    client, deps, _ = uenv
+    start = version(deps)
+    r = undo(client, deps)
+    assert r.status_code == 409
+    assert r.json()["toast"] == "Nothing to undo" and r.json()["card"]["can_undo"] is False
+    assert version(deps) == start
+
+
+def test_undo_after_24h_gone(uenv):
+    import datetime as dt
+
+    client, deps, clock = uenv
+    edit(client, version(deps), "name_stop", "s1", name="Cafe")
+    clock["now"] += dt.timedelta(hours=25)
+    assert card_of(client)["can_undo"] is False
+    r = undo(client, deps)
+    assert r.status_code == 409 and r.json()["toast"] == "Nothing to undo"
+    assert named(deps, "Cafe")
+
+
+def test_approve_is_not_undoable(uenv):
+    from src.services.location.pipeline import apply_answer
+
+    client, deps, _ = uenv
+    apply_answer(TRIP, "s1", "Cafe", None, deps)                    # a block, made by no card edit
+    r = edit(client, version(deps), "approve", "s1")
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["can_undo"] is False
+    assert undo(client, deps).status_code == 409
+    assert resolve_state(named(deps, "Cafe")[0]) == "approved"
+
+
+def test_undo_refused_when_a_part_it_made_was_approved(uenv):
+    client, deps, _ = uenv
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    card = edit(client, v, "approve", "s1").json()["card"]
+    assert card["can_undo"] is False                                # ✓ is one-way: never offered
+    r = undo(client, deps)
+    assert r.status_code == 409 and "stays" in r.json()["toast"]
+    assert resolve_state(named(deps, "Cafe")[0]) == "approved"
+
+
+def test_undo_refused_after_an_agent_edit(uenv):
+    client, deps, _ = uenv
+    edit(client, version(deps), "name_stop", "s1", name="Cafe")
+    edits_mod.apply_edit(TRIP, "name_stop", {"stop_id": "s2", "name": "Shop"}, deps)   # not the card
+    assert card_of(client)["can_undo"] is False
+    r = undo(client, deps)
+    assert r.status_code == 409 and r.json()["toast"] == "That trip changed since that edit; edit it instead"
+    assert named(deps, "Cafe") and named(deps, "Shop")
+
+
+def test_undo_remove_stop_writes_its_block_again(uenv):
+    client, deps, _ = uenv
+    v = edit(client, version(deps), "name_stop", "s2", name="Bakery").json()["card"]["version"]
+    r = edit(client, v, "remove_stop", "s2")
+    assert r.status_code == 200, r.text
+    assert named(deps, "Bakery") == []                               # a pending guess: deleted
+    card = undo(client, deps).json()["card"]
+    assert stop_parts(card) == ["s1", "s2"] and part(card, "s2")["name"] == "Bakery"
+    [b] = named(deps, "Bakery")                                      # written afresh, not taken as deleted
+    assert resolve_state(b) == "pending"
+    assert not deps.records.get(TRIP)["blocks"]["stop:s2"].get("gone")
+
+
+def test_undo_set_stop_times(uenv):
+    client, deps, _ = uenv
+    before = card_of(client)
+    r = edit(client, before["version"], "set_stop_times", "s1", end="10:30")
+    assert r.status_code == 200, r.text
+    assert part(r.json()["card"], "s1")["end"] != part(before, "s1")["end"]
+    card = undo(client, deps).json()["card"]
+    assert part(card, "s1")["end"] == part(before, "s1")["end"]
+    assert not deps.records.get(TRIP).get("edits")
+
+
+def test_undo_split_trip_when_other_unchanged(uenv):
+    client, deps, _ = uenv
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    [cafe] = named(deps, "Cafe")
+    r = edit(client, v, "split_trip", "s1")
+    assert r.status_code == 200, r.text
+    other = deps.records.get(TRIP)["split_into"]
+    assert stop_parts(r.json()["card"]) == ["s1"] and deps.records.get(other) is not None
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert stop_parts(r.json()["card"]) == ["s1", "s2"]
+    rec = deps.records.get(TRIP)
+    assert not rec.get("split_into") and deps.records.get(other) is None
+    assert [x["id"] for x in deps.records.all()] == [TRIP]
+    [c] = named(deps, "Cafe")
+    assert c["id"] == cafe["id"] and c["trip"] == {"id": TRIP, "part": "stop:s1"}
+    assert all((e.get("trip") or {}).get("id") != other for e in deps.events.get_events(DAY))
+
+
+def test_undo_split_trip_refused_when_other_changed(uenv):
+    client, deps, _ = uenv
+    edit(client, version(deps), "split_trip", "s1")
+    other = deps.records.get(TRIP)["split_into"]
+    ov = int(deps.records.get(other).get("version") or 0)
+    r = client.post(f"/locations/trips/{other}/edit",
+                    json={"version": ov, "op": "name_stop", "part": "s2", "args": {"name": "Shop"}})
+    assert r.status_code == 200, r.text
+    assert card_of(client)["can_undo"] is False
+    r = undo(client, deps)
+    assert r.status_code == 409
+    assert r.json()["toast"] == "Can't take back a split or join yet; use join or split instead"
+    assert deps.records.get(other) is not None
+
+
+def test_undo_join_trips(tmp_path, monkeypatch):
+    deps, clock = make_deps(tmp_path)
+    deps.raw_dir = tmp_path / "loc" / "raw"
+    track = (Track(t(13, 10, 0)).stay(10).walk_to(700).stay(8).walk_to(0).stay(15)
+             .walk_to(900).stay(8).walk_to(0).stay(5))
+    record_points(track, tmp_path)
+    ids = iter([TRIP, TRIP2])
+    for ev in feed_all(Tracker(HOME, [], new_id=lambda: next(ids)), track.fixes):
+        clock["now"] = ev.ts
+        handle_event(ev, deps)
+    clock["now"] = t(13, 12, 0)
+    client, _ = _setup(tmp_path, monkeypatch, deps)
+    r = client.post(f"/locations/trips/{TRIP2}/edit",
+                    json={"version": version_of_rec(deps, TRIP2), "op": "name_stop", "part": "s1",
+                          "args": {"name": "Kiosk"}})
+    assert r.status_code == 200, r.text
+    second_before = card_of(client, TRIP2)
+    first_before = card_of(client)
+    r = edit(client, first_before["version"], "join_trips", other_trip_id=TRIP2)
+    assert r.status_code == 200, r.text
+    assert deps.records.get(TRIP2)["joined_into"] == TRIP
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert stop_parts(r.json()["card"]) == stop_parts(first_before)
+    rec2 = deps.records.get(TRIP2)
+    assert not rec2.get("joined_into")
+    second = card_of(client, TRIP2)
+    assert second["id"] == TRIP2 and stop_parts(second) == stop_parts(second_before)
+    assert part(second, "s1")["name"] == "Kiosk"
+    [kiosk] = named(deps, "Kiosk")
+    assert kiosk["trip"]["id"] == TRIP2
+    assert card_of(client)["can_undo"] is False                      # the join was TRIP's only edit
+    assert second["can_undo"] is True                                # TRIP2's own rename is in reach again
+    r = undo(client, deps, TRIP2)
+    assert r.status_code == 200, r.text
+    assert part(r.json()["card"], "s1")["name"] is None and named(deps, "Kiosk") == []
+    assert not any(e.get("op") == "join" for e in deps.records.get(TRIP).get("edits") or [])
+
+
+def version_of_rec(deps, trip):
+    return int(deps.records.get(trip).get("version") or 0)
+
+
+def _ended_with_an_approved_stop(client, deps, calendar):
+    deps.calendar = calendar
+    v = edit(client, version(deps), "name_stop", "s2", name="Bakery").json()["card"]["version"]
+    assert edit(client, v, "approve", "s2").status_code == 200
+    [bakery] = named(deps, "Bakery")
+    deps.events.update_event(date=DAY, event_id=bakery["id"], updates={"source_ids": {"calendar_id": "g-bakery"}})
+    r = edit(client, version(deps), "end_trip_at", "s2")
+    assert r.status_code == 200, r.text
+    assert resolve_state(named(deps, "Bakery")[0]) == "dismissed" and calendar.cancelled == ["g-bakery"]
+    return bakery
+
+
+def test_undo_end_trip_at_on_a_closed_trip_restores_its_blocks(uenv):
+    client, deps, _ = uenv
+    back = card_of(client)["back"]
+    calendar = FakeCalendar()
+    bakery = _ended_with_an_approved_stop(client, deps, calendar)
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert r.json()["toast"] == "Undone"
+    card = r.json()["card"]
+    assert stop_parts(card) == ["s1", "s2"] and card["back"] == back
+    [b] = named(deps, "Bakery")
+    assert b["id"] == bakery["id"] and resolve_state(b) == "approved"
+    assert calendar.restored == ["g-bakery"]
+
+
+def test_undo_end_trip_at_when_google_is_unreachable(uenv):
+    client, deps, _ = uenv
+    calendar = FakeCalendar()
+    _ended_with_an_approved_stop(client, deps, calendar)
+    calendar.ok = False
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert "Google" in r.json()["toast"]
+    assert resolve_state(named(deps, "Bakery")[0]) == "approved"     # restored here all the same
+
+
+def test_undo_end_on_an_open_trip_refused(tmp_path, monkeypatch):
+    deps, clock = make_deps(tmp_path)
+    client, rt = _setup(tmp_path, monkeypatch, deps)
+    fixes = Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10).fixes
+    for f in fixes:
+        clock["now"] = f.ts
+        rt.feed({"kind": "live", "ts": f.ts.isoformat(), "lat": f.lat, "lng": f.lng, "accuracy_m": f.accuracy_m})
+    [rec] = deps.records.all()
+    r = client.post(f"/locations/trips/{rec['id']}/edit",
+                    json={"version": int(rec.get("version") or 0), "op": "end_trip_at", "part": "s1"})
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["can_undo"] is False
+    r = undo(client, deps, rec["id"])
+    assert r.status_code == 409
+    assert "handed to the tracker" in r.json()["toast"]
+    assert deps.records.get(rec["id"])["closed"] is True
+
+
+def pause_spots(tmp_path):
+    return [p for p in load_places(tmp_path / "places.json") if p.kind == PAUSE_KIND]
+
+
+def test_undo_pause_removes_the_spot(uenv, tmp_path):
+    client, deps, _ = uenv
+    before = pause_spots(tmp_path)
+    r = edit(client, version(deps), "pause", "s2")
+    assert r.status_code == 200 and len(pause_spots(tmp_path)) == len(before) + 1
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert part(r.json()["card"], "s2")["state"] != "pause"
+    assert pause_spots(tmp_path) == before
+
+
+def test_undo_pause_keeps_a_spot_another_trip_uses(uenv, tmp_path):
+    client, deps, _ = uenv
+    edit(client, version(deps), "pause", "s2")
+    [spot] = pause_spots(tmp_path)
+    other = json.loads(json.dumps(deps.records.get(TRIP)))
+    other.update(id="9f8e7d6c", undo=[], edits=[])
+    other["trip"]["stops"][0]["place_id"] = spot.id                  # another trip stopped there since
+    deps.records.save(other)
+    assert undo(client, deps).status_code == 200
+    assert [p.id for p in pause_spots(tmp_path)] == [spot.id]
+
+
+def test_undo_entries_capped_at_20(uenv):
+    client, deps, _ = uenv
+    for i in range(22):
+        edit(client, version(deps), "name_stop", "s1", name=f"Cafe {i}")
+    assert len(deps.records.get(TRIP)["undo"]) == 20
+
+
+def test_undo_snapshot_and_toast_hold_no_coordinates(uenv, caplog):
+    client, deps, _ = uenv
+    stop = trip_of(deps.records.get(TRIP)).stops[1]
+    edit(client, version(deps), "pause", "s2")
+    with caplog.at_level(logging.DEBUG):
+        r = undo(client, deps)
+    assert not COORD.search(r.text)
+    for rec in caplog.records:
+        text = _logged(rec)
+        assert f"{stop.lat:.4f}" not in text and f"{stop.lng:.4f}" not in text
+
+
+def test_undo_name_after_dismissing_its_block(uenv):
+    client, deps, _ = uenv
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    card = edit(client, v, "dismiss", "s1").json()["card"]
+    assert card["can_undo"] is True                                  # ✕ is no ✓: the name can still go
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert named(deps, "Cafe") == [] and part(r.json()["card"], "s1")["name"] is None
+
+
+def test_undo_refused_once_the_tracker_moved_on(open_env):
+    client, deps = open_env
+    card = edit(client, version(deps), "name_stop", "s1", name="Kiosk").json()["card"]
+    assert card["can_undo"] is True
+    with deps.records.lock_for(TRIP):
+        rec = deps.records.get(TRIP)
+        rec["last_event_ts"] = "2026-11-13T10:41:00+02:00"           # the tracker's next event
+        deps.records.save(rec)
+    assert card_of(client)["can_undo"] is False
+    r = undo(client, deps)
+    assert r.status_code == 409 and named(deps, "Kiosk")
+
+
+def test_undo_stale_version_409(uenv):
+    client, deps, _ = uenv
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    r = client.post(f"/locations/trips/{TRIP}/edit", json={"version": v - 1, "op": "undo"})
+    assert r.status_code == 409 and r.json()["toast"] == "That trip changed; here it is now"
+    assert named(deps, "Cafe")
+
+
+def test_undo_join_tapped_on_the_later_trip(tmp_path, monkeypatch):
+    deps, clock = make_deps(tmp_path)
+    deps.raw_dir = tmp_path / "loc" / "raw"
+    track = (Track(t(13, 10, 0)).stay(10).walk_to(700).stay(8).walk_to(0).stay(15)
+             .walk_to(900).stay(8).walk_to(0).stay(5))
+    record_points(track, tmp_path)
+    ids = iter([TRIP, TRIP2])
+    for ev in feed_all(Tracker(HOME, [], new_id=lambda: next(ids)), track.fixes):
+        clock["now"] = ev.ts
+        handle_event(ev, deps)
+    clock["now"] = t(13, 12, 0)
+    client, _ = _setup(tmp_path, monkeypatch, deps)
+    r = client.post(f"/locations/trips/{TRIP2}/edit",
+                    json={"version": version_of_rec(deps, TRIP2), "op": "join_trips",
+                          "args": {"other_trip_id": TRIP}})
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["id"] == TRIP and r.json()["card"]["can_undo"] is True
+    assert undo(client, deps).status_code == 200
+    assert not deps.records.get(TRIP2).get("joined_into")
+    assert len(stop_parts(card_of(client))) == 1 and len(stop_parts(card_of(client, TRIP2))) == 1
