@@ -151,8 +151,10 @@ is never involved.
 
 The prototype gathered changes and wrote them on 💾 Save, because it was not allowed to write.
 In production each tap applies at once, the way ✓ in `/day` already does. ↶ on the card takes back
-the last edit by restoring the record's `edits` overlay and block states from a snapshot taken
-before it. One step per tap, kept 24 h, the same rules as the fast lane's undo.
+the last **edit** (a name, split, merge, removal, time change, pause, "end here", or a trip split or
+join), restoring the record from a snapshot taken before it. One step per tap, up to 20 steps, kept
+24 h. ✓ stays one-way, as in `/day`: it reaches Google and ticks habits, and an approved row keeps ✎
+for fixing. ✕ is taken back by the ↶ on the struck-out row (`restore_block`).
 
 ## 5. Map images in the server
 
