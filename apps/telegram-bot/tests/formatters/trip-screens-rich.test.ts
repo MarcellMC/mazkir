@@ -1,0 +1,114 @@
+import { describe, it, expect } from "vitest";
+import type { TripCard, TripCardPart } from "@mazkir/shared-types";
+import {
+  stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses,
+} from "../../src/formatters/trip-screens-rich.js";
+
+function part(over: Partial<TripCardPart> = {}): TripCardPart {
+  return {
+    id: "s1", kind: "stop", name: "Cafe", state: "pending",
+    start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
+    depth: 1, guesses: ["Bakery", "Market"],
+    places: [{ letter: "a", label: "Corner shop", distance_m: 20 }, { letter: "b", label: "Park", distance_m: 40 }],
+    open: false, ...over,
+  };
+}
+function card(over: Partial<TripCard> = {}): TripCard {
+  return {
+    id: "abcdef1234567890", version: 3, name: "Errand run", state: "pending",
+    left: "2026-01-05T09:30:00+02:00", back: "2026-01-05T12:00:00+02:00",
+    open: false, km: 3.2, can_undo: false, has_map: true,
+    parts: [part(), part({ id: "s2", name: null, state: "asked", start: "2026-01-05T11:10:00+02:00", end: "2026-01-05T11:40:00+02:00" })],
+    ...over,
+  };
+}
+const cbs = (h: string) => [...h.matchAll(/data="([^"]*)"/g)].map((m) => m[1]!);
+const all = (c: TripCard) => [
+  stopScreen(c, 0), stopScreen(c, 1), nameScreen(c, 1), timesScreen(c, 0, 0, 0), timesScreen(c, "trip", 5, -5),
+  splitScreen(c, 0), tripMenu(c), notRightScreen(c),
+];
+
+describe("trip screens", () => {
+  it("every callback is within 64 bytes and non-empty", () => {
+    for (const s of all(card())) for (const d of cbs(s.html)) {
+      expect(d.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(d)).toBeLessThanOrEqual(64);
+    }
+  });
+  it("every screen has both breadcrumbs", () => {
+    for (const s of all(card())) {
+      expect(s.html).toContain("tc:abcdef12:3:bk");
+      expect(s.html).toContain('data="day:2026-01-05"');
+    }
+  });
+  it("the day crumb uses the 05:00 logical day", () => {
+    const c = card({ left: "2026-01-05T02:00:00+02:00" });
+    expect(stopScreen(c, 0).html).toContain('data="day:2026-01-04"');
+  });
+  it("stop screen carries the stop map first", () => {
+    const s = stopScreen(card(), 0);
+    expect(s.html.startsWith('<img src="tg://photo?id=map"/>')).toBe(true);
+    expect(s.map).toEqual({ view: "stop", part: 0 });
+    const n = stopScreen(card({ has_map: false }), 0);
+    expect(n.map).toBeNull();
+    expect(n.html).not.toContain("<img");
+  });
+  it("unnamed stop shows the mark", () => {
+    expect(stopScreen(card(), 1).html).toContain("<mark><i>unnamed</i></mark>");
+  });
+  it("Just a pause only on the stop screen, with its explanation", () => {
+    expect(stopScreen(card(), 0).html).toContain("Just a pause");
+    expect(stopScreen(card(), 0).html).toContain("tc:abcdef12:3:pz:p0");
+    for (const s of [nameScreen(card(), 0), timesScreen(card(), 0, 0, 0), splitScreen(card(), 0), tripMenu(card()), notRightScreen(card())])
+      expect(s.html).not.toContain("Just a pause");
+  });
+  it("applies the R24 button rules", () => {
+    const approved = card({ parts: [part({ state: "approved" }), part({ id: "s2" })] });
+    expect(stopScreen(approved, 0).html).not.toContain(":ok:p0");
+    expect(stopScreen(approved, 0).html).not.toContain("Join with previous");
+    expect(stopScreen(approved, 1).html).toContain(":jn:p1");
+    expect(stopScreen(approved, 0).html).toContain(":eh:p0");
+    const open = card({ open: true, back: null, parts: [part(), part({ id: "s2", open: true })] });
+    expect(stopScreen(open, 0).html).not.toContain(":eh:");
+    expect(stopScreen(open, 1).html).toContain(":eh:p1");
+  });
+  it("name screen letters match the part's places in order", () => {
+    const h = nameScreen(card(), 0).html;
+    const ops = cbs(h).map((d) => d.split(":")[3]).filter((o) => /^p[a-e]$/.test(o!));
+    expect(ops).toEqual(["pa", "pb"]);
+    expect(h).toContain(":a0:p0");
+    expect(h).toContain(":ty:p0");
+  });
+  it("times draft accumulates and saves", () => {
+    const h = timesScreen(card(), 0, 5, 0).html;
+    expect(h).toContain("tc:abcdef12:3:tt:p0:10.0");
+    expect(h).toContain("tc:abcdef12:3:tt:p0:-10.0");
+    expect(h).toContain("tc:abcdef12:3:ts:p0:5.0");
+    expect(h).not.toContain("💾");
+    expect(timesScreen(card(), "trip", 0, -15).html).toContain(":tt:trip:0.-30");
+  });
+  it("split offers quarter, half, three quarters rounded to 5 min", () => {
+    const h = splitScreen(card(), 0).html;
+    expect(h).toContain(":sa:p0:15");
+    expect(h).toContain(":sa:p0:30");
+    expect(h).toContain(":sa:p0:45");
+  });
+  it("trip menu has rename guesses, type, split, join, theme", () => {
+    const h = tripMenu(card()).html;
+    expect(tripNameGuesses(card())).toEqual(["Cafe"]);
+    expect(h).toContain(":a0:trip");
+    expect(h).toContain(":ty:trip");
+    expect(h).toContain(":st:p1");
+    expect(h).toContain(":jn:trip");
+    expect(h).toContain(":th:trip");
+    expect(h).toContain("◐");
+  });
+  it("not-right screen leads to screens and dismiss", () => {
+    const h = notRightScreen(card()).html;
+    expect(h).toContain(":no:trip");
+    expect(h).toContain(":ed:p0");
+  });
+  it("no coordinates leak", () => {
+    for (const s of all(card())) expect(s.html).not.toMatch(/\d+\.\d{3,}/);
+  });
+});
