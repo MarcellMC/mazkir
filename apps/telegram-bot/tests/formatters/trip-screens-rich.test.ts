@@ -72,6 +72,25 @@ describe("trip screens", () => {
     expect(stopScreen(open, 0).html).not.toContain(":eh:");
     expect(stopScreen(open, 1).html).toContain(":eh:p1");
   });
+  it("offers ✓ Right only on a named pending stop", () => {
+    const c = card({ parts: [part(), part({ id: "s2", name: null, state: "asked" }), part({ id: "s3", state: "pause" }), part({ id: "s4", name: null, state: "pending" })] });
+    expect(stopScreen(c, 0).html).toContain(":ok:p0");
+    expect(stopScreen(c, 1).html).not.toContain(":ok:p1");
+    expect(stopScreen(c, 2).html).not.toContain(":ok:p2");
+    expect(stopScreen(c, 3).html).not.toContain(":ok:p3");
+  });
+  it("logical day is DST-safe around the spring change", () => {
+    const c = card({ left: "2026-03-27T05:10:00+03:00" });
+    expect(stopScreen(c, 0).html).toContain('data="day:2026-03-27"');
+    expect(stopScreen(card({ left: "2026-03-27T04:50:00+03:00" }), 0).html).toContain('data="day:2026-03-26"');
+  });
+  it("times: no noop buttons, draft clamped, save only when valid", () => {
+    expect(timesScreen(card(), 0, 0, 0).html).not.toContain("noop");
+    expect(timesScreen(card(), 0, 0, 0).html).not.toContain(":ts:");
+    expect(timesScreen(card(), 0, 178, 0).html).toContain(":tt:p0:180.0");
+    expect(timesScreen(card(), 0, 500, 900).html).toContain(":ts:p0:180.180");
+    expect(timesScreen(card(), 0, 0, -60).html).not.toContain(":ts:");
+  });
   it("name screen letters match the part's places in order", () => {
     const h = nameScreen(card(), 0).html;
     const ops = cbs(h).map((d) => d.split(":")[3]).filter((o) => /^p[a-e]$/.test(o!));

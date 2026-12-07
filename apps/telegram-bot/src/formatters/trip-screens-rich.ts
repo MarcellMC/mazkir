@@ -30,7 +30,7 @@ import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import { config } from "../config.js";
 import { escapeHtml } from "./telegram.js";
 import { cellButtons } from "./rich-buttons.js";
-import { btn, cb, tgTime } from "./trip-tree.js";
+import { btn, tgTime } from "./trip-tree.js";
 
 export interface TripScreen {
   html: string;
@@ -46,8 +46,13 @@ function partIndex(card: TripCard, part: number | string): number {
 
 /** The logical day of a moment: a day ends at 05:00 in the vault timezone. */
 function logicalDay(iso: string): string {
-  const ms = Date.parse(iso) - 5 * 3600_000;
-  return new Intl.DateTimeFormat("en-CA", { timeZone: config.vaultTimezone }).format(new Date(ms));
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: config.vaultTimezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(Date.parse(iso)));
+  const get = (t: string) => Number(parts.find((x) => x.type === t)?.value);
+  const d = new Date(Date.UTC(get("year"), get("month") - 1, get("day")));
+  if (get("hour") < 5) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
 }
 
 function dayLabel(day: string): string {
@@ -149,7 +154,7 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
   const rows: string[][] = [];
   if (p.state === "asked") rows.push(...nameButtons(card, p, i));
   rows.push([
-    ...(p.state !== "approved" && p.kind === "stop" ? [btn(card, "✓ Right", "ok", tok, undefined, "success")] : []),
+    ...(p.state === "pending" && p.name && p.kind === "stop" ? [btn(card, "✓ Right", "ok", tok, undefined, "success")] : []),
     btn(card, "✎ Name it", "nm", tok),
     btn(card, "⏱ Times", "tt", tok, "0.0"),
   ]);
@@ -182,7 +187,11 @@ function signed(m: number): string {
   return m ? ` (${m > 0 ? "+" : "−"}${Math.abs(m)})` : "";
 }
 
+const MAX_DRAFT = 180;
+const clamp = (m: number) => Math.max(-MAX_DRAFT, Math.min(MAX_DRAFT, m));
+
 export function timesScreen(card: TripCard, part: number | string, ds: number, de: number): TripScreen {
+  ds = clamp(ds); de = clamp(de);
   const trip = part === "trip";
   let a: string, b: string, label: string, stopIdx: number | undefined, tok: string;
   if (trip) {
@@ -203,15 +212,13 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
   if (length <= 0) html += "<p><i>The end is before the start.</i></p>";
   const pad = (which: "s" | "e") =>
     [-15, -5, 5, 15].map((m) => {
-      const nds = which === "s" ? ds + m : ds;
-      const nde = which === "e" ? de + m : de;
+      const nds = which === "s" ? clamp(ds + m) : ds;
+      const nde = which === "e" ? clamp(de + m) : de;
       return btn(card, `${m > 0 ? "+" : "−"}${Math.abs(m)}`, "tt", tok, `${nds}.${nde}`);
     });
-  html += table([
-    [`<tg-button type="callback_data" data="noop">Start</tg-button>`, ...pad("s")],
-    [`<tg-button type="callback_data" data="noop">End</tg-button>`, ...pad("e")],
-    [btn(card, "✓ Save", "ts", tok, `${ds}.${de}`, "success")],
-  ]);
+  const labelled = (label: string, bs: string[]) => `<tr><td>${label}</td>${cellButtons(...bs.filter(Boolean))}</tr>`;
+  html += `<table>${labelled("Start", pad("s"))}${labelled("End", pad("e"))}</table>`;
+  html += table([ds || de ? (length > 0 ? [btn(card, "✓ Save", "ts", tok, `${ds}.${de}`, "success")] : []) : []]);
   return { html, map };
 }
 
@@ -275,6 +282,3 @@ export function notRightScreen(card: TripCard): TripScreen {
     ]);
   return { html, map };
 }
-
-// cb is re-exported for the handler's tests of the grammar.
-export { cb };
