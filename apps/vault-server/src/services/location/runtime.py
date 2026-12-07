@@ -97,9 +97,9 @@ class LocationRuntime:
             self._thread.start()
         for item in _read(self._inbox_path, {"events": []}).get("events", []):
             self._dispatch(item["seq"], TrackerEvent.from_dict(item["event"]))
-        # An end_trip_at the last run recorded but did not finish (it failed, or the server stopped).
-        self._ending |= {r["id"] for r in deps.records.all() if r.get("ending")}
-        self._finish_ends()
+        # An end_trip_at the last run did not finish is looked for at the first tick, not here:
+        # finishing closes a trip (a model call), and the server's start must not wait for it.
+        self._recover_ends = True
 
     # --- places --------------------------------------------------------------
 
@@ -186,15 +186,39 @@ class LocationRuntime:
             return True
 
     def _finish_ends(self) -> None:
-        """Finish any `end_trip_at` recorded but not finished (a failure after the tracker let the trip go)."""
-        from src.services.location.edits import finish_end
+        """Finish any `end_trip_at` not finished: a failure, or a stop, after the tracker let the trip go.
 
-        for trip_id in sorted(self._ending):
+        The first call after a start looks through every record once: one
+        marked `ending`, or an open one of the trip the tracker last let go
+        (`state.json` has the handover; the record may never have heard).
+        """
+        from src.services.location.edits import finish_end, handed_over_to
+
+        with self._lock:
+            handed = self.tracker.handed_over
+            scan, self._recover_ends = self._recover_ends, False
+        if scan:
             try:
-                if finish_end(trip_id, self.deps):
-                    self._ending.discard(trip_id)
+                found = {r["id"] for r in self.deps.records.all()
+                         if r.get("ending") or handed_over_to(r, handed) is not None}
+            except Exception as exc:
+                logger.error("location trips: looking for unfinished ends failed: %s", safe_error(exc))
+                with self._lock:
+                    self._recover_ends = True
+                found = set()
+            with self._lock:
+                self._ending |= found
+        with self._lock:
+            ids = sorted(self._ending)
+        for trip_id in ids:
+            try:
+                done = finish_end(trip_id, self.deps, handed)
             except Exception as exc:
                 logger.error("location trips: finishing an ended trip failed: %s", safe_error(exc))
+                continue
+            if done:
+                with self._lock:
+                    self._ending.discard(trip_id)
 
     def ack(self, item_id: str) -> bool:
         return self.deps.outbox.ack(item_id)
@@ -214,7 +238,7 @@ class LocationRuntime:
             queued = [(self._inbox_add(ev), ev) for ev in events]
         for seq, ev in queued:
             self._dispatch(seq, ev)
-        if self._ending:
+        if self._ending or self._recover_ends:
             self._finish_ends()
         # A share that stops still closes the open stay (SHARE_ENDED), but
         # says nothing: the owner did not want "Location sharing stopped"

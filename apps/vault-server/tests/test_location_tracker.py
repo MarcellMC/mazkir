@@ -269,3 +269,14 @@ def test_end_trip_in_stay_is_idempotent_for_the_stop_it_let_go():
     again = Tracker.from_dict(tr.to_dict(), HOME, [])
     assert again.end_trip_in_stay("t1", "s1") is True                  # a retry after a failure
     assert again.end_trip_in_stay("t1", "s2") is False
+
+
+def test_end_trip_in_stay_where_the_share_stopped():
+    tr, track = _at_a()
+    events = tr.tick(track.now + dt.timedelta(minutes=31))
+    assert kinds(events) == ["SHARE_ENDED"] and tr.trip.stops[-1].end is not None
+    assert tr.end_trip_in_stay("t1", "s1") is True and tr.trip is None
+    later = Track(track.now + dt.timedelta(hours=2), 1400).stay(10).walk_to(0).stay(5)
+    events = feed_all(tr, later.fixes)
+    assert kinds(events) == ["LEFT", "STOPPED", "LEFT_STOP", "BACK_HOME"] and events[0].trip.id == "t2"
+    assert events[0].trip.start_precision == "before"

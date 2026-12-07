@@ -1262,12 +1262,18 @@ def test_end_trip_at_current_stop_without_the_tracker_refused(tmp_path):
 
 
 def test_end_trip_at_an_earlier_stop_of_an_open_trip_refused(tmp_path):
-    deps, _, _, _ = _open_at(tmp_path, three_stops(), "s2", kind="LEFT_STOP")
+    deps, clock, rt, feed = live(tmp_path)
+    fixes = three_stops().fixes
+    n = len(Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10).walk_to(1400).stay(10).fixes)
+    feed(fixes[:n + 6])                                            # at s2, then 3 min walking away
+    trip_id = only_trip(deps)["id"]
+    rec = deps.records.get(trip_id)
+    assert stop_ids(rec) == ["s1", "s2"] and trip_of(rec).stop("s2").end is not None
     with pytest.raises(ValueError, match="moved on from stop s2"):
-        apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)      # left it: walking on
+        apply_edit(trip_id, "end_trip_at", {"stop_id": "s2"}, deps)    # really left: walking on
     with pytest.raises(ValueError, match="split the trip"):
-        apply_edit(TRIP, "end_trip_at", {"stop_id": "s1"}, deps)      # the trip went on after it
-    assert not deps.records.get(TRIP).get("edits")
+        apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)    # the trip went on after it
+    assert not deps.records.get(trip_id).get("edits") and rt.tracker.trip is not None
 
 
 def test_end_trip_at_the_first_stop_cancels_an_approved_leg_into_it(tmp_path):   # fix round 1, concern 3
@@ -1403,6 +1409,8 @@ def test_end_trip_at_unfinished_is_finished_by_the_clock(tmp_path, monkeypatch):
 def test_end_trip_at_unfinished_is_finished_on_restart(tmp_path, monkeypatch):
     deps, clock, rt, feed, trip_id, a, tail = _ended_but_unfinished(tmp_path, monkeypatch)
     restarted = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    assert deps.records.get(trip_id)["closed"] is False            # the start does not close it (no model wait)
+    restarted.tick(clock["now"])                                   # the first tick does
     rec = deps.records.get(trip_id)
     assert rec["closed"] is True and not rec.get("ending")
     _finished(deps, trip_id, a, lambda fixes: feed(fixes, restarted), tail)
@@ -1429,3 +1437,72 @@ def test_end_trip_at_on_the_second_record_of_a_split_open_trip(tmp_path):
     assert third["closed"] is True and stop_ids(third) == ["s1"] and trip_of(third).left_at > s2.start
     assert stop_ids(recs[first]) == ["s1"] and stop_ids(recs[second]) == []
     assert trip_of(recs[second]).back_at == s2.start
+
+
+# --- fix round 3: a share that stopped at the stop; the crash window before the mark ------
+
+def test_end_trip_at_a_stop_where_sharing_stopped(tmp_path):
+    """The live share expires while you are at A: A gets an end, but you are still there. Ending the
+    trip at A works, and a share that starts again away from A starts a new trip."""
+    deps, clock, rt, feed = live(tmp_path)
+    head, _ = stay_at_a_then_on()
+    feed(head)
+    trip_id = only_trip(deps)["id"]
+    clock["now"] = head[-1].ts + dt.timedelta(minutes=31)
+    rt.tick(clock["now"])                                          # SHARE_ENDED: the stop is given an end
+    rec = deps.records.get(trip_id)
+    a = trip_of(rec).stop("s1")
+    assert rec["closed"] is False and a.end is not None
+    out = apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)
+    assert out["record"]["closed"] is True and trip_of(out["record"]).back_at == a.start
+    assert rt.tracker.trip is None
+    later = Track(head[-1].ts + dt.timedelta(hours=2), 1400).stay(10).walk_to(0).stay(5).fixes
+    feed(later)                                                    # the share starts again, elsewhere
+    recs = {r["id"]: r for r in deps.records.all()}
+    assert len(recs) == 2
+    [new] = [r for r in recs.values() if r["id"] != trip_id]
+    assert new["closed"] is True and trip_of(new).left_at >= later[0].ts and stop_ids(new) == ["s1"]
+    assert trip_of(recs[trip_id]).back_at == a.start
+
+
+def test_end_trip_at_recovered_from_the_handover_after_a_crash_before_the_mark(tmp_path, monkeypatch):
+    """The tracker let go (state.json written) and the record's save failed before `ending` was marked:
+    the next start finds the open record of that trip and ends it at that stop."""
+    deps, clock, rt, feed = live(tmp_path)
+    head, tail = stay_at_a_then_on()
+    feed(head)
+    trip_id = only_trip(deps)["id"]
+    a = trip_of(deps.records.get(trip_id)).stop("s1")
+    real_save = deps.records.save
+
+    def crash(rec):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(deps.records, "save", crash)
+    with pytest.raises(OSError):
+        apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)
+    monkeypatch.setattr(deps.records, "save", real_save)
+    rec = deps.records.get(trip_id)
+    assert rec["closed"] is False and not rec.get("edits") and not rec.get("ending")   # nothing on disk
+    restarted = LocationRuntime(tmp_path / "loc", deps, synchronous=True)  # the process died; state.json kept
+    assert restarted.tracker.trip is None and restarted.tracker.handed_over == [trip_id, "s1"]
+    restarted.tick(clock["now"])
+    rec = deps.records.get(trip_id)
+    assert rec["closed"] is True and trip_of(rec).back_at == a.start and not rec.get("ending")
+    assert [e["op"] for e in rec["edits"]] == ["end_trip_at"]
+    feed(tail, restarted)
+    assert len(deps.records.all()) == 2 and trip_of(deps.records.get(trip_id)).back_at == a.start
+
+
+def test_end_trip_at_recovered_by_the_clock_without_a_restart(tmp_path, monkeypatch):
+    deps, clock, rt, feed = live(tmp_path)
+    head, _ = stay_at_a_then_on()
+    feed(head)
+    trip_id = only_trip(deps)["id"]
+    real_save = deps.records.save
+    monkeypatch.setattr(deps.records, "save", lambda rec: (_ for _ in ()).throw(OSError("disk gone")))
+    with pytest.raises(OSError):
+        apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)
+    monkeypatch.setattr(deps.records, "save", real_save)
+    rt.tick(clock["now"])
+    assert deps.records.get(trip_id)["closed"] is True and not rt._ending

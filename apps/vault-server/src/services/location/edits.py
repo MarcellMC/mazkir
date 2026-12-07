@@ -492,6 +492,20 @@ def _overlay_edit(rec: dict, trip: Trip, op: str, args: dict, deps, resolve,
     return rec, None, touched
 
 
+def _overlay_stop_id(rec: dict, base_id: str) -> str | None:
+    """The id `trip_of` shows a tracker stop under: a split's second half, a merge's kept id; None once removed."""
+    cur: str | None = base_id
+    for e in rec.get("edits") or []:
+        op = e.get("op")
+        if op == "split_stop" and e.get("stop_id") == cur:
+            cur = e["ids"][1]
+        elif op == "merge_stops" and cur in (e.get("stop_ids") or []):
+            cur = e["id"]
+        elif op == "remove_stop" and e.get("stop_id") == cur:
+            return None
+    return cur
+
+
 def _base_stop_id(rec: dict, stop_id: str) -> str | None:
     """The tracker's own id of the stop `trip_of` shows as `stop_id`: the latest one your edits made it from.
 
@@ -501,17 +515,7 @@ def _base_stop_id(rec: dict, stop_id: str) -> str | None:
     """
     found = None
     for s in (rec.get("trip") or {}).get("stops") or []:
-        cur: str | None = s["id"]
-        for e in rec.get("edits") or []:
-            op = e.get("op")
-            if op == "split_stop" and e.get("stop_id") == cur:
-                cur = e["ids"][1]
-            elif op == "merge_stops" and cur in (e.get("stop_ids") or []):
-                cur = e["id"]
-            elif op == "remove_stop" and e.get("stop_id") == cur:
-                cur = None
-                break
-        if cur == stop_id:
+        if _overlay_stop_id(rec, s["id"]) == stop_id:
             found = s["id"]
     return found
 
@@ -538,17 +542,24 @@ def _end_trip_at(rec: dict, trip: Trip, args: dict, deps, cancelled: dict[str, l
         # ("I was home from here"), and only when the tracker is at that same
         # stop and lets the trip go. An earlier stop would leave what came
         # after it nowhere; the record may be behind the tracker.
+        # A stop with an end may still be where you are: a share that stopped
+        # there ends it too. Whether you left is the tracker's to say (it is
+        # still in that stay only until you leave), never the record's.
         if i != len(trip.stops) - 1:
             raise ValueError(f"the trip went on after stop {sid}: split the trip there instead")
-        moved_on = f"the trip has moved on from stop {sid}: end it there once you are home"
-        if stop.end is not None:
-            raise ValueError(moved_on)
         handover = getattr(deps, "end_trip_in_stay", None)
         if handover is None:
             raise ValueError(f"nothing is tracking this trip now: end it at stop {sid} once you are home")
         base = _base_stop_id(rec, sid)
         if base is None or not handover(rec["trip"]["id"], base, rec["id"]):
-            raise ValueError(moved_on)
+            raise ValueError(f"the trip has moved on from stop {sid}: end it there once you are home")
+    return _record_end(rec, sid, deps, cancelled)
+
+
+def _record_end(rec: dict, sid: str, deps, cancelled: dict[str, list[str]]) -> list[str]:
+    """Record the end at `sid` (saved, marked `ending`), then finish it."""
+    trip = trip_of(rec)
+    stop, i = trip.stop(sid), _index(trip, sid)
     touched = [s.id for s in trip.stops[i:]]
     rec.setdefault("edits", []).append({"op": "end_trip_at", "stop_id": sid, "end": stop.start.isoformat()})
     rec["ending"] = touched
@@ -585,13 +596,34 @@ def _finish_end(rec: dict, deps, cancelled: dict[str, list[str]]) -> None:
     deps.records.save(rec)
 
 
-def finish_end(trip_id: str, deps) -> bool:
-    """Finish an `end_trip_at` recorded but never finished (the runtime's start and clock). True when none is left."""
+def handed_over_to(rec: dict, handed: list[str] | None) -> str | None:
+    """The stop an open record must end at because the tracker let its trip go there and the record never
+    heard (the server stopped, or the save failed, between the two); None otherwise."""
+    if (not handed or rec.get("closed") or rec.get("joined_into") or rec.get("ending")
+            or (rec.get("trip") or {}).get("id") != handed[0]):
+        return None
+    sid = _overlay_stop_id(rec, handed[1])
+    return sid if sid is not None and trip_of(rec).stop(sid) is not None else None
+
+
+def finish_end(trip_id: str, deps, handed: list[str] | None = None) -> bool:
+    """Finish an `end_trip_at` recorded but never finished (the runtime's clock). True when none is left.
+
+    `handed` is the tracker's last handover, `[trip id, stop id]`, once it no
+    longer carries that trip: an open record of that trip that was never
+    marked is ended at that stop now.
+    """
     with deps.records.lock_for(trip_id):
         rec = deps.records.get(trip_id)
-        if rec is None or not rec.get("ending"):
+        if rec is None:
             return True
-        _finish_end(rec, deps, {"cancelled": [], "calendar_failed": []})
+        cancelled: dict[str, list[str]] = {"cancelled": [], "calendar_failed": []}
+        if rec.get("ending"):
+            _finish_end(rec, deps, cancelled)
+        elif (sid := handed_over_to(rec, handed)) is not None:
+            _record_end(rec, sid, deps, cancelled)
+        else:
+            return True
         next_version(rec)
         deps.records.save(rec)
         return True
