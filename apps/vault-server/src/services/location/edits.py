@@ -60,6 +60,7 @@ from zoneinfo import ZoneInfo
 
 from src.services.geo import haversine_m
 from src.services.location.model import Leg, Stop, Trip
+from src.services.location.records import next_version
 
 EDIT_SOURCE = "agent_edit"
 CHANGED_STOP = "That stop changed — see the latest message."
@@ -333,6 +334,7 @@ def apply_edit(trip_id: str, op: str, args: dict[str, Any], deps, *, resolve: Re
         from src.services.location.messages import arrival_receipt
 
         receipt = arrival_receipt(rec, deps.events, deps.tz)    # records the line order a tap refers to
+        next_version(rec)                                       # the trip card's parts changed
         deps.records.save(rec)
         return {"record": rec, "receipt": receipt, "conflict": conflict, **cancelled, **extra}
 
@@ -954,11 +956,13 @@ def _join_trips(trip_id: str, args: dict, deps) -> dict[str, Any]:
             merged[f"joined:{second_id}:{part}"] = m
         deps.outbox.remove(second.get("arrival_item"))
         second.update(joined_into=first_id, blocks={}, merged={}, arrival_item=None)
+        next_version(second)
         deps.records.save(second)
         deps.records.save(first)
         _settle(first, deps, "JOIN")
         pipeline._log(deps, "EDIT", first, extra={"op": "join_trips", "stop_ids": joined_ids, "joined": second_id})
         receipt = arrival_receipt(first, deps.events, deps.tz)
+        next_version(first)
         deps.records.save(first)
         return {"record": first, "receipt": receipt, "conflict": None, "cancelled": [], "calendar_failed": [],
                 "trip_id": first_id, "joined": second_id}

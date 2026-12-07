@@ -302,12 +302,38 @@ class LocationRuntime:
         else:
             out["toast"] = "That line is gone — refresh /day."
             return out
+        # ✓ confirms the trip's purpose only when it covers the block that
+        # carries it (spec §5.2): ✓ All, or ✓ on the trip's own block.
+        return self._settle_parts(rec, parts, action, out, keep_approved=line == "all" and action == "no",
+                                  confirm=line == "all" or "trip" in parts)
+
+    def settle_parts(self, trip_id: str, parts: list[str], action: str) -> dict[str, Any]:
+        """✓ (`ok`) or ✕ (`no`) on a trip's parts, by block key (`trip`, `stop:s1`, `leg:s1-s2`).
+
+        The trip card's path to what a tap on the arrival message does: the
+        same `approvals` and `syncs` for the route to run, and the same
+        settling of a block of yours the trip merged with. Raises KeyError
+        when the trip is gone.
+        """
+        with self.deps.records.lock_for(trip_id):
+            rec = self.deps.records.get(trip_id)
+            if rec is None:
+                raise KeyError(trip_id)
+            out: dict[str, Any] = {"receipt": None, "toast": None, "open_question": None, "approvals": [],
+                                   "syncs": [], "rerender": False}
+            if rec.get("joined_into"):
+                out["toast"] = JOINED_TRIP
+                return out
+            return self._settle_parts(rec, parts, action, out, keep_approved=False, confirm="trip" in parts)
+
+    def _settle_parts(self, rec: dict, parts: list[str], action: str, out: dict[str, Any], *,
+                      keep_approved: bool, confirm: bool) -> dict[str, Any]:
         state = "approved" if action == "ok" else "dismissed"
         kept = 0
         for part in parts:
             ref = (rec.get("blocks") or {}).get(part)
             if ref and not ref.get("gone"):
-                if line == "all" and action == "no" and self._all_approved(ref):
+                if keep_approved and self._all_approved(ref):
                     kept += 1               # ✕ Not right keeps what you ✓'d
                     continue
                 # Every piece of a block split at midnight, not only the first.
@@ -318,9 +344,7 @@ class LocationRuntime:
             if merged and not merged.get("confirmed"):
                 if self._settle_merged(merged, action):
                     out["syncs"].append((merged["date"], merged["event_id"]))
-        # ✓ confirms the trip's purpose only when it covers the block that
-        # carries it (spec §5.2): ✓ All, or ✓ on the trip's own block.
-        if action == "ok" and (line == "all" or "trip" in parts):
+        if action == "ok" and confirm:
             rec["confirmed"] = True
         self.deps.records.save(rec)
         out["rerender"] = True

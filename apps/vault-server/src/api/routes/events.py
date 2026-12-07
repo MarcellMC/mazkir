@@ -1,5 +1,6 @@
 """Unified events API — auto-merges from sources on read, persists enriched data."""
 
+import asyncio
 import logging
 from datetime import date as date_type, datetime, time
 from typing import Literal
@@ -24,6 +25,26 @@ def _rfc3339(timestamp: str | None) -> str | None:
     if timestamp and len(timestamp) == 16:
         return f"{timestamp}:00"
     return timestamp
+
+
+async def _bump_trip_of(event: dict | None) -> None:
+    """A block of a location trip changed: bump the trip's version (trip card spec §4.2).
+
+    The trip card addresses parts by index at a version, so a card drawn
+    before this change must be refused rather than applied to a shifted part.
+    Never fails the caller; off the event loop, since the worker can hold the
+    trip's lock for seconds.
+    """
+    trip_id = ((event or {}).get("trip") or {}).get("id")
+    if not trip_id:
+        return
+    from src.services.location.records import bump_version
+    from src.services.location.runtime import get_runtime
+
+    rt = get_runtime()
+    if rt is None:
+        return
+    await asyncio.to_thread(bump_version, rt.deps.records, trip_id)
 
 
 async def _push_edit_to_google(event: dict) -> dict:
@@ -244,6 +265,7 @@ async def patch_event(date: date_type, event_id: str, body: PatchEventBody):
     response = {"updated": event_id, "event": event}
     if updates.keys() & {"name", "start_time", "end_time"}:
         response["calendar_sync"] = await _push_edit_to_google(event)
+    await _bump_trip_of(event)
     return response
 
 
@@ -305,6 +327,7 @@ async def cancel_event(date: date_type, event_id: str):
             if candidate.get("id") == event_id:
                 candidate["state"] = "dismissed"
         events_svc.save_events(date_str, merged)
+    await _bump_trip_of(event)
 
     return {
         "ok": True, "cancelled": event_id,
@@ -369,6 +392,7 @@ async def delete_event(date: date_type, event_id: str):
     with events_svc.lock:
         merged = events_svc.reconcile(date_str, fresh, available)
         events_svc.save_events(date_str, [e for e in merged if e.get("id") != event_id])
+    await _bump_trip_of(event)
     return {"ok": True, "deleted": event_id, "calendar_sync": calendar_sync}
 
 
@@ -532,6 +556,7 @@ async def set_event_state(date: date_type, event_id: str, body: SetStateBody):
         if habit:
             response["habit"] = {"name": habit["name"], "tokens_earned": habit["tokens_earned"],
                                  "new_streak": habit["new_streak"]}
+    await _bump_trip_of(event)
     await _settle_trip_parts(date, event, body, merged)
     return response
 

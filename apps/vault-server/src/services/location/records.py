@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
 import threading
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from src.services.location.model import Trip
+
+logger = logging.getLogger(__name__)
 
 TRIP_ID = re.compile(r"^[0-9a-f]{8}$")
 
@@ -29,6 +32,33 @@ def new_record(trip: Trip) -> dict[str, Any]:
 def version_of(rec: dict[str, Any]) -> int:
     """The record's edit version; 0 until something bumps it."""
     return int(rec.get("version") or 0)
+
+
+def next_version(rec: dict[str, Any]) -> None:
+    """Bump the version of a record the caller holds under its lock and is about to save.
+
+    The trip card addresses parts by their index at a version (trip card spec
+    §4.2), so anything the server does that changes the card bumps it: an
+    edit, an answer, a tracker event, a part's block state.
+    """
+    rec["version"] = version_of(rec) + 1
+
+
+def bump_version(records: "TripRecords", trip_id: str) -> None:
+    """Bump a trip's version under its lock, for a writer that does not hold the record.
+
+    Never raises: the user's action has already happened, and a missed bump
+    only means a stale card is redrawn once more. Logged by type only.
+    """
+    try:
+        with records.lock_for(trip_id):
+            rec = records.get(trip_id)
+            if rec is None:
+                return
+            next_version(rec)
+            records.save(rec)
+    except Exception as exc:
+        logger.warning("trip version bump failed (%s)", type(exc).__name__)
 
 
 class TripRecords:

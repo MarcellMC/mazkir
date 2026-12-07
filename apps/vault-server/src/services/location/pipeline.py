@@ -41,7 +41,7 @@ from src.services.location.map_lookup import map_area, map_near, street_named
 from src.services.location.messages import arrival_receipt, question_receipt
 from src.services.location.model import TrackerEvent, Trip, safe_error
 from src.services.location.names import canonical, known_names, name_key, title_for
-from src.services.location.records import new_record
+from src.services.location.records import new_record, next_version
 from src.services.location.visits import earlier_visits
 from src.services.location.writer import apply_blocks, plan_blocks
 from src.tracing_setup import get_tracer
@@ -428,6 +428,9 @@ def _handle_on(rec: dict | None, ev: TrackerEvent, deps: TripDeps) -> None:
     if ev.kind != "BACK_HOME":
         _name_from_your_block(rec, deps)
     _refresh_arrival(rec, deps)
+    # A stop begun or ended, the trip home: its parts (and their order) changed,
+    # so a card drawn before must not address them by index (ruling R17).
+    next_version(rec)
     deps.records.save(rec)
 
 
@@ -533,6 +536,7 @@ def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str |
     _settle_legs(rec, deps, places)
     _apply(rec, deps, places)
     _refresh_arrival(rec, deps)
+    next_version(rec)                  # a name, a pause: the trip card changed
     deps.records.save(rec)
     _log(deps, "ANSWER", rec, stop_id, extra={"answer": purpose, "pause": pause, "place": place})
     out = {"record": rec, "conflict": conflict}
