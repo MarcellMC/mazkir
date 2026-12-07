@@ -222,3 +222,41 @@ def test_leg_after_a_stop_across_silence_starts_at_first_point_away():
     stop = left_stop.trip.stops[0]
     assert stop.end == stop_last
     assert tr._trip.legs[1].start == first_away
+
+
+# --- end_trip_at at the stop you are at (trip card fix round 1, ruling R18) -------
+
+def _at_a():
+    ids = iter(["t1", "t2"])
+    tr = tracker(new_id=lambda: next(ids))
+    track = Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10)
+    assert kinds(feed_all(tr, track.fixes, flush=False)) == ["LEFT", "STOPPED"]
+    return tr, track
+
+
+def test_end_trip_in_stay_lets_the_trip_go_and_leaving_starts_a_new_one():
+    tr, track = _at_a()
+    assert tr.end_trip_in_stay("t1") is True
+    assert tr.trip is None
+    events = feed_all(tr, track.walk_to(1400).stay(10).walk_to(0).stay(5).fixes)
+    assert kinds(events) == ["LEFT", "STOPPED", "LEFT_STOP", "BACK_HOME"]
+    assert {e.trip.id for e in events} == {"t2"}
+    trip = events[-1].trip
+    assert trip.origin == "stay" and [s.id for s in trip.stops] == ["s1"]
+    assert trip.left_at > t(13, 10, 28) and trip.back_at is not None
+
+
+def test_end_trip_in_stay_survives_a_state_round_trip():
+    tr, track = _at_a()
+    tr.end_trip_in_stay("t1")
+    again = Tracker.from_dict(tr.to_dict(), HOME, [], new_id=lambda: "t9")
+    events = feed_all(again, track.walk_to(1400).stay(10).fixes)
+    assert kinds(events) == ["LEFT", "STOPPED"] and events[0].trip.id == "t9"
+
+
+def test_end_trip_in_stay_refused_unless_at_the_trips_last_stop():
+    tr, track = _at_a()
+    assert tr.end_trip_in_stay("other") is False                       # not the trip being written
+    feed_all(tr, track.walk_to(1400).fixes, flush=False)               # left A, walking
+    assert tr.end_trip_in_stay("t1") is False and tr.trip is not None
+    assert tracker().end_trip_in_stay("t1") is False                    # no trip at all

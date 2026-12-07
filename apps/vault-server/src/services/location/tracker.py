@@ -28,6 +28,9 @@ The rules, in the order the plan (Task 3) numbers them:
 10. No fix for 30 minutes means the share ended (SHARE_ENDED, once).
 11. Midnight is not special.
 12. Without a known home a trip never closes; the runtime handles that.
+13. `end_trip_in_stay`: you said the open trip ended at the stop you are at.
+    The trip is let go and that stop is a plain stay, so leaving it starts a
+    new trip, as leaving home does.
 """
 
 from __future__ import annotations
@@ -155,6 +158,23 @@ class Tracker:
     @property
     def last_fix_ts(self) -> dt.datetime | None:
         return self._last_seen
+
+    def end_trip_in_stay(self, trip_id: str) -> bool:
+        """You said the open trip ended at the stop you are at: from its start on, that place is a stay.
+
+        The trip is let go and its stop becomes a plain confirmed stay, the
+        state a trip ends in at home, but elsewhere: leaving it starts a new
+        trip (LEFT, a new id) from here. Only for the trip being written, and
+        only while you are at its last stop (open, or closed by a share that
+        stopped there); otherwise nothing changes and it returns False.
+        """
+        stay = self._stay
+        if (self._trip is None or self._trip.id != trip_id or stay is None or not stay.confirmed
+                or not self._trip.stops or stay.stop_id != self._trip.stops[-1].id):
+            return False
+        stay.stop_id = None
+        self._trip, self._speeds, self._home_run = None, [], []
+        return True
 
     def set_home(self, home: tuple[float, float]) -> None:
         self.home = home

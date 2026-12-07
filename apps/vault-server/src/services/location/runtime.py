@@ -84,6 +84,7 @@ class LocationRuntime:
         state = _read(self._state_path, {})
         self.chat_id: int | None = state.get("chat_id")
         deps.chat_id = lambda: self.chat_id
+        deps.end_trip_in_stay = self.end_trip_in_stay
         home, others = self._places()
         self.tracker = (Tracker.from_dict(state["tracker"], home, others, params) if state.get("tracker")
                         else Tracker(home, others, params))
@@ -164,6 +165,19 @@ class LocationRuntime:
         for seq, ev in queued:
             self._dispatch(seq, ev)
         return self.deps.outbox.serve()
+
+    def end_trip_in_stay(self, trip_id: str) -> bool:
+        """The tracker lets the open trip go: you are staying where it ended (`end_trip_at`).
+
+        Called under the trip's lock; this lock is never held while waiting for
+        a trip's, so the order cannot deadlock. Persisted at once, so a restart
+        does not bring the trip back.
+        """
+        with self._lock:
+            if not self.tracker.end_trip_in_stay(trip_id):
+                return False
+            self._persist()
+            return True
 
     def ack(self, item_id: str) -> bool:
         return self.deps.outbox.ack(item_id)

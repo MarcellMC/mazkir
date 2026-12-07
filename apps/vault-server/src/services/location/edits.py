@@ -23,7 +23,9 @@ machine, like the tracker's own stops):
   `trip_of` showed it, its stop ids prefixed `j`, appended to this one)
 - `{op: "end_trip_at", stop_id, end}` (the trip ended on arriving at that
   stop, and the rest is a stay: a `window` ending at the stop's start, `end`
-  pinned as a time, so the tracker's later stops never come back)
+  pinned as a time, so the tracker's later stops never come back). On an open
+  trip only the stop you are at, and only once the tracker lets the trip go
+  (`deps.end_trip_in_stay`): leaving that place then starts a new trip
 
 Applied to the trip as it is now, not as it was: a split cuts the stop's
 current span at `at`, so a later LEFT_STOP still moves the second half's end;
@@ -465,11 +467,15 @@ def _overlay_edit(rec: dict, trip: Trip, op: str, args: dict, deps, resolve,
         sid = _stop(trip, args, rec)
         stop, i = trip.stop(sid), _index(trip, sid)
         if not rec.get("closed"):
-            # The tracker is still writing this trip: where you are now is not a stop you can end at.
-            if stop.end is None:
-                raise ValueError(f"you are still at stop {sid}: end the trip there once you have left it")
-            if i == len(trip.stops) - 1:
-                raise ValueError(f"stop {sid} is the last stop so far and the trip is still going on: "
+            # The trip is still being written. Only the stop you are at can end
+            # it ("I was home from here"), and only when the tracker lets the
+            # trip go: from then on that place is a stay, and leaving it starts
+            # a new trip. An earlier stop would leave what came after it nowhere.
+            if i != len(trip.stops) - 1:
+                raise ValueError(f"the trip went on after stop {sid}: split the trip there instead")
+            handover = getattr(deps, "end_trip_in_stay", None)
+            if handover is None or not handover(rec["trip"]["id"]):
+                raise ValueError(f"you have left stop {sid} and the trip is still going on: "
                                  "end it there once you are home")
         edit = {"op": op, "stop_id": sid, "end": stop.start.isoformat()}
         touched = [s.id for s in trip.stops[i:]]

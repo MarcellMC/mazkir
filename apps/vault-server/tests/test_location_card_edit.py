@@ -554,3 +554,29 @@ def test_end_trip_at_the_last_stop_of_an_open_trip_409(open_env):
     assert r.status_code == 409
     assert "still going on" in r.json()["toast"] and r.json()["card"]["open"] is True
     assert version(deps) == start and not deps.records.get(TRIP).get("edits")
+
+
+def test_end_trip_at_the_stop_you_are_at_through_the_card(tmp_path, monkeypatch):
+    """R18: "I was home from here" on the open trip's current stop closes it; leaving is a new trip."""
+    deps, clock = make_deps(tmp_path)
+    client, rt = _setup(tmp_path, monkeypatch, deps)
+    head = Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10)
+    n = len(head.fixes)
+    fixes = head.walk_to(1400).stay(10).fixes
+
+    def feed(points):
+        for f in points:
+            clock["now"] = f.ts
+            rt.feed({"kind": "live", "ts": f.ts.isoformat(), "lat": f.lat, "lng": f.lng, "accuracy_m": f.accuracy_m})
+
+    feed(fixes[:n])
+    [rec] = deps.records.all()
+    trip_id = rec["id"]
+    v = int(rec.get("version") or 0)
+    r = client.post(f"/locations/trips/{trip_id}/edit", json={"version": v, "op": "end_trip_at", "part": "s1"})
+    assert r.status_code == 200, r.text
+    card = r.json()["card"]
+    assert card["open"] is False and not [p for p in card["parts"] if p["kind"] == "stop"]
+    feed(fixes[n:])
+    assert len(deps.records.all()) == 2
+    assert trip_of(deps.records.get(trip_id)).back_at.isoformat() == deps.records.get(trip_id)["edits"][-1]["end"]

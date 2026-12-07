@@ -74,6 +74,8 @@ class TripDeps:
     map_index: Path | None = None      # the local map copy (map spec); None: no map, stops asked as before
     raw_dir: Path | None = None        # data/locations/raw: the points an edit's stop centre comes from
     calendar: Any = None               # CalendarService: an edit cancels the Google entry of a block it drops
+    # The runtime's tracker letting its open trip go (end_trip_at at the stop you are at); None: no tracker.
+    end_trip_in_stay: Callable[[str], bool] | None = None
 
 
 def _places(deps: TripDeps):
