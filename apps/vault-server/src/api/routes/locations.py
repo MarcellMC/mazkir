@@ -155,12 +155,12 @@ class _NoPoints(Exception):
     pass
 
 
-def _render_map(rt, rec: dict, view: str, stop_id: str | None, theme: str) -> bytes:
-    """Draws one image from the trip's own raw points. Runs in a worker thread; raises ValueError on no points."""
-    from src.services.location.card import near_places
+def _prepare_map(rt, rec: dict) -> dict:
+    """What the map would draw: points, stops, title and a content fingerprint. Raises _NoPoints."""
+    import hashlib
+    import json
+
     from src.services.location.edits import trip_of
-    from src.services.location.mapimg.roads import roads_path
-    from src.services.location.mapimg.route import render_stop, render_trip
     from src.services.location.raw import load_fixes
 
     deps = rt.deps
@@ -175,17 +175,31 @@ def _render_map(rt, rec: dict, view: str, stop_id: str | None, theme: str) -> by
            if f.ts >= trip.left_at and (end is None or f.ts <= end)
            and (f.accuracy_m is None or f.accuracy_m <= 30)]
     if not pts:
-        raise ValueError("no points")
+        raise _NoPoints()
     horizon = pts[-1][0]
     stops = [{"id": s.id, "n": i, "lat": s.lat, "lng": s.lng, "start": s.start.isoformat(),
               "end": (s.end or horizon).isoformat()} for i, s in enumerate(trip.stops, 1)]
+    purpose = rec.get("purpose")
+    title = (purpose.get("name") if isinstance(purpose, dict) else None) or "Trip"
+    drawn = {"left": trip.left_at.isoformat(), "back": trip.back_at.isoformat() if trip.back_at else "open",
+             "stops": [[s["id"], s["start"], s["end"], round(s["lat"], 4), round(s["lng"], 4)] for s in stops],
+             "title": title, "n": len(pts), "last": horizon.isoformat()}
+    fp = hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:8]
+    return {"trip": trip, "pts": pts, "stops": stops, "title": title, "fp": fp}
+
+
+def _render_map(rt, prep: dict, view: str, stop_id: str | None, theme: str) -> bytes:
+    """Draws one image. Runs in a worker thread."""
+    from src.services.location.card import near_places
+    from src.services.location.mapimg.roads import roads_path
+    from src.services.location.mapimg.route import render_stop, render_trip
+
+    deps = rt.deps
     db = roads_path(settings.location_map_path)
     if view == "stop":
-        stop = trip.stop(stop_id)
-        pins = near_places(deps, stop)
-        return render_stop(db, pts, stops, stop_id, pins, theme=theme, tz=deps.tz)
-    title = (rec.get("purpose") or {}).get("name") if isinstance(rec.get("purpose"), dict) else None
-    return render_trip(db, pts, stops, title=title or "Trip", theme=theme, tz=deps.tz)
+        pins = near_places(deps, prep["trip"].stop(stop_id))
+        return render_stop(db, prep["pts"], prep["stops"], stop_id, pins, theme=theme, tz=deps.tz)
+    return render_trip(db, prep["pts"], prep["stops"], title=prep["title"], theme=theme, tz=deps.tz)
 
 
 @router.get("/trips/{trip_id}/map.png")
@@ -209,10 +223,11 @@ async def trip_map(trip_id: str = Path(pattern=_ID), view: Literal["trip", "stop
         raise HTTPException(404, "No map yet")
     root = FsPath(settings.location_data_path) / "maps"
     try:
+        prep = await asyncio.to_thread(_prepare_map, rt, rec)
         data = await asyncio.to_thread(
             cached, root, trip_id, version_of(rec), view, stop if view == "stop" else None, theme,
-            lambda: _render_map(rt, rec, view, stop, theme))
-    except ValueError:
+            lambda: _render_map(rt, prep, view, stop, theme), fp=prep["fp"])
+    except _NoPoints:
         raise HTTPException(404, "No map yet")
     except Exception as exc:
         from src.services.location.model import safe_error

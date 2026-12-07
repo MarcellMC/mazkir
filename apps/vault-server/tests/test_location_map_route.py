@@ -75,13 +75,14 @@ def test_map_png_served_and_cached(env, monkeypatch):
     assert r.content[:8] == b"\x89PNG\r\n\x1a\n"
     r2 = env.client.get(f"/locations/trips/{TRIP}/map.png")
     assert r2.content == r.content and len(calls) == 1
-    assert (env.tmp / "maps" / f"{TRIP}-0-trip-all-light.png").exists()
+    [f] = list((env.tmp / "maps").glob(f"{TRIP}-0-*-trip-all-light.png"))
+    assert len(f.name.split("-")[2]) == 8
 
 
 def test_stop_view_renders(env):
     r = env.client.get(f"/locations/trips/{TRIP}/map.png?view=stop&stop=s1&theme=dark")
     assert r.status_code == 200 and r.content[:4] == b"\x89PNG"
-    assert (env.tmp / "maps" / f"{TRIP}-0-stop-s1-dark.png").exists()
+    assert len(list((env.tmp / "maps").glob(f"{TRIP}-0-*-stop-s1-dark.png"))) == 1
 
 
 def test_new_version_renders_again_and_drops_old_file(env, monkeypatch):
@@ -93,7 +94,56 @@ def test_new_version_renders_again_and_drops_old_file(env, monkeypatch):
     env.client.get(f"/locations/trips/{TRIP}/map.png")
     assert len(calls) == 2
     names = sorted(p.name for p in (env.tmp / "maps").glob("*.png"))
-    assert names == [f"{TRIP}-1-trip-all-light.png"]
+    assert len(names) == 1 and names[0].startswith(f"{TRIP}-1-")
+
+
+def test_open_trip_gaining_points_renders_again(env, monkeypatch):
+    calls = count_renders(monkeypatch)
+    rec = env.records.get(TRIP)
+    rec["trip"]["back_at"] = None
+    env.records.save(rec)
+    env.client.get(f"/locations/trips/{TRIP}/map.png")
+    env.client.get(f"/locations/trips/{TRIP}/map.png")
+    assert len(calls) == 1
+    fx = Track(t(1, 9, 20), 240, 120).stay(1).fixes
+    for f in fx:
+        append_point(env.tmp, {"source": "telegram", "kind": "live", "ts": f.ts, "lat": f.lat,
+                               "lng": f.lng, "accuracy_m": 10.0}, TZ)
+    env.client.get(f"/locations/trips/{TRIP}/map.png")
+    assert len(calls) == 2
+    assert len(list((env.tmp / "maps").glob("*.png"))) == 1
+
+
+def test_renamed_trip_renders_again_same_content_once(env, monkeypatch):
+    calls = count_renders(monkeypatch)
+    env.client.get(f"/locations/trips/{TRIP}/map.png")
+    env.client.get(f"/locations/trips/{TRIP}/map.png")
+    assert len(calls) == 1
+    rec = env.records.get(TRIP)
+    rec["purpose"] = {"name": "Errand"}
+    env.records.save(rec)
+    env.client.get(f"/locations/trips/{TRIP}/map.png")
+    assert len(calls) == 2
+    assert len(list((env.tmp / "maps").glob("*.png"))) == 1
+
+
+def test_cache_one_file_per_key_and_stale_tmp_cleaned(tmp_path):
+    from src.services.location.mapimg.cache import cached
+    stale = tmp_path / f".{TRIP}-0-a-trip-all-light.png.1.1.tmp"
+    stale.write_bytes(b"x")
+    import os, time
+    os.utime(stale, (time.time() - 7200,) * 2)
+    cached(tmp_path, TRIP, 0, "trip", None, "light", lambda: b"a", fp="aaaaaaaa")
+    cached(tmp_path, TRIP, 0, "trip", None, "dark", lambda: b"d", fp="aaaaaaaa")
+    cached(tmp_path, TRIP, 0, "trip", None, "light", lambda: b"b", fp="bbbbbbbb")
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        f"{TRIP}-0-aaaaaaaa-trip-all-dark.png", f"{TRIP}-0-bbbbbbbb-trip-all-light.png"]
+
+
+def test_other_value_error_is_a_500_not_a_404(env, monkeypatch):
+    from src.services.location.mapimg import route as mr
+    monkeypatch.setattr(mr, "render_trip", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    assert env.client.get(f"/locations/trips/{TRIP}/map.png").status_code == 500
 
 
 def test_unknown_stop_404(env):
