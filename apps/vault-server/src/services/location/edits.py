@@ -25,7 +25,9 @@ machine, like the tracker's own stops):
   stop, and the rest is a stay: a `window` ending at the stop's start, `end`
   pinned as a time, so the tracker's later stops never come back). On an open
   trip only the stop you are at, and only once the tracker lets the trip go
-  (`deps.end_trip_in_stay`): leaving that place then starts a new trip
+  at that same stop (`deps.end_trip_in_stay`): leaving that place then starts
+  a new trip. `rec["ending"]` (the stop ids it took out) marks one recorded
+  but not yet finished; `finish_end` finishes it
 
 Applied to the trip as it is now, not as it was: a split cuts the stop's
 current span at `at`, so a later LEFT_STOP still moves the second half's end;
@@ -345,6 +347,8 @@ def apply_edit(trip_id: str, op: str, args: dict[str, Any], deps, *, resolve: Re
         elif op == "restore_block":
             touched = _restore(rec, args, deps)
             _replan(rec, deps)
+        elif op == "end_trip_at":
+            touched = _end_trip_at(rec, trip, args, deps, cancelled)
         else:
             rec, conflict, touched = _overlay_edit(rec, trip, op, args, deps, resolve, cancelled, extra)
         pipeline._log(deps, "EDIT", rec, extra={"op": op, "stop_ids": touched,
@@ -463,22 +467,6 @@ def _overlay_edit(rec: dict, trip: Trip, op: str, args: dict, deps, resolve,
                 **({"end": end.isoformat()} if args.get("end") else {})}
         infos.setdefault(sid, _fresh_info())["source"] = EDIT_SOURCE
         touched = [sid]
-    elif op == "end_trip_at":
-        sid = _stop(trip, args, rec)
-        stop, i = trip.stop(sid), _index(trip, sid)
-        if not rec.get("closed"):
-            # The trip is still being written. Only the stop you are at can end
-            # it ("I was home from here"), and only when the tracker lets the
-            # trip go: from then on that place is a stay, and leaving it starts
-            # a new trip. An earlier stop would leave what came after it nowhere.
-            if i != len(trip.stops) - 1:
-                raise ValueError(f"the trip went on after stop {sid}: split the trip there instead")
-            handover = getattr(deps, "end_trip_in_stay", None)
-            if handover is None or not handover(rec["trip"]["id"]):
-                raise ValueError(f"you have left stop {sid} and the trip is still going on: "
-                                 "end it there once you are home")
-        edit = {"op": op, "stop_id": sid, "end": stop.start.isoformat()}
-        touched = [s.id for s in trip.stops[i:]]
     else:                                                   # remove_stop
         sid = _stop(trip, args, rec)
         edit = {"op": op, "stop_id": sid}
@@ -491,23 +479,122 @@ def _overlay_edit(rec: dict, trip: Trip, op: str, args: dict, deps, resolve,
     gone = [s for s in touched if s not in current]
     for sid in gone:
         deps.outbox.withdraw(pipeline.question_key(rec["id"], sid))
-        if op in ("merge_stops", "remove_stop", "end_trip_at"):
+        if op in ("merge_stops", "remove_stop"):
             _cancel_block(rec, f"stop:{sid}", deps, cancelled)
-    if op in ("split_stop", "merge_stops", "remove_stop", "end_trip_at"):
+    if op in ("split_stop", "merge_stops", "remove_stop"):
         _follow_legs(rec, edit, deps, cancelled, gone)
     deps.records.save(rec)
     if name:
         out = pipeline.apply_answer(rec["id"], edit["id"], name, place, deps, osm=osm)
         _street(out, extra)
         return out["record"], out["conflict"], touched
-    if op == "end_trip_at" and not rec.get("closed"):
-        # You said the trip is over: it is finished as at home (it asks why, the arrival message is queued).
-        pipeline.close_trip(rec, deps, pipeline._places(deps), "END_TRIP_AT")
-        pipeline._refresh_arrival(rec, deps)
-        deps.records.save(rec)
-        return rec, None, touched
     _replan(rec, deps)
     return rec, None, touched
+
+
+def _base_stop_id(rec: dict, stop_id: str) -> str | None:
+    """The tracker's own id of the stop `trip_of` shows as `stop_id`: the latest one your edits made it from.
+
+    A split's second half is its stop; a merged stop is the last one merged
+    in (the tracker is at the latest). None when no tracker stop maps to it
+    (a stop you added, or the tracker's record is behind).
+    """
+    found = None
+    for s in (rec.get("trip") or {}).get("stops") or []:
+        cur: str | None = s["id"]
+        for e in rec.get("edits") or []:
+            op = e.get("op")
+            if op == "split_stop" and e.get("stop_id") == cur:
+                cur = e["ids"][1]
+            elif op == "merge_stops" and cur in (e.get("stop_ids") or []):
+                cur = e["id"]
+            elif op == "remove_stop" and e.get("stop_id") == cur:
+                cur = None
+                break
+        if cur == stop_id:
+            found = s["id"]
+    return found
+
+
+def _end_trip_at(rec: dict, trip: Trip, args: dict, deps, cancelled: dict[str, list[str]]) -> list[str]:
+    """The trip ended on arriving at a stop; the rest is a stay (trip card spec §4.2, ruling R18).
+
+    On an open trip only the stop you are at, and only once the tracker has
+    let the trip go at that same stop (`deps.end_trip_in_stay`, idempotent):
+    leaving that place then starts a new trip. The edit is saved, marked
+    `ending`, as soon as the tracker has let go, so a failure after that
+    leaves the intent recorded: a retry, the runtime's clock or its next
+    start finishes it (`finish_end`).
+    """
+    if rec.get("ending"):
+        # Recorded before, never finished: finish it, whatever this call named.
+        touched = list(rec["ending"])
+        _finish_end(rec, deps, cancelled)
+        return touched
+    sid = _stop(trip, args, rec)
+    stop, i = trip.stop(sid), _index(trip, sid)
+    if not rec.get("closed"):
+        # The trip is still being written. Only the stop you are at can end it
+        # ("I was home from here"), and only when the tracker is at that same
+        # stop and lets the trip go. An earlier stop would leave what came
+        # after it nowhere; the record may be behind the tracker.
+        if i != len(trip.stops) - 1:
+            raise ValueError(f"the trip went on after stop {sid}: split the trip there instead")
+        moved_on = f"the trip has moved on from stop {sid}: end it there once you are home"
+        if stop.end is not None:
+            raise ValueError(moved_on)
+        handover = getattr(deps, "end_trip_in_stay", None)
+        if handover is None:
+            raise ValueError(f"nothing is tracking this trip now: end it at stop {sid} once you are home")
+        base = _base_stop_id(rec, sid)
+        if base is None or not handover(rec["trip"]["id"], base, rec["id"]):
+            raise ValueError(moved_on)
+    touched = [s.id for s in trip.stops[i:]]
+    rec.setdefault("edits", []).append({"op": "end_trip_at", "stop_id": sid, "end": stop.start.isoformat()})
+    rec["ending"] = touched
+    next_version(rec)                    # the parts changed even if what follows fails
+    deps.records.save(rec)
+    _finish_end(rec, deps, cancelled)
+    return touched
+
+
+def _finish_end(rec: dict, deps, cancelled: dict[str, list[str]]) -> None:
+    """Everything after the edit is recorded: free the stops' blocks, follow the legs, close or re-plan.
+
+    Each step is safe to run again: a cancelled block is skipped, a closed trip is closed again as at home.
+    """
+    from src.services.location import pipeline
+
+    touched = list(rec.get("ending") or [])
+    edit = next(e for e in reversed(rec.get("edits") or []) if e.get("op") == "end_trip_at")
+    current = {s.id for s in trip_of(rec).stops}
+    gone = [s for s in touched if s not in current]
+    for sid in gone:
+        deps.outbox.withdraw(pipeline.question_key(rec["id"], sid))
+        _cancel_block(rec, f"stop:{sid}", deps, cancelled)
+    _follow_legs(rec, edit, deps, cancelled, gone)
+    deps.records.save(rec)
+    places = pipeline._places(deps)
+    if not rec.get("closed"):
+        # You said the trip is over: it is finished as at home (it asks why, the arrival message is queued).
+        pipeline.close_trip(rec, deps, places, "END_TRIP_AT")
+    else:
+        pipeline._apply(rec, deps, places)
+    pipeline._refresh_arrival(rec, deps)
+    rec.pop("ending", None)
+    deps.records.save(rec)
+
+
+def finish_end(trip_id: str, deps) -> bool:
+    """Finish an `end_trip_at` recorded but never finished (the runtime's start and clock). True when none is left."""
+    with deps.records.lock_for(trip_id):
+        rec = deps.records.get(trip_id)
+        if rec is None or not rec.get("ending"):
+            return True
+        _finish_end(rec, deps, {"cancelled": [], "calendar_failed": []})
+        next_version(rec)
+        deps.records.save(rec)
+        return True
 
 
 def _restore(rec: dict, args: dict, deps) -> list[str]:

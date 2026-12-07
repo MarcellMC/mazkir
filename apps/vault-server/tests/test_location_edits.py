@@ -1255,7 +1255,7 @@ def _north(m):
 def test_end_trip_at_current_stop_without_the_tracker_refused(tmp_path):
     """No runtime to let the trip go (or it moved on): refused, nothing written."""
     deps, _, _, _ = _open_at(tmp_path, three_stops(), "s2")
-    with pytest.raises(ValueError, match="still going on"):
+    with pytest.raises(ValueError, match="nothing is tracking"):
         apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
     rec = deps.records.get(TRIP)
     assert not rec.get("edits") and rec["closed"] is False
@@ -1263,7 +1263,7 @@ def test_end_trip_at_current_stop_without_the_tracker_refused(tmp_path):
 
 def test_end_trip_at_an_earlier_stop_of_an_open_trip_refused(tmp_path):
     deps, _, _, _ = _open_at(tmp_path, three_stops(), "s2", kind="LEFT_STOP")
-    with pytest.raises(ValueError, match="still going on"):
+    with pytest.raises(ValueError, match="moved on from stop s2"):
         apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)      # left it: walking on
     with pytest.raises(ValueError, match="split the trip"):
         apply_edit(TRIP, "end_trip_at", {"stop_id": "s1"}, deps)      # the trip went on after it
@@ -1313,3 +1313,119 @@ def test_end_trip_at_result_has_no_coordinates(tmp_path):
     [line] = [x for x in logs if x["event"] == "EDIT"]
     assert line["op"] == "end_trip_at" and line["stop_ids"] == ["s2"]
     assert not re.search(r"\d+\.\d{4,}", json.dumps(line, default=str))
+
+
+# --- fix round 2: the stop the tracker is at, and recovery after the handover ------
+
+def test_end_trip_at_refused_when_the_record_is_behind_the_tracker(tmp_path):
+    """The worker is behind (LEFT_STOP s1 and STOPPED s2 still queued): s1 is the record's last stop,
+    but the tracker is at s2. Ending at s1 is refused, the tracker keeps its trip, nothing is lost."""
+    deps, clock, rt, feed = live(tmp_path)
+    head, tail = stay_at_a_then_on()
+    feed(head)
+    trip_id = only_trip(deps)["id"]
+    held: list = []
+    rt._dispatch = lambda seq, ev: held.append((seq, ev))          # the worker sits in a model call
+    at_b = [f for f in tail if f.ts <= head[-1].ts + dt.timedelta(minutes=17)]
+    feed(at_b)
+    assert [ev.kind for _, ev in held] == ["LEFT_STOP", "STOPPED"]
+    rec = deps.records.get(trip_id)
+    assert stop_ids(rec) == ["s1"] and trip_of(rec).stop("s1").end is None
+    with pytest.raises(ValueError, match="moved on from stop s1"):
+        apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)
+    assert rt.tracker.trip is not None and rt.tracker.trip.id == trip_id
+    rt._handle(*held.pop(0))                                       # LEFT_STOP s1: now it has an end
+    with pytest.raises(ValueError, match="moved on from stop s1"):
+        apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)
+    rt._handle(*held.pop(0))                                       # STOPPED s2
+    rec = deps.records.get(trip_id)
+    assert not rec.get("edits") and rec["closed"] is False and stop_ids(rec) == ["s1", "s2"]
+    del rt._dispatch                                               # the worker catches up
+    feed([f for f in tail if f.ts > at_b[-1].ts])
+    rec = deps.records.get(trip_id)
+    assert rec["closed"] is True and stop_ids(rec) == ["s1", "s2"] and len(deps.records.all()) == 1
+
+
+def _close_fails_once(monkeypatch):
+    from src.services.location import pipeline as pipeline_mod
+
+    real, calls = pipeline_mod.close_trip, []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return real(*a, **k)
+
+    monkeypatch.setattr(pipeline_mod, "close_trip", flaky)
+
+
+def _ended_but_unfinished(tmp_path, monkeypatch):
+    deps, clock, rt, feed = live(tmp_path)
+    head, tail = stay_at_a_then_on()
+    feed(head)
+    rec = only_trip(deps)
+    a = trip_of(rec).stop("s1")
+    _close_fails_once(monkeypatch)
+    with pytest.raises(RuntimeError):
+        apply_edit(rec["id"], "end_trip_at", {"stop_id": "s1"}, deps)
+    rec = deps.records.get(rec["id"])
+    # the tracker let go, and the intent is recorded before anything that failed
+    assert rt.tracker.trip is None and rec["closed"] is False and rec["ending"] == ["s1"]
+    assert [e["op"] for e in rec["edits"]] == ["end_trip_at"] and trip_of(rec).back_at == a.start
+    return deps, clock, rt, feed, rec["id"], a, tail
+
+
+def _finished(deps, trip_id, a, feed, tail):
+    rec = deps.records.get(trip_id)
+    assert rec["closed"] is True and not rec.get("ending") and trip_of(rec).back_at == a.start
+    assert [e["op"] for e in rec["edits"]] == ["end_trip_at"]                # recorded once
+    assert deps.outbox.find(trip_id, "arrival") is not None
+    feed(tail)                                                                 # on to B and home: a new trip
+    recs = deps.records.all()
+    assert len(recs) == 2 and all(r["closed"] for r in recs)
+    assert trip_of(deps.records.get(trip_id)).back_at == a.start
+
+
+def test_end_trip_at_retried_after_closing_failed(tmp_path, monkeypatch):
+    deps, clock, rt, feed, trip_id, a, tail = _ended_but_unfinished(tmp_path, monkeypatch)
+    apply_edit(trip_id, "end_trip_at", {"stop_id": "s1"}, deps)              # the same tap again
+    _finished(deps, trip_id, a, feed, tail)
+
+
+def test_end_trip_at_unfinished_is_finished_by_the_clock(tmp_path, monkeypatch):
+    deps, clock, rt, feed, trip_id, a, tail = _ended_but_unfinished(tmp_path, monkeypatch)
+    rt.tick(clock["now"])
+    assert not rt._ending
+    _finished(deps, trip_id, a, feed, tail)
+
+
+def test_end_trip_at_unfinished_is_finished_on_restart(tmp_path, monkeypatch):
+    deps, clock, rt, feed, trip_id, a, tail = _ended_but_unfinished(tmp_path, monkeypatch)
+    restarted = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    rec = deps.records.get(trip_id)
+    assert rec["closed"] is True and not rec.get("ending")
+    _finished(deps, trip_id, a, lambda fixes: feed(fixes, restarted), tail)
+
+
+def test_end_trip_at_on_the_second_record_of_a_split_open_trip(tmp_path):
+    deps, clock, rt, feed = live(tmp_path)
+    fixes = Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10).walk_to(1400).stay(10) \
+        .walk_to(2100).stay(10).walk_to(0).stay(5).fixes
+    n = len(Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10).walk_to(1400).stay(10).fixes)
+    feed(fixes[:n])                                                            # at s2, the trip open
+    first = only_trip(deps)["id"]
+    second = apply_edit(first, "split_trip", {"at": "s1"}, deps)["split_into"]
+    rec = deps.records.get(second)
+    assert rec["closed"] is False and stop_ids(rec) == ["s2"]
+    s2 = trip_of(rec).stop("s2")
+    out = apply_edit(second, "end_trip_at", {"stop_id": "s2"}, deps)
+    assert out["record"]["closed"] is True and trip_of(out["record"]).back_at == s2.start
+    assert rt.tracker.trip is None
+    feed(fixes[n:])                                                            # leave s2: a new trip
+    recs = {r["id"]: r for r in deps.records.all()}
+    assert len(recs) == 3
+    [third] = [r for r in recs.values() if r["id"] not in (first, second)]
+    assert third["closed"] is True and stop_ids(third) == ["s1"] and trip_of(third).left_at > s2.start
+    assert stop_ids(recs[first]) == ["s1"] and stop_ids(recs[second]) == []
+    assert trip_of(recs[second]).back_at == s2.start

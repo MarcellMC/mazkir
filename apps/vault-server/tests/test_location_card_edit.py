@@ -534,7 +534,7 @@ def test_end_trip_at_through_the_card(env):
     body = r.json()
     assert body["toast"] == "Trip ended there"
     card = body["card"]
-    assert card["version"] == start + 1 == version(deps)          # one bump: apply_edit's own save
+    assert card["version"] > start and card["version"] == version(deps)
     assert [p["id"] for p in card["parts"] if p["kind"] == "stop"] == ["s1"]
     s2_start = deps.records.get(TRIP)["edits"][-1]["end"]
     assert trip_of(deps.records.get(TRIP)).back_at.isoformat() == s2_start
@@ -552,7 +552,7 @@ def test_end_trip_at_the_last_stop_of_an_open_trip_409(open_env):
     start = version(deps)
     r = edit(client, start, "end_trip_at", "s1")
     assert r.status_code == 409
-    assert "still going on" in r.json()["toast"] and r.json()["card"]["open"] is True
+    assert "moved on from stop s1" in r.json()["toast"] and r.json()["card"]["open"] is True
     assert version(deps) == start and not deps.records.get(TRIP).get("edits")
 
 

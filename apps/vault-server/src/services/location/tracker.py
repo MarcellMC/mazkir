@@ -28,9 +28,9 @@ The rules, in the order the plan (Task 3) numbers them:
 10. No fix for 30 minutes means the share ended (SHARE_ENDED, once).
 11. Midnight is not special.
 12. Without a known home a trip never closes; the runtime handles that.
-13. `end_trip_in_stay`: you said the open trip ended at the stop you are at.
-    The trip is let go and that stop is a plain stay, so leaving it starts a
-    new trip, as leaving home does.
+13. `end_trip_in_stay`: you said the open trip ended at the stop you are at
+    (that very stop, still open). The trip is let go and that stop is a plain
+    stay, so leaving it starts a new trip, as leaving home does.
 """
 
 from __future__ import annotations
@@ -148,6 +148,7 @@ class Tracker:
         self._trip: Trip | None = None
         self._speeds: list[float] = []         # current leg's segment speeds (km/h)
         self._ended = False                    # rule 10: SHARE_ENDED sent for this silence
+        self._handed_over: list[str] | None = None   # rule 13: [trip id, stop id] last let go
 
     # --- public --------------------------------------------------------------
 
@@ -159,21 +160,26 @@ class Tracker:
     def last_fix_ts(self) -> dt.datetime | None:
         return self._last_seen
 
-    def end_trip_in_stay(self, trip_id: str) -> bool:
+    def end_trip_in_stay(self, trip_id: str, stop_id: str) -> bool:
         """You said the open trip ended at the stop you are at: from its start on, that place is a stay.
 
         The trip is let go and its stop becomes a plain confirmed stay, the
         state a trip ends in at home, but elsewhere: leaving it starts a new
         trip (LEFT, a new id) from here. Only for the trip being written, and
-        only while you are at its last stop (open, or closed by a share that
-        stopped there); otherwise nothing changes and it returns False.
+        only while you are at that very stop, still open and its last; else
+        nothing changes and it returns False. Asked again for the stop it
+        already let go, it says True: a caller that failed after the handover
+        can finish what it recorded.
         """
-        stay = self._stay
-        if (self._trip is None or self._trip.id != trip_id or stay is None or not stay.confirmed
-                or not self._trip.stops or stay.stop_id != self._trip.stops[-1].id):
+        if self._handed_over == [trip_id, stop_id]:
+            return True
+        stop = self._open_stop()
+        if (self._trip is None or self._trip.id != trip_id or stop is None or stop.id != stop_id
+                or stop is not self._trip.stops[-1]):
             return False
-        stay.stop_id = None
+        self._stay.stop_id = None
         self._trip, self._speeds, self._home_run = None, [], []
+        self._handed_over = [trip_id, stop_id]
         return True
 
     def set_home(self, home: tuple[float, float]) -> None:
@@ -418,6 +424,7 @@ class Tracker:
             "trip": self._trip.to_dict() if self._trip else None,
             "speeds": list(self._speeds),
             "ended": self._ended,
+            "handed_over": self._handed_over,
         }
 
     @classmethod
@@ -436,4 +443,5 @@ class Tracker:
         tr._trip = Trip.from_dict(d["trip"]) if d.get("trip") else None
         tr._speeds = list(d.get("speeds") or [])
         tr._ended = bool(d.get("ended"))
+        tr._handed_over = list(d["handed_over"]) if d.get("handed_over") else None
         return tr

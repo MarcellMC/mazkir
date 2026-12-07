@@ -15,7 +15,9 @@ One tap is one op, addressed by **part** at a **version**:
   (the Google entry, the `## Schedule` line, a habit tick).
 - Pause goes through `runtime.tap(trip, stop, "p")`, which remembers the spot.
 
-No model is called anywhere here. `OPS` is the table: one entry per op.
+The route itself calls no model; closing a trip (`end_trip_at` on an open
+one) or splitting one runs the usual guess, as a trip does at home. `OPS` is
+the table: one entry per op.
 Nothing returned carries a coordinate; a refusal's text is checked for one
 before it becomes a toast.
 """

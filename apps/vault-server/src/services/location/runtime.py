@@ -85,6 +85,7 @@ class LocationRuntime:
         self.chat_id: int | None = state.get("chat_id")
         deps.chat_id = lambda: self.chat_id
         deps.end_trip_in_stay = self.end_trip_in_stay
+        self._ending: set[str] = set()         # records an end_trip_at was recorded for, not yet finished
         home, others = self._places()
         self.tracker = (Tracker.from_dict(state["tracker"], home, others, params) if state.get("tracker")
                         else Tracker(home, others, params))
@@ -96,6 +97,9 @@ class LocationRuntime:
             self._thread.start()
         for item in _read(self._inbox_path, {"events": []}).get("events", []):
             self._dispatch(item["seq"], TrackerEvent.from_dict(item["event"]))
+        # An end_trip_at the last run recorded but did not finish (it failed, or the server stopped).
+        self._ending |= {r["id"] for r in deps.records.all() if r.get("ending")}
+        self._finish_ends()
 
     # --- places --------------------------------------------------------------
 
@@ -166,18 +170,31 @@ class LocationRuntime:
             self._dispatch(seq, ev)
         return self.deps.outbox.serve()
 
-    def end_trip_in_stay(self, trip_id: str) -> bool:
-        """The tracker lets the open trip go: you are staying where it ended (`end_trip_at`).
+    def end_trip_in_stay(self, trip_id: str, stop_id: str, record_id: str | None = None) -> bool:
+        """The tracker lets the open trip go at that stop: you are staying where it ended (`end_trip_at`).
 
         Called under the trip's lock; this lock is never held while waiting for
         a trip's, so the order cannot deadlock. Persisted at once, so a restart
-        does not bring the trip back.
+        does not bring the trip back. The record is remembered until its end is
+        finished: should finishing fail, the clock finishes it.
         """
         with self._lock:
-            if not self.tracker.end_trip_in_stay(trip_id):
+            if not self.tracker.end_trip_in_stay(trip_id, stop_id):
                 return False
             self._persist()
+            self._ending.add(record_id or trip_id)
             return True
+
+    def _finish_ends(self) -> None:
+        """Finish any `end_trip_at` recorded but not finished (a failure after the tracker let the trip go)."""
+        from src.services.location.edits import finish_end
+
+        for trip_id in sorted(self._ending):
+            try:
+                if finish_end(trip_id, self.deps):
+                    self._ending.discard(trip_id)
+            except Exception as exc:
+                logger.error("location trips: finishing an ended trip failed: %s", safe_error(exc))
 
     def ack(self, item_id: str) -> bool:
         return self.deps.outbox.ack(item_id)
@@ -197,6 +214,8 @@ class LocationRuntime:
             queued = [(self._inbox_add(ev), ev) for ev in events]
         for seq, ev in queued:
             self._dispatch(seq, ev)
+        if self._ending:
+            self._finish_ends()
         # A share that stops still closes the open stay (SHARE_ENDED), but
         # says nothing: the owner did not want "Location sharing stopped"
         # (2026-11-15). The list stays so the clock can push a notice again.
