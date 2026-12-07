@@ -9,6 +9,7 @@ SECRETS="$HOME/.config/mazkir/sandbox.env"
 TOKEN_SEED="$HOME/.config/mazkir/sandbox-bot-token"
 PORT="${MAZKIR_SANDBOX_PORT:-8001}"
 RUN="$SB/run"
+SELF="$(realpath "$0")"
 
 usage() {
   cat <<'USAGE'
@@ -25,12 +26,37 @@ usage: sandbox.sh <command>
 USAGE
 }
 
+var_pat() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]*=[[:space:]]*' "$1"; }
+
 read_var() { # file name -> value, without sourcing the file
   [ -f "$1" ] || return 0
   local v
-  v="$(sed -n "s/^$2=//p" "$1" | head -n 1)"
-  v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+  v="$(sed -nE "s/$(var_pat "$2")//p" "$1" | head -n 1)"
+  case "$v" in
+    \"*) v="${v#\"}"; v="${v%%\"*}";;
+    \'*) v="${v#\'}"; v="${v%%\'*}";;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}";;
+  esac
   printf '%s' "$v"
+}
+
+unparseable() { # file name: the variable is declared but read_var cannot read it
+  [ -f "$1" ] || return 1
+  grep -Eq "^[[:space:]]*(export[[:space:]]+)?$2([^A-Za-z0-9_]|\$)" "$1" || return 1
+  local raw; raw="$(sed -nE "s/$(var_pat "$2")//p" "$1" | head -n 1)"
+  if [ -z "$raw" ]; then
+    # declared with no readable "=" form, or an empty assignment
+    grep -Eq "$(var_pat "$2")\$" "$1" && return 1
+    return 0
+  fi
+  [ -z "$(read_var "$1" "$2")" ]
+}
+
+overlaps() { # two paths: equal, or one inside the other
+  local a b; a="$(realpath -m "$1")/"; b="$(realpath -m "$2")/"
+  case "$a" in "$b"*) return 0;; esac
+  case "$b" in "$a"*) return 0;; esac
+  return 1
 }
 
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
@@ -70,10 +96,9 @@ apply_env() { # export the overrides (service name as $1) in this shell
 }
 
 cmd_snapshot() {
-  case "$(realpath -m "$SB")/" in
-    "$(realpath -m "$LIVE")"/data/*|"$(realpath -m "$LIVE")"/memory/*)
-      echo "refusing: the sandbox root is inside the live data" >&2; exit 1;;
-  esac
+  if overlaps "$SB" "$LIVE"; then
+    echo "refusing: the sandbox root and the live root overlap" >&2; exit 1
+  fi
   mkdir -p "$SB/data" "$SB/memory"
   local d
   for d in events locations eval/location timeline actions; do
@@ -109,39 +134,53 @@ seed_secrets() {
 
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }
 
+py_for() { printf '%s' "${SANDBOX_PYTHON:-$1/apps/vault-server/venv/bin/python}"; }
+
+# the settings guard in the env a child would get; prints only its own problem lines
+guard_lines() { # worktree
+  local wt="$1" py out rc=0
+  py="$(py_for "$wt")"
+  [ -x "$py" ] && [ -f "$wt/apps/vault-server/scripts/sandbox_check.py" ] || { echo "PROBLEM: the settings guard cannot run (no python or sandbox_check.py)"; return 0; }
+  out="$( ( cd "$wt/apps/vault-server"
+            set -a
+            [ -f "$LIVE/apps/vault-server/.env" ] && . "$LIVE/apps/vault-server/.env" 2>/dev/null
+            set +a
+            apply_env vault-server
+            "$py" scripts/sandbox_check.py 2>/dev/null ) 2>/dev/null )" || rc=$?
+  printf '%s\n' "$out" | grep '^PROBLEM: ' || true
+  if [ "$rc" -ne 0 ] && ! printf '%s\n' "$out" | grep -q '^PROBLEM: '; then
+    echo "PROBLEM: the settings guard failed to run"
+  fi
+}
+
 cmd_check() {
   local wt; wt="$(realpath -m "${1:-$PWD}")"
   local bad=()
   [ "$wt" = "$(realpath -m "$LIVE")" ] && bad+=("the worktree is the main checkout")
   [ -d "$wt/apps/vault-server" ] || bad+=("no apps/vault-server in the worktree")
+  overlaps "$SB" "$LIVE" && bad+=("the sandbox root and the live root overlap")
 
   local tok; tok="$(read_var "$SECRETS" TELEGRAM_BOT_TOKEN)"
   if [ -z "$tok" ]; then
     bad+=("no test bot token in sandbox.env")
   else
-    local h; h="$(sha "$tok")"
-    local f
+    local h f lt; h="$(sha "$tok")"
     for f in "$LIVE/apps/telegram-bot/.env" "$LIVE/apps/vault-server/.env"; do
-      local lt; lt="$(read_var "$f" TELEGRAM_BOT_TOKEN)"
+      if unparseable "$f" TELEGRAM_BOT_TOKEN; then
+        bad+=("the live bot token line cannot be parsed, so it cannot be compared"); continue
+      fi
+      lt="$(read_var "$f" TELEGRAM_BOT_TOKEN)"
       if [ -n "$lt" ] && [ "$(sha "$lt")" = "$h" ]; then
-        bad+=("the sandbox token is the live bot token"); break
+        bad+=("the sandbox token is the live bot token")
       fi
     done
   fi
   port_busy && bad+=("port $PORT is already in use")
 
-  local py="${SANDBOX_PYTHON:-$wt/apps/vault-server/venv/bin/python}"
-  if [ -x "$py" ] && [ -f "$wt/apps/vault-server/scripts/sandbox_check.py" ]; then
-    local out
-    out="$( ( cd "$wt/apps/vault-server"
-              set -a
-              [ -f "$LIVE/apps/vault-server/.env" ] && . "$LIVE/apps/vault-server/.env"
-              set +a
-              apply_env vault-server
-              "$py" scripts/sandbox_check.py ) 2>&1 )" || bad+=("settings: $out")
-  else
-    bad+=("cannot run the settings guard (no venv python or sandbox_check.py)")
-  fi
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] && bad+=("settings: ${line#PROBLEM: }")
+  done < <(guard_lines "$wt")
 
   if [ "${#bad[@]}" -gt 0 ]; then
     printf 'sandbox refused: %s\n' "${bad[@]}" >&2
@@ -150,11 +189,31 @@ cmd_check() {
   echo "sandbox check ok"
 }
 
-start_bg() { # name, dir, then command...
-  local name="$1" dir="$2"; shift 2
+# Runs inside the background process, so its functions and env are this script's own.
+cmd_child() { # server|bot worktree
+  local kind="$1" wt="$2" f
+  if [ "$kind" = server ]; then f="$LIVE/apps/vault-server/.env"; else f="$LIVE/apps/telegram-bot/.env"; fi
+  set -a; [ -f "$f" ] && . "$f"; set +a
+  apply_env "$([ "$kind" = server ] && echo vault-server || echo telegram-bot)"
+  [ "${MAZKIR_SANDBOX:-}" = 1 ] || { echo "refusing: MAZKIR_SANDBOX is not 1" >&2; exit 1; }
+  case "$(realpath -m "${VAULT_PATH:-/}")/" in "$(realpath -m "$SB")"/*) ;; *) echo "refusing: VAULT_PATH is outside the sandbox" >&2; exit 1;; esac
+  [ "$TELEGRAM_BOT_TOKEN" = "$(read_var "$SECRETS" TELEGRAM_BOT_TOKEN)" ] || { echo "refusing: not the sandbox token" >&2; exit 1; }
+  if [ "$kind" = server ]; then
+    local py; py="$(py_for "$wt")"
+    cd "$wt/apps/vault-server"
+    "$py" scripts/sandbox_check.py > /dev/null 2>&1 || { echo "refusing: the settings guard failed" >&2; exit 1; }
+    exec "$py" -m uvicorn src.main:app --reload --port "$PORT"
+  else
+    export VAULT_SERVER_URL="http://localhost:$PORT"
+    cd "$wt/apps/telegram-bot"
+    exec npx tsx watch src/index.ts
+  fi
+}
+
+start_bg() { # name, worktree
   mkdir -p "$RUN"
-  setsid "$@" > "$RUN/$name.log" 2>&1 < /dev/null &
-  echo $! > "$RUN/$name.pid"
+  setsid "$SELF" _child "$1" "$2" > "$RUN/$1.log" 2>&1 < /dev/null &
+  echo $! > "$RUN/$1.pid"
 }
 
 cmd_up() {
@@ -167,26 +226,10 @@ cmd_up() {
   cmd_check "$wt"
   [ -d "$SB/data" ] || { echo "no snapshot at $SB: run snapshot first" >&2; exit 1; }
   mkdir -p "$RUN" "$SB/logs"
-
-  local srv_env bot_env
-  srv_env="$LIVE/apps/vault-server/.env"; bot_env="$LIVE/apps/telegram-bot/.env"
-  start_bg server "$wt" bash -c '
-    cd "$1/apps/vault-server"
-    set -a; [ -f "$2" ] && . "$2"; set +a
-    eval "$(declare -f read_var sandbox_vars apply_env)"
-    SB="$3"; SECRETS="$4"; apply_env vault-server
-    exec venv/bin/python -m uvicorn src.main:app --reload --port "$5"
-  ' _ "$wt" "$srv_env" "$SB" "$SECRETS" "$PORT"
+  start_bg server "$wt"
   echo "server started (log: $RUN/server.log)"
   if [ "$nobot" -eq 0 ]; then
-    start_bg bot "$wt" bash -c '
-      cd "$1/apps/telegram-bot"
-      set -a; [ -f "$2" ] && . "$2"; set +a
-      eval "$(declare -f read_var sandbox_vars apply_env)"
-      SB="$3"; SECRETS="$4"; apply_env telegram-bot
-      export VAULT_SERVER_URL="http://localhost:$5"
-      exec npx tsx watch src/index.ts
-    ' _ "$wt" "$bot_env" "$SB" "$SECRETS" "$PORT"
+    start_bg bot "$wt"
     echo "bot started (log: $RUN/bot.log)"
   fi
 }
@@ -227,6 +270,7 @@ case "${1:-help}" in
   down) cmd_down;;
   status) cmd_status;;
   logs) shift; cmd_logs "$@";;
+  _child) shift; cmd_child "$@";;
   help|--help|-h) usage;;
   *) usage >&2; exit 2;;
 esac

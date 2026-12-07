@@ -126,3 +126,102 @@ def test_snapshot_copies_and_excludes(world):
     assert os.stat(sb / "data/map/f").st_ino == os.stat(live / "data/map/f").st_ino
     assert list((sb / "logs").iterdir()) == []
     assert not (sb / "data/logs").exists()
+
+
+def _wait_for(path, seconds=15):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        if path.exists() and path.read_text().endswith("END\n"):
+            return path.read_text()
+        time.sleep(0.1)
+    return path.read_text() if path.exists() else ""
+
+
+def _stubs(world, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    out_srv, out_bot = tmp_path / "srv.out", tmp_path / "bot.out"
+    py = stubs / "stubpy"
+    py.write_text(
+        '#!/usr/bin/env bash\n'
+        f'if [ "$1" = "-m" ]; then\n'
+        f'  for k in MAZKIR_SANDBOX VAULT_PATH EVENTS_DATA_PATH ENABLE_CALENDAR_SYNC LOGS_DIR MAZKIR_AUDIT_LOG_PATH; do echo "$k=${{!k:-}}"; done > "{out_srv}"\n'
+        f'  echo END >> "{out_srv}"; exit 0\n'
+        'fi\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    npx = stubs / "npx"
+    npx.write_text(
+        '#!/usr/bin/env bash\n'
+        f'{{ echo "TOKEN_SHA=$(printf %s "$TELEGRAM_BOT_TOKEN" | sha256sum | cut -d" " -f1)"; '
+        f'echo "URL=$VAULT_SERVER_URL"; echo END; }} > "{out_bot}"\n'
+    )
+    for f in (py, npx):
+        f.chmod(0o755)
+    world["env"]["SANDBOX_PYTHON"] = str(py)
+    world["env"]["PATH"] = f"{stubs}:{world['env']['PATH']}"
+    (world["wt"] / "apps" / "telegram-bot").mkdir(exist_ok=True)
+    (world["sb"] / "data").mkdir(parents=True)
+    live = world["live"]
+    (live / "apps" / "vault-server" / ".env").write_text(
+        f"ENABLE_CALENDAR_SYNC=true\nVAULT_PATH={live}/memory\nEVENTS_DATA_PATH={live}/data/events\n"
+        f"LOGS_DIR={live}/data/logs\nMAZKIR_AUDIT_LOG_PATH={live}/data/logs/tool-calls.jsonl\n"
+        "TELEGRAM_BOT_TOKEN=some-live-token\n"
+    )
+    (live / "apps" / "telegram-bot" / ".env").write_text(
+        "TELEGRAM_BOT_TOKEN=some-live-token\nVAULT_SERVER_URL=http://localhost:8000\n"
+    )
+    return out_srv, out_bot
+
+
+def test_up_starts_children_in_the_sandbox_env(world, tmp_path):
+    import hashlib
+    out_srv, out_bot = _stubs(world, tmp_path)
+    try:
+        up = run(world, "up", str(world["wt"]))
+        assert up.returncode == 0, up.stderr
+        srv = dict(l.split("=", 1) for l in _wait_for(out_srv).splitlines() if "=" in l)
+        sb = str(world["sb"])
+        assert srv["MAZKIR_SANDBOX"] == "1"
+        assert srv["ENABLE_CALENDAR_SYNC"] == "false"
+        for k in ("VAULT_PATH", "EVENTS_DATA_PATH", "LOGS_DIR", "MAZKIR_AUDIT_LOG_PATH"):
+            assert srv[k].startswith(sb + "/"), k
+        bot = dict(l.split("=", 1) for l in _wait_for(out_bot).splitlines() if "=" in l)
+        assert bot["TOKEN_SHA"] == hashlib.sha256(SENTINEL.encode()).hexdigest()
+        assert bot["URL"] == "http://localhost:18999"
+    finally:
+        run(world, "down")
+
+
+def test_snapshot_refuses_overlapping_roots(world, tmp_path):
+    live = world["live"]
+    for sb in (live, live / "inner", tmp_path):  # equal, inside, containing
+        world["env"]["MAZKIR_SANDBOX_ROOT"] = str(sb)
+        out = run(world, "snapshot")
+        assert out.returncode != 0
+        assert "overlap" in out.stderr
+    assert not (live / "memory").exists()
+
+
+@pytest.mark.parametrize("line", ['export TELEGRAM_BOT_TOKEN=' + SENTINEL, f'TELEGRAM_BOT_TOKEN = "{SENTINEL}"',
+                                  f'TELEGRAM_BOT_TOKEN={SENTINEL}  # live'])
+def test_live_token_forms_are_still_caught(world, line):
+    (world["live"] / "apps" / "telegram-bot" / ".env").write_text(line + "\n")
+    out = run(world, "check", str(world["wt"]))
+    assert out.returncode != 0
+    assert "live bot token" in out.stderr
+    assert SENTINEL not in out.stdout + out.stderr
+
+
+def test_unparseable_live_token_line_refuses(world):
+    (world["live"] / "apps" / "telegram-bot" / ".env").write_text("TELEGRAM_BOT_TOKEN abc\n")
+    out = run(world, "check", str(world["wt"]))
+    assert out.returncode != 0
+    assert "cannot be parsed" in out.stderr
+
+
+def test_check_does_not_leak_settings_errors(world):
+    (world["live"] / "apps" / "vault-server" / ".env").write_text("LOCATION_MAP_MAX_AGE_DAYS=leaky-value-77\n")
+    out = run(world, "check", str(world["wt"]))
+    assert "leaky-value-77" not in out.stdout + out.stderr

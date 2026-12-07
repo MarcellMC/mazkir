@@ -15,9 +15,13 @@ from src.sandbox_guard import problems  # noqa: E402
 
 
 def main() -> int:
-    found = problems(Settings())
+    try:
+        found = problems(Settings())
+    except Exception as exc:  # never echo the message: it can quote a setting's value
+        print(f"settings could not be loaded ({type(exc).__name__})", file=sys.stderr)
+        return 2
     for line in found:
-        print(line)
+        print(f"PROBLEM: {line}")
     return 1 if found else 0
 
 
