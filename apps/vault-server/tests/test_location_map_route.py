@@ -221,10 +221,12 @@ def test_stop_image_rerenders_when_the_pins_change(env, monkeypatch):
     assert len(calls) == 2
 
 
-def test_has_map_agrees_with_the_route_on_one_good_point(env):
+def test_has_map_agrees_with_the_route_on_one_good_point(env, monkeypatch):
     from src.services.location.card import card
     rt = route._runtime()
     import datetime as dt
+    from src import config
+    monkeypatch.setattr(config.settings, "location_map_path", env.maps)
     rt.deps.now = lambda: dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc)
     rec = env.records.get(TRIP)
     assert card(rec, rt.deps)["has_map"] is True
