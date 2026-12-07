@@ -7,7 +7,7 @@ One tap is one op, addressed by **part** at a **version**:
   the trip's lock, so an index from an old message can never land on a part
   that has moved since: a stale version is refused (409) before any index is
   read. An unknown id or an out-of-range index is 404.
-- `edit_trip`'s ten ops go through `AgentService.run_tool("edit_trip")`, so
+- `edit_trip`'s eleven ops go through `AgentService.run_tool("edit_trip")`, so
   the audit log, hooks and Google rules are the agent's own. Outside an agent
   turn `turn_receipts.add` does nothing, so no receipt reaches a later reply.
 - ✓ and ✕ go through the runtime's `settle_parts`, the tap route's own loop,
@@ -39,12 +39,12 @@ NEEDS_TRIP = "That is for the whole trip"
 NOTHING = {"ok": "Nothing to ✓ there yet: name it first", "no": "Nothing to ✕ there: remove the stop instead"}
 
 
-STOP_OPS = ("name_stop", "split_stop", "set_stop_times", "remove_stop")
+STOP_OPS = ("name_stop", "split_stop", "set_stop_times", "remove_stop", "end_trip_at")
 EDIT_TOASTS = {
     "name_trip": "Named", "name_stop": "Named", "add_stop": "Stop added", "split_stop": "Stop split",
     "merge_stops": "Stops joined", "set_stop_times": "Times set",
     "remove_stop": "Stop removed — its time stays in the trip", "split_trip": "Trip split",
-    "join_trips": "Trips joined", "restore_block": "Brought back",
+    "join_trips": "Trips joined", "restore_block": "Brought back", "end_trip_at": "Trip ended there",
 }
 _STATUS = {"PATH_NOT_FOUND": 404, "SCHEMA_INVALID": 422, "EXTERNAL_FAILURE": 500}
 
@@ -116,7 +116,7 @@ def _stop(tap: Tap) -> str:
     return tap.part
 
 
-# --- edit_trip's ten ops -------------------------------------------------------
+# --- edit_trip's ops -------------------------------------------------------
 
 def _edit_trip(op: str) -> Callable[[Tap], Done]:
     def run(tap: Tap) -> Done:

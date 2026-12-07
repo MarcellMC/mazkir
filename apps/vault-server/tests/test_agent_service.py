@@ -3630,7 +3630,7 @@ def test_trip_tools_are_registered_with_their_risks(agent):
         assert agent.tools[name]["schema"]["name"] == name
     ops = agent.tools["edit_trip"]["schema"]["input_schema"]["properties"]["op"]["enum"]
     assert set(ops) == {"name_trip", "name_stop", "add_stop", "split_stop", "merge_stops", "set_stop_times",
-                        "remove_stop", "split_trip", "join_trips", "restore_block"}
+                        "remove_stop", "split_trip", "join_trips", "restore_block", "end_trip_at"}
     assert agent.tools["edit_place"]["schema"]["input_schema"]["properties"]["op"]["enum"] == [
         "forget", "move_to", "rename", "add_alias"]
     assert "get_trip" in agent.tools["list_events"]["schema"]["description"]

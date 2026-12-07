@@ -579,7 +579,8 @@ class AgentService:
                         "set_stop_times(stop_id, start?, end?) a time the user stated · "
                         "remove_stop(stop_id) · split_trip(at: a stop id, its start or end, or a time; "
                         "stop_side?, purpose_to?: first|second) · join_trips(other_trip_id) two adjacent "
-                        "closed trips · restore_block(part) a dismissed block back as a proposal. "
+                        "closed trips · restore_block(part) a dismissed block back as a proposal · "
+                        "end_trip_at(stop_id) the trip ended on reaching that stop. "
                         "Times are ISO with offset, or HH:MM on the trip's own day. An approved block is updated in "
                         "place. A result `cancelled` lists approved blocks the edit removed: tell the "
                         "user. Read get_trip first."
@@ -590,7 +591,8 @@ class AgentService:
                             "trip_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
                             "op": {"type": "string", "enum": [
                                 "name_trip", "name_stop", "add_stop", "split_stop", "merge_stops",
-                                "set_stop_times", "remove_stop", "split_trip", "join_trips", "restore_block"]},
+                                "set_stop_times", "remove_stop", "split_trip", "join_trips", "restore_block",
+                                "end_trip_at"]},
                             "name": {"type": "string"},
                             "destination": {"type": "string", "description": "name_trip: where the trip went"},
                             "stop_id": {"type": "string"},

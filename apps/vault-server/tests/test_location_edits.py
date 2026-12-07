@@ -11,7 +11,7 @@ from src.services.approval import resolve_state
 from src.services.fast_lane.places import learn_place, load_places
 from src.services.geo import haversine_m
 from src.services.location.edits import apply_edit, trip_of
-from src.services.location.pipeline import apply_answer, handle_event
+from src.services.location.pipeline import apply_answer, handle_event, question_key
 from src.services.location.runtime import LocationRuntime
 from src.services.location.tracker import Tracker
 from src.services.location.where import _stop_at
@@ -1085,3 +1085,143 @@ def test_naming_a_short_stop_keeps_the_approved_leg(tmp_path):          # final 
              if (e.get("trip") or {}).get("part", "").startswith("leg:") and resolve_state(e) != "dismissed"]
     spans = sorted((e["start_time"], e["end_time"]) for e in walks)
     assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans      # no two legs overlap
+
+
+# --- end_trip_at (trip card spec §4.2: the trip ends at this stop, the rest is a stay) ---
+
+def three_stops():
+    """s1 10:18–10:28 at 700 m, s2 10:36:30–10:46:30 at 1400 m, s3 10:55–11:05 at 2100 m, home ~11:30."""
+    return Track(t(13, 10, 0)).stay(10).walk_to(700).stay(10).walk_to(1400).stay(10).walk_to(2100).stay(10) \
+        .walk_to(0).stay(5)
+
+
+def _open_at(tmp_path, track, stop_id, kind="STOPPED", logs=None):
+    """The trip still going on, the tracker's `kind` event for `stop_id` just handled."""
+    deps, clock = make_deps(tmp_path, logs=logs)
+    evs = events_of(track)
+    i = next(i for i, e in enumerate(evs) if e.kind == kind and e.stop_id == stop_id)
+    run(deps, clock, evs[:i + 1])
+    return deps, clock, evs, i
+
+
+def test_end_trip_at_moves_back_and_drops_later_stops(tmp_path):
+    deps, _ = closed_trip(tmp_path)
+    s2 = trip_of(deps.records.get(TRIP)).stop("s2")
+    before = trip_of(deps.records.get(TRIP))
+    out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    rec = out["record"]
+    trip = trip_of(rec)
+    assert stop_ids(rec) == ["s1"]
+    assert trip.back_at == s2.start and trip.end_precision == "location"
+    assert all(leg.start < s2.start for leg in trip.legs)
+    assert trip.distance_m < before.distance_m
+    assert rec["trip"]["back_at"] == before.back_at.isoformat()          # the tracker's own, untouched
+    assert rec["closed"] is True
+    [edit] = rec["edits"]
+    assert edit == {"op": "end_trip_at", "stop_id": "s2", "end": s2.start.isoformat()}
+    e = block(deps, rec, "trip")
+    assert e["end_time"][11:16] == "10:43"
+
+
+def test_end_trip_at_frees_their_blocks(tmp_path):
+    deps, _ = closed_trip(tmp_path)
+    apply_answer(TRIP, "s2", "Bakery", None, deps)                       # a pending guess of the stop's
+    assert "stop:s2" in deps.records.get(TRIP)["blocks"]
+    out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    assert "stop:s2" not in out["record"]["blocks"]
+    assert by_name(deps, "Bakery") == []                                 # pending: deleted
+    assert out["cancelled"] == []
+
+
+def test_end_trip_at_cancels_approved_blocks_and_hands_on_legs(tmp_path):
+    deps, legs = walk_with_approved_legs(tmp_path)
+    approve(deps, deps.records.get(TRIP), "stop:s2", google="g-bakery")
+    out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    rec = out["record"]
+    assert_legs_sound(deps, out)
+    [b] = by_name(deps, "Bakery")                                        # approved: never hard-deleted
+    assert resolve_state(b) == "dismissed"
+    assert deps.calendar.cancelled == ["g-bakery"]
+    # the approved leg into s2 is the leg out of s1 now, ending where the trip does
+    assert rec["blocks"]["leg:s1-home"]["event_id"] == legs["leg:s1-s2"]
+    assert state_of(deps, rec, "leg:s1-home") == "approved"
+    assert block(deps, rec, "leg:s1-home")["end_time"][11:16] == "10:43"
+    # the leg out of s2 went with it: cancelled, reversibly
+    assert state_of(deps, rec, "leg:s2-home") == "dismissed"
+    assert sorted(out["cancelled"]) == ["leg:s2-home", "stop:s2"]
+    assert state_of(deps, rec, "leg:start-s1") == "approved"
+
+
+def test_end_trip_at_survives_tracker_rewrite(tmp_path):
+    logs: list[dict] = []
+    deps, clock, evs, i = _open_at(tmp_path, three_stops(), "s3", logs=logs)
+    assert deps.records.get(TRIP)["closed"] is False
+    assert [x["key"] for x in deps.outbox._items if x["kind"] == "question"] == [question_key(TRIP, "s3")]
+    s2 = trip_of(deps.records.get(TRIP)).stop("s2")
+    out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    assert out["record"]["closed"] is True                               # you said it is over
+    assert deps.outbox.find(TRIP, "arrival") is not None
+    assert deps.outbox.find(TRIP, "question") is None                    # s3's live question taken back
+    rec = run(deps, clock, evs[i + 1:])                                  # LEFT_STOP s3 … BACK_HOME
+    assert rec["trip"]["back_at"] is not None and rec["trip"]["back_at"] != s2.start.isoformat()
+    trip = trip_of(rec)
+    assert stop_ids(rec) == ["s1"] and trip.back_at == s2.start
+    assert "s3" not in rec["blocks"] and not any(p.endswith("s3") for p in rec["blocks"])
+    assert rec["closed"] is True and deps.outbox.find(TRIP, "question") is None
+    # the tracker's later events were not this trip's: logged as skipped, nothing asked or written
+    assert {x["event"] for x in logs if x.get("skipped") == "after the trip's end"} >= {"LEFT_STOP", "BACK_HOME"}
+    arrival = [line["text"] for line in deps.outbox.find(TRIP, "arrival")["receipt"]["lines"] if line["text"]]
+    assert len(arrival) == 2                                             # the trip and s1, nothing after s2
+    assert trip.max_from_home_m < rec["trip"]["max_from_home_m"]         # as far as it went, not the tracker
+
+
+def test_end_trip_at_unknown_stop_keyerror(tmp_path):
+    deps, _ = closed_trip(tmp_path)
+    with pytest.raises(KeyError):
+        apply_edit(TRIP, "end_trip_at", {"stop_id": "s9"}, deps)
+    apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    with pytest.raises(KeyError, match="changed"):
+        apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)        # it left the trip
+    with pytest.raises(ValueError):
+        apply_edit(TRIP, "end_trip_at", {}, deps)
+
+
+def test_end_trip_at_refused_while_still_at_the_stop(tmp_path):
+    deps, _, _, _ = _open_at(tmp_path, three_stops(), "s2")
+    with pytest.raises(ValueError, match="still"):
+        apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    rec = deps.records.get(TRIP)
+    assert not rec.get("edits") and rec["closed"] is False
+
+
+def test_end_trip_at_refused_at_the_last_stop_of_an_open_trip(tmp_path):
+    deps, _, _, _ = _open_at(tmp_path, three_stops(), "s2", kind="LEFT_STOP")
+    with pytest.raises(ValueError, match="last stop"):
+        apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    assert not deps.records.get(TRIP).get("edits")
+    apply_edit(TRIP, "end_trip_at", {"stop_id": "s1"}, deps)              # an earlier one is fine
+
+
+def test_end_trip_at_the_first_stop_leaves_a_trip_with_no_stops(tmp_path):
+    deps, _ = closed_trip(tmp_path)
+    apply_answer(TRIP, None, "Walk", "Gan Meir", deps)
+    s1 = trip_of(deps.records.get(TRIP)).stop("s1")
+    out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s1"}, deps)
+    rec = out["record"]
+    trip = trip_of(rec)
+    assert stop_ids(rec) == [] and trip.back_at == s1.start
+    assert sorted(rec["blocks"]) == ["trip"]                             # one block: from home to that place
+    e = block(deps, rec, "trip")
+    assert (e["start_time"][11:16], e["end_time"][11:16]) == (hm(trip.left_at), "10:18")
+    assert any(line["text"].startswith("Walk") for line in out["receipt"]["lines"])
+
+
+def test_end_trip_at_result_has_no_coordinates(tmp_path):
+    logs: list[dict] = []
+    deps, _ = closed_trip(tmp_path, logs=logs)
+    out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s2"}, deps)
+    shown = json.dumps({k: v for k, v in out.items() if k != "record"}, ensure_ascii=False, default=str)
+    assert '"lat"' not in shown and '"lng"' not in shown and not re.search(r"\d+\.\d{4,}", shown)
+    [line] = [x for x in logs if x["event"] == "EDIT"]
+    assert line["op"] == "end_trip_at" and line["stop_ids"] == ["s2"]
+    assert not re.search(r"\d+\.\d{4,}", json.dumps(line, default=str))

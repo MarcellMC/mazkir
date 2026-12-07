@@ -21,6 +21,9 @@ machine, like the tracker's own stops):
   stop or leg belongs to the side where it starts)
 - `{op: "join", other_id, prefix, trip}` (`join_trips`: the other trip as
   `trip_of` showed it, its stop ids prefixed `j`, appended to this one)
+- `{op: "end_trip_at", stop_id, end}` (the trip ended on arriving at that
+  stop, and the rest is a stay: a `window` ending at the stop's start, `end`
+  pinned as a time, so the tracker's later stops never come back)
 
 Applied to the trip as it is now, not as it was: a split cuts the stop's
 current span at `at`, so a later LEFT_STOP still moves the second half's end;
@@ -29,8 +32,8 @@ gone from under it (the tracker no longer reports it) is skipped.
 
 A block you approved stays yours: a split hands the stop's block to the
 first half, edited in place; a merge extends the first stop's; a stop merged
-away or removed has its block cancelled (dismissed, its Google entry
-cancelled), never deleted.
+away, removed or left behind by `end_trip_at` has its block cancelled
+(dismissed, its Google entry cancelled), never deleted.
 
 `name_trip`, `name_stop` and `restore_block` are not overlay edits: the first
 two are answers (`pipeline.apply_answer`), the last puts a dismissed block
@@ -66,7 +69,7 @@ EDIT_SOURCE = "agent_edit"
 CHANGED_STOP = "That stop changed — see the latest message."
 JOINED_TRIP = "That trip is part of another one now — see the latest message."
 GOOD_ACCURACY_M = 30.0
-OVERLAY_OPS = ("add_stop", "split_stop", "merge_stops", "set_stop_times", "remove_stop")
+OVERLAY_OPS = ("add_stop", "split_stop", "merge_stops", "set_stop_times", "remove_stop", "end_trip_at")
 TRIP_OPS = ("split_trip", "join_trips")
 OPS = ("name_trip", "name_stop", *OVERLAY_OPS, *TRIP_OPS, "restore_block")
 SIDES = ("first", "second")
@@ -134,6 +137,13 @@ def _overlay(trip: Trip, e: dict[str, Any]) -> None:
         trip.stops = [s for s in trip.stops if s.id != e["stop_id"]]
     elif op == "window":
         _window(trip, _parse(e.get("start")), _parse(e.get("end")), e.get("origin"))
+    elif op == "end_trip_at":
+        there = trip.stop(e["stop_id"])
+        _window(trip, None, _parse(e["end"]), None)
+        # The trip went as far as where it ended, not as far as the tracker went on to.
+        away = [s.from_home_m for s in [*trip.stops, there] if s is not None and s.from_home_m is not None]
+        if away:
+            trip.max_from_home_m = max(away)
     elif op == "join":
         _append(trip, Trip.from_dict(e["trip"]))
 
@@ -177,6 +187,12 @@ def _append(trip: Trip, other: Trip) -> None:
     trip.back_at, trip.end_precision = other.back_at, other.end_precision
     trip.distance_m += other.distance_m
     trip.max_from_home_m = max(trip.max_from_home_m, other.max_from_home_m)
+
+
+def ended_at(rec: dict[str, Any]) -> dt.datetime | None:
+    """Where you ended the trip (`end_trip_at`); the tracker's events from then on are not this trip's."""
+    ends = [_parse(e["end"]) for e in rec.get("edits") or [] if e.get("op") == "end_trip_at"]
+    return min(ends) if ends else None
 
 
 def window_end(rec: dict[str, Any]) -> dt.datetime | None:
@@ -445,6 +461,18 @@ def _overlay_edit(rec: dict, trip: Trip, op: str, args: dict, deps, resolve,
                 **({"end": end.isoformat()} if args.get("end") else {})}
         infos.setdefault(sid, _fresh_info())["source"] = EDIT_SOURCE
         touched = [sid]
+    elif op == "end_trip_at":
+        sid = _stop(trip, args, rec)
+        stop, i = trip.stop(sid), _index(trip, sid)
+        if not rec.get("closed"):
+            # The tracker is still writing this trip: where you are now is not a stop you can end at.
+            if stop.end is None:
+                raise ValueError(f"you are still at stop {sid}: end the trip there once you have left it")
+            if i == len(trip.stops) - 1:
+                raise ValueError(f"stop {sid} is the last stop so far and the trip is still going on: "
+                                 "end it there once you are home")
+        edit = {"op": op, "stop_id": sid, "end": stop.start.isoformat()}
+        touched = [s.id for s in trip.stops[i:]]
     else:                                                   # remove_stop
         sid = _stop(trip, args, rec)
         edit = {"op": op, "stop_id": sid}
@@ -454,17 +482,24 @@ def _overlay_edit(rec: dict, trip: Trip, op: str, args: dict, deps, resolve,
     rec.setdefault("edits", []).append(edit)
     # A question still waiting about a stop that is no longer one is taken back.
     current = {s.id for s in trip_of(rec).stops}
-    for gone in [s for s in touched if s not in current]:
-        deps.outbox.withdraw(pipeline.question_key(rec["id"], gone))
-        if op in ("merge_stops", "remove_stop"):
-            _cancel_block(rec, f"stop:{gone}", deps, cancelled)
-    if op in ("split_stop", "merge_stops", "remove_stop"):
-        _follow_legs(rec, edit, deps, cancelled)
+    gone = [s for s in touched if s not in current]
+    for sid in gone:
+        deps.outbox.withdraw(pipeline.question_key(rec["id"], sid))
+        if op in ("merge_stops", "remove_stop", "end_trip_at"):
+            _cancel_block(rec, f"stop:{sid}", deps, cancelled)
+    if op in ("split_stop", "merge_stops", "remove_stop", "end_trip_at"):
+        _follow_legs(rec, edit, deps, cancelled, gone)
     deps.records.save(rec)
     if name:
         out = pipeline.apply_answer(rec["id"], edit["id"], name, place, deps, osm=osm)
         _street(out, extra)
         return out["record"], out["conflict"], touched
+    if op == "end_trip_at" and not rec.get("closed"):
+        # You said the trip is over: it is finished as at home (it asks why, the arrival message is queued).
+        pipeline.close_trip(rec, deps, pipeline._places(deps), "END_TRIP_AT")
+        pipeline._refresh_arrival(rec, deps)
+        deps.records.save(rec)
+        return rec, None, touched
     _replan(rec, deps)
     return rec, None, touched
 
@@ -522,7 +557,7 @@ def _leg_ends(part: str) -> tuple[str, str] | None:
     return a, b
 
 
-def _follow_legs(rec: dict, edit: dict, deps, cancelled: dict[str, list[str]]) -> None:
+def _follow_legs(rec: dict, edit: dict, deps, cancelled: dict[str, list[str]], gone=()) -> None:
     """Legs you approved follow the stops they join (spec §7.4: legs keyed by what they join).
 
     Legs are keyed by their two ends, so a split, merge or remove leaves an
@@ -535,6 +570,7 @@ def _follow_legs(rec: dict, edit: dict, deps, cancelled: dict[str, list[str]]) -
       split s:  x→s becomes x→sa;  s→y becomes sb→y (else the planned leg into y)
       merge:    legs inside the span go; s_last→y becomes s_first→y; x→s_i becomes x→s_first
       remove s: x→s becomes the joined leg out of x;  s→y goes
+      end at s: as remove, for s and every stop after it (`gone`): x→s becomes the leg home out of x
     """
     from src.services.location import pipeline
     from src.services.location.writer import _delete_if_pending, plan_blocks
@@ -551,8 +587,8 @@ def _follow_legs(rec: dict, edit: dict, deps, cancelled: dict[str, list[str]]) -
         as_to = {i: keep for i in ids}
         inside = set(ids)
     else:
-        sid = edit["stop_id"]
-        as_from, as_to, inside = {sid: None}, {sid: None}, set()
+        ids = list(gone) if op == "end_trip_at" else [edit["stop_id"]]
+        as_from, as_to, inside = {i: None for i in ids}, {i: None for i in ids}, set()
 
     for part in [p for p in list(blocks) if _leg_ends(p) and p not in planned]:
         if not _kept(rec, part, deps) or blocks[part].get("cancelled"):

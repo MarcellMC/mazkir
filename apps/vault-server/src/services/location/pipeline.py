@@ -34,7 +34,7 @@ from src.services.fast_lane.places import (PAUSE_KIND, add_pause_spot, learn_pla
 from src.services.geo import haversine_m
 from src.services.location.context import gather_context
 from src.services.location.decide import Decision, Option, decide
-from src.services.location.edits import _settle_legs, absorb_added, trip_of, window_end
+from src.services.location.edits import _settle_legs, absorb_added, ended_at, trip_of, window_end
 from src.services.location.guess import Guess, describe_trip, guess
 from src.services.location.history import load_confirmed, score_history
 from src.services.location.map_lookup import map_area, map_near, street_named
@@ -371,6 +371,18 @@ def _handle(ev: TrackerEvent, deps: TripDeps) -> None:
             rec["trip"] = ev.trip.to_dict()
             deps.records.save(rec)
             _log(deps, ev.kind, rec, ev.stop_id, extra={"skipped": "joined into another trip"})
+            return
+        end = ended_at(rec) if rec is not None else None
+        if end is not None and ev.ts >= end:
+            # You ended the trip at a stop (end_trip_at): what the tracker saw from
+            # there on is a stay, not this trip. Its trip is kept current; the
+            # overlay keeps the record to its part, and nothing is asked or written.
+            last = rec.get("last_event_ts")
+            if not last or ev.ts >= dt.datetime.fromisoformat(last):
+                rec["trip"] = ev.trip.to_dict()
+                rec["last_event_ts"] = ev.ts.isoformat()
+                deps.records.save(rec)
+            _log(deps, ev.kind, rec, ev.stop_id, extra={"skipped": "after the trip's end"})
             return
         _handle_on(rec, ev, deps)
 

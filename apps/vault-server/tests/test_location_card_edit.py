@@ -522,3 +522,35 @@ def test_approve_and_dismiss_a_leg(env):
     assert r.status_code == 200, r.text
     assert block_state(deps, legs[1]) == "dismissed"
     assert part(r.json()["card"], legs[1])["state"] == "dismissed"
+
+
+# --- end_trip_at (Task 9) -------------------------------------------------------
+
+def test_end_trip_at_through_the_card(env):
+    client, deps = env
+    start = version(deps)
+    r = edit(client, start, "end_trip_at", "#1")                  # s2, addressed by index
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["toast"] == "Trip ended there"
+    card = body["card"]
+    assert card["version"] == start + 1 == version(deps)          # one bump: apply_edit's own save
+    assert [p["id"] for p in card["parts"] if p["kind"] == "stop"] == ["s1"]
+    s2_start = deps.records.get(TRIP)["edits"][-1]["end"]
+    assert trip_of(deps.records.get(TRIP)).back_at.isoformat() == s2_start
+    assert card["open"] is False
+
+
+def test_end_trip_at_on_the_trip_needs_a_stop(env):
+    client, deps = env
+    r = edit(client, version(deps), "end_trip_at", "trip")
+    assert r.status_code == 422 and r.json()["toast"] == "That needs a stop"
+
+
+def test_end_trip_at_the_last_stop_of_an_open_trip_409(open_env):
+    client, deps = open_env
+    start = version(deps)
+    r = edit(client, start, "end_trip_at", "s1")
+    assert r.status_code == 409
+    assert "still going on" in r.json()["toast"] and r.json()["card"]["open"] is True
+    assert version(deps) == start and not deps.records.get(TRIP).get("edits")
