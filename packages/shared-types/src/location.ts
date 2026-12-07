@@ -72,8 +72,9 @@ export interface TripEditBody {
   args?: Record<string, unknown>;
 }
 
-/** The 200 answer, and the body of a 409 (a stale version or a refusal). */
+/** The 200 answer, and the body of a refusal (409, 404, 422, 500). A refusal's
+ *  card is null when the server could not build one. */
 export interface TripEditResult {
-  card: TripCard;
+  card: TripCard | null;
   toast: string;
 }

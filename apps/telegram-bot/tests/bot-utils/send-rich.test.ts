@@ -193,8 +193,39 @@ describe("rich messages with a map", () => {
     const ctx = fakeCtx();
     ctx.replyWithRichMessage.mockRejectedValueOnce(new Error("bad"));
     await sendRichWithPhoto(ctx as any, "<b>hi</b>", { key: "k4" });
-    expect(ctx.reply.mock.calls[0][0]).toBe("hi");
+    // retried once as rich, no image, buttons intact
+    expect(ctx.replyWithRichMessage).toHaveBeenCalledTimes(2);
+    expect(ctx.replyWithRichMessage.mock.calls[1][0]).toEqual({ html: "<b>hi</b>" });
+    expect(ctx.reply).not.toHaveBeenCalled();
     expect(getMapFileId("k4")).toBeUndefined();
+  });
+
+  it("send: plain text only when the image-free retry fails too, extra kept", async () => {
+    setMapFileId("k6", "OLD");
+    const ctx = fakeCtx();
+    ctx.replyWithRichMessage.mockRejectedValue(new Error("bad"));
+    const extra = { reply_markup: { x: 1 } };
+    await sendRichWithPhoto(ctx as any, "<b>hi</b>", { key: "k6" }, extra);
+    expect(ctx.replyWithRichMessage.mock.calls[1][1]).toEqual(extra);
+    expect(ctx.reply.mock.calls[0][0]).toBe("hi");
+    expect(ctx.reply.mock.calls[0][1]).toEqual(extra);
+  });
+
+  it("edit: retries rich without the image, then plain text, keeping extra", async () => {
+    setMapFileId("k7", "OLD");
+    const extra = { reply_markup: { x: 1 } };
+    const ctx = { editMessageText: vi.fn().mockRejectedValueOnce(new Error("bad")).mockResolvedValue(true) };
+    await editRichWithPhoto(ctx as any, "<b>hi</b>", { key: "k7" }, extra);
+    expect(ctx.editMessageText.mock.calls[1]).toEqual([{ html: "<b>hi</b>" }, extra]);
+    const ctx2 = { editMessageText: vi.fn().mockRejectedValueOnce(new Error("a")).mockRejectedValueOnce(new Error("b")).mockResolvedValue(true) };
+    await editRichWithPhoto(ctx2 as any, "<b>hi</b>", { key: "k7" });
+    expect(ctx2.editMessageText.mock.calls[2]).toEqual(["hi"]);
+  });
+
+  it("photoFileId picks the largest size by area", () => {
+    const r = { rich_message: { blocks: [{ type: "photo", photo: [
+      { file_id: "A", width: 800, height: 800 }, { file_id: "B", width: 90, height: 90 }] }] } };
+    expect(photoFileId(r)).toBe("A");
   });
 
   it("edit stores the file_id; photo null sends no image", async () => {

@@ -130,6 +130,11 @@ function withPhoto(html: string, photo: RichPhoto | null): InputRichMessage<Inpu
   };
 }
 
+/** The same card without its image: still rich, so its body buttons survive. */
+function withoutImage(msg: InputRichMessage<InputFile>): InputRichMessage<InputFile> {
+  return { html: (msg.html ?? "").replace(IMG, "") };
+}
+
 /** Telegram's file_id for the map, from the sent message's rich `photo` block
  *  (the largest size is last). Undefined when the result has none. */
 export function photoFileId(result: unknown): string | undefined {
@@ -143,8 +148,11 @@ export function photoFileId(result: unknown): string | undefined {
       ph = o.photo ?? o.sizes;
     }
     if (Array.isArray(ph) && ph.length) {
-      const id = (ph[ph.length - 1] as { file_id?: unknown })?.file_id;
-      if (typeof id === "string") return id;
+      const area = (x: { width?: number; height?: number }) => (x.width ?? 0) * (x.height ?? 0);
+      const sizes = ph as { file_id?: unknown; width?: number; height?: number }[];
+      // Largest by pixels; ties (or no sizes given) keep the later entry.
+      const best = sizes.reduce((m, x) => (area(x) >= area(m) ? x : m));
+      if (typeof best?.file_id === "string") return best.file_id;
     }
   }
   return undefined;
@@ -173,7 +181,12 @@ export async function sendRichWithPhoto(
     if (photo) forgetMapFileId(photo.key);
     markActiveSpanError(err);
     logger.warn({ event_type: "rich_message_fallback", err: String(err) }, "rich_message_fallback");
-    return (await ctx.reply(richToPlainText(msg), extra as never)) as Message;
+    try {
+      return (await ctx.replyWithRichMessage(withoutImage(msg), extra as never)) as Message;
+    } catch (err2) {
+      markActiveSpanError(err2);
+      return (await ctx.reply(richToPlainText(msg), extra as never)) as Message;
+    }
   }
 }
 
@@ -194,7 +207,14 @@ export async function editRichWithPhoto(
     if (photo) forgetMapFileId(photo.key);
     markActiveSpanError(err);
     logger.warn({ event_type: "rich_edit_fallback", err: String(err) }, "rich_edit_fallback");
-    if (extra) await ctx.editMessageText(richToPlainText(msg), extra as never);
-    else await ctx.editMessageText(richToPlainText(msg));
+    const edit = (m: InputRichMessage<InputFile> | string) =>
+      extra ? ctx.editMessageText(m as never, extra as never) : ctx.editMessageText(m as never);
+    try {
+      await edit(withoutImage(msg));
+    } catch (err2) {
+      if (isNotModifiedError(err2)) return;
+      markActiveSpanError(err2);
+      await edit(richToPlainText(msg));
+    }
   }
 }

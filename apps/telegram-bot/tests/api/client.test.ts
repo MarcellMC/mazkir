@@ -175,11 +175,19 @@ describe("ApiClient", () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "stale" }), { status: 409 }));
       expect(await api.tripEdit("t1", { version: 1, op: "dismiss" })).toEqual({ ok: false, status: 409, card, toast: "stale" });
     });
-    it("tripEdit throws ApiError on 404 and 503", async () => {
-      for (const status of [404, 503]) {
-        vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status }));
-        await expect(api.tripEdit("t1", { version: 1, op: "undo" })).rejects.toMatchObject({ status });
-      }
+    it("tripEdit returns a 409 with a null card", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card: null, toast: "gone" }), { status: 409 }));
+      expect(await api.tripEdit("t1", { version: 1, op: "undo" })).toEqual({ ok: false, status: 409, card: null, toast: "gone" });
+    });
+    it("tripEdit keeps the toast of a 404 refusal", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "no such part" }), { status: 404 }));
+      expect(await api.tripEdit("t1", { version: 1, op: "undo" })).toEqual({ ok: false, status: 404, card, toast: "no such part" });
+    });
+    it("tripEdit throws ApiError when the body has no toast or is not JSON", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("boom", { status: 500 }));
+      await expect(api.tripEdit("t1", { version: 1, op: "undo" })).rejects.toMatchObject({ status: 500 });
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 503 }));
+      await expect(api.tripEdit("t1", { version: 1, op: "undo" })).rejects.toMatchObject({ status: 503 });
     });
     it("tripMap returns bytes, null on 404, and builds the query", async () => {
       const f = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new Uint8Array([9, 8])));
@@ -192,12 +200,15 @@ describe("ApiClient", () => {
   });
 
   it("config.tripCard is false unless TRIP_CARD=on", async () => {
+    const saved = { t: process.env.TELEGRAM_BOT_TOKEN, u: process.env.AUTHORIZED_USER_ID, c: process.env.TRIP_CARD };
     vi.resetModules(); vi.doUnmock("../../src/config.js");
     process.env.TELEGRAM_BOT_TOKEN = "x"; process.env.AUTHORIZED_USER_ID = "1";
     delete process.env.TRIP_CARD;
     expect((await import("../../src/config.js")).config.tripCard).toBe(false);
     vi.resetModules(); process.env.TRIP_CARD = "on";
     expect((await import("../../src/config.js")).config.tripCard).toBe(true);
-    delete process.env.TRIP_CARD;
+    for (const [k, v] of [["TELEGRAM_BOT_TOKEN", saved.t], ["AUTHORIZED_USER_ID", saved.u], ["TRIP_CARD", saved.c]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
   });
 });

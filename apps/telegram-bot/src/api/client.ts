@@ -58,11 +58,12 @@ export interface StreamHandlers {
   onReceiptUpdate?: (update: ReceiptUpdate) => void | Promise<void>;
 }
 
-/** `tripEdit`'s answer: `ok: true` for an applied edit, `ok: false, status: 409`
- *  for a refusal or a stale version. Both carry the card to draw and a toast. */
+/** `tripEdit`'s answer: `ok: true` for an applied edit; `ok: false` for any
+ *  refusal the server explained (409 stale, 404/422/500 refused), with the toast
+ *  to show and the card to redraw when it has one. */
 export type TripEditOutcome =
-  | ({ ok: true } & TripEditResult)
-  | ({ ok: false; status: 409 } & TripEditResult);
+  | { ok: true; card: TripCard; toast: string }
+  | { ok: false; status: number; card: TripCard | null; toast: string };
 
 /** A non-2xx answer from vault-server; the message text is unchanged. */
 export class ApiError extends Error {
@@ -144,8 +145,17 @@ export function createApiClient(baseUrl: string, apiKey: string) {
       { event_type: "api_call", method: "POST", path, status: res.status, ok: res.ok, duration_ms: Date.now() - start },
       "api_call",
     );
-    if (res.ok) return { ok: true, ...((await res.json()) as TripEditResult) };
-    if (res.status === 409) return { ok: false, status: 409, ...((await res.json()) as TripEditResult) };
+    if (res.ok) {
+      const done = (await res.json()) as TripEditResult;
+      return { ok: true, card: done.card as TripCard, toast: done.toast };
+    }
+    const refusal = await res
+      .json()
+      .then((j) => j as { card?: TripCard | null; toast?: unknown } | null)
+      .catch(() => null);
+    if (refusal && typeof refusal.toast === "string") {
+      return { ok: false, status: res.status, card: refusal.card ?? null, toast: refusal.toast };
+    }
     throw new ApiError(res.status, res.statusText);
   }
 
