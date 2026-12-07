@@ -26,6 +26,11 @@ def new_record(trip: Trip) -> dict[str, Any]:
             "blocks": {}, "merged": {}, "arrival_item": None, "confirmed": False}
 
 
+def version_of(rec: dict[str, Any]) -> int:
+    """The record's edit version; 0 until something bumps it."""
+    return int(rec.get("version") or 0)
+
+
 class TripRecords:
     def __init__(self, root: Path):
         self.dir = Path(root) / "trips"

@@ -22,7 +22,9 @@ import logging
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from pathlib import Path as FsPath
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from src.auth import verify_api_key
@@ -147,3 +149,73 @@ async def tap_trip(body: TapBody, trip_id: str = Path(pattern=_ID)) -> dict:
     if result.get("rerender"):
         receipt = await asyncio.to_thread(runtime.render_arrival, trip_id)
     return {"receipt": receipt, "toast": toast, "open_question": result.get("open_question")}
+
+
+class _NoPoints(Exception):
+    pass
+
+
+def _render_map(rt, rec: dict, view: str, stop_id: str | None, theme: str) -> bytes:
+    """Draws one image from the trip's own raw points. Runs in a worker thread; raises ValueError on no points."""
+    from src.services.location.card import near_places
+    from src.services.location.edits import trip_of
+    from src.services.location.mapimg.roads import roads_path
+    from src.services.location.mapimg.route import render_stop, render_trip
+    from src.services.location.raw import load_fixes
+
+    deps = rt.deps
+    trip = trip_of(rec)
+    zone = ZoneInfo(deps.tz)
+    first = trip.left_at.astimezone(zone).date()
+    last = (trip.back_at or dt.datetime.now(zone)).astimezone(zone).date()
+    fixes = load_fixes(deps.raw_dir.parent, first, last)
+    # Only the live stream at a usable accuracy (the prototype's filter); an open trip ends at its last point.
+    end = trip.back_at
+    pts = [(f.ts, f.lat, f.lng, f.accuracy_m) for f in fixes
+           if f.ts >= trip.left_at and (end is None or f.ts <= end)
+           and (f.accuracy_m is None or f.accuracy_m <= 30)]
+    if not pts:
+        raise ValueError("no points")
+    horizon = pts[-1][0]
+    stops = [{"id": s.id, "n": i, "lat": s.lat, "lng": s.lng, "start": s.start.isoformat(),
+              "end": (s.end or horizon).isoformat()} for i, s in enumerate(trip.stops, 1)]
+    db = roads_path(settings.location_map_path)
+    if view == "stop":
+        stop = trip.stop(stop_id)
+        pins = near_places(deps, stop)
+        return render_stop(db, pts, stops, stop_id, pins, theme=theme, tz=deps.tz)
+    title = (rec.get("purpose") or {}).get("name") if isinstance(rec.get("purpose"), dict) else None
+    return render_trip(db, pts, stops, title=title or "Trip", theme=theme, tz=deps.tz)
+
+
+@router.get("/trips/{trip_id}/map.png")
+async def trip_map(trip_id: str = Path(pattern=_ID), view: Literal["trip", "stop"] = "trip",
+                   stop: str | None = Query(None, pattern=r"^[A-Za-z0-9_.:-]{1,40}$"),
+                   theme: Literal["light", "dark"] = "light") -> Response:
+    """The trip or one stop on the local map, as a PNG (trip card spec §5.3-5.4). No coordinates leave except as pixels."""
+    from src.services.location.edits import trip_of
+    from src.services.location.mapimg.cache import cached
+    from src.services.location.mapimg.roads import roads_path
+    from src.services.location.records import version_of
+
+    rt = _runtime_or_404()
+    rec = rt.deps.records.get(trip_id)
+    if rec is None:
+        raise HTTPException(404, "That trip is gone")
+    if view == "stop":
+        if stop is None or trip_of(rec).stop(stop) is None:
+            raise HTTPException(404, "No such stop")
+    if not roads_path(settings.location_map_path).exists():
+        raise HTTPException(404, "No map yet")
+    root = FsPath(settings.location_data_path) / "maps"
+    try:
+        data = await asyncio.to_thread(
+            cached, root, trip_id, version_of(rec), view, stop if view == "stop" else None, theme,
+            lambda: _render_map(rt, rec, view, stop, theme))
+    except ValueError:
+        raise HTTPException(404, "No map yet")
+    except Exception as exc:
+        from src.services.location.model import safe_error
+        logger.error("trip map failed: %s", safe_error(exc))
+        raise HTTPException(500, "Map failed")
+    return Response(content=data, media_type="image/png")
