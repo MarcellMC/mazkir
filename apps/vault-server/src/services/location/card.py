@@ -165,11 +165,15 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
 
 
 def day_cards(deps, date: dt.date) -> list[dict[str, Any]]:
-    """The cards of one logical day (it starts at the boundary hour), in the order the trips began."""
+    """The cards of one logical day (it starts at the boundary hour), in the order the trips began.
+
+    A trip joined into another is part of that one now, not a trip of its own, so it is left out.
+    """
     from src.services.location.view import logical_day
 
     recs = [r for r in deps.records.all()
-            if logical_day(trip_of(r).left_at, deps.tz, deps.boundary_hour) == date]
+            if not r.get("joined_into")
+            and logical_day(trip_of(r).left_at, deps.tz, deps.boundary_hour) == date]
     recs.sort(key=lambda r: trip_of(r).left_at)
     fixes = None
     if recs:

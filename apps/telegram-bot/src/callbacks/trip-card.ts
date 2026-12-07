@@ -5,6 +5,7 @@ import { api, ApiError } from "../api/client.js";
 import { tripCardRich } from "../formatters/trip-card-rich.js";
 import {
   stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, logicalDay,
+  prevStopIndex,
 } from "../formatters/trip-screens-rich.js";
 import type { TripScreen } from "../formatters/trip-screens-rich.js";
 import { editRichWithPhoto, sendRichWithPhoto } from "../bot-utils/send-rich.js";
@@ -39,6 +40,7 @@ const FAILED = "❌ That didn't work.";
 const TYPE_IT = "Type what it was — your next message is the answer.";
 const NO_CHOICE = "That choice is gone; here is the trip now";
 const NO_NEXT = "No later trip to join";
+const NOT_A_STOP = "That is a leg, not a stop";
 const NO_CHANGE = "No change";
 const BACKWARDS = "The end must be after the start";
 const IMG = '<img src="tg://photo?id=map"/>';
@@ -111,20 +113,30 @@ function errType(err: unknown): string {
 
 type TripApi = Pick<typeof api, "tripCard" | "tripsOn" | "tripEdit">;
 
-/** The trip after this one, from its logical day's list (then the next day's). */
+/** The closed trip that began first after this one came back, from the day
+ *  lists (its logical day, then the next): what `join_trips` accepts, since the
+ *  server needs both closed and `left >= back`. The lists leave out a trip
+ *  already joined into another. None for a trip still out. */
 async function nextTrip(client: TripApi, card: TripCard): Promise<string | undefined> {
-  const after = Date.parse(card.left);
+  if (card.open || !card.back) return undefined;
+  const back = Date.parse(card.back);
   const day = logicalDay(card.left);
   const d = new Date(`${day}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + 1);
   for (const date of [day, d.toISOString().slice(0, 10)]) {
     const { trips } = await client.tripsOn(date);
     const later = trips
-      .filter((t) => t.id !== card.id && t.state !== "dismissed" && Date.parse(t.left) > after)
+      .filter((t) => t.id !== card.id && !t.open && t.back && t.state !== "dismissed" && Date.parse(t.left) >= back)
       .sort((a, b) => Date.parse(a.left) - Date.parse(b.left));
     if (later[0]) return later[0].id;
   }
   return undefined;
+}
+
+/** A card fetched for `id` is the one the tap was drawn on: the same trip
+ *  (a joined trip's card is the other trip's) at the same version. */
+function sameCard(card: TripCard, id: string, version: number): boolean {
+  return card.id.slice(0, 8) === id && card.version === version;
 }
 
 async function send(client: TripApi, id: string, body: TripEditBody, partId?: string): Promise<TripTapResult> {
@@ -151,9 +163,11 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
   // A guess index, a place letter, a draft or "the stop before" means
   // something only at the version it was drawn for: never read it off a newer card.
   const card = await client.tripCard(id);
-  if (card.version !== version) return { card, toast: STALE, applied: false };
+  if (!sameCard(card, id, version)) return { card, toast: STALE, applied: false };
   const p = i !== undefined ? card.parts[i] : undefined;
   const missing: TripTapResult = { card, toast: NO_CHOICE, applied: false };
+  // Everything below that addresses a part is stop-only on the server.
+  if (p && p.kind !== "stop") return { card, toast: NOT_A_STOP, applied: false };
 
   const guess = /^a(\d)$/.exec(op);
   if (guess) {
@@ -188,7 +202,8 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
   if (op === "sa") {
     const m = Number(arg);
     if (!p || !Number.isInteger(m) || m <= 0) return missing;
-    return send(client, id, { version, op: "split_stop", part: part!, args: { at: shiftIso(p.start, m) } }, p.id);
+    // The server names the halves `<id>a` and `<id>b`; the first is the one to show.
+    return send(client, id, { version, op: "split_stop", part: part!, args: { at: shiftIso(p.start, m) } }, `${p.id}a`);
   }
 
   // jn
@@ -198,11 +213,7 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
     return send(client, id, { version, op: "join_trips", part: "trip", args: { other_trip_id: other } });
   }
   if (i === undefined || !p) return missing;
-  let j = -1;
-  for (let k = i - 1; k >= 0; k--) {
-    const q = card.parts[k]!;
-    if (q.kind === "stop" && q.state !== "dismissed") { j = k; break; }
-  }
+  const j = prevStopIndex(card, i);
   if (j < 0) return missing;
   return send(client, id, { version, op: "merge_stops", part: part!, args: { stop_ids: [`#${j}`] } });
 }
@@ -252,13 +263,17 @@ async function handle(chatId: number | undefined, tap: TripTap): Promise<Outcome
   }
 
   const card = await api.tripCard(tap.id);
-  // A part index or a times draft means something only at the version it was drawn for.
-  if (card.version !== tap.version && (i !== undefined || op === "tt" || op === "ty")) {
+  // A part index or a times draft means something only on the card it was drawn on.
+  if (!sameCard(card, tap.id, tap.version) && (i !== undefined || op === "tt" || op === "ty")) {
     return { card, draw: cardScreen, toast: STALE };
+  }
+  const p = i !== undefined ? card.parts[i] : undefined;
+  // A leg has no stop screen, stop map or name to type: show the trip.
+  if (p && p.kind !== "stop" && op !== "tm" && op !== "nr" && op !== "bk" && op !== "th") {
+    return { card, draw: cardScreen, toast: NOT_A_STOP };
   }
 
   if (op === "ty") {
-    const p = i !== undefined ? card.parts[i] : undefined;
     if (i !== undefined && !p) return { card, draw: cardScreen, toast: NO_CHOICE };
     const question = p
       ? `What was stop ${card.parts.slice(0, i! + 1).filter((q) => q.kind === "stop").length}? [trip ${tap.id} · stop ${p.id}]`
@@ -279,11 +294,16 @@ async function handle(chatId: number | undefined, tap: TripTap): Promise<Outcome
       return { card, draw: (c) => timesScreen(c, i, ds, de) };
     }
     case "sp": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => splitScreen(c, i) };
-    case "tm": return { card, draw: tripMenu };
+    case "tm":
+    case "th": {
+      if (op === "th" && chatId !== undefined) setMapTheme(chatId, getMapTheme(chatId) === "dark" ? "light" : "dark");
+      const hasNextTrip = await nextTrip(api, card).then(Boolean, (err) => {
+        logger.warn({ event_type: "trip_card_next_trip_failed", err_type: errType(err) }, "trip_card_next_trip_failed");
+        return false;
+      });
+      return { card, draw: (c) => tripMenu(c, { hasNextTrip }) };
+    }
     case "nr": return { card, draw: notRightScreen };
-    case "th":
-      if (chatId !== undefined) setMapTheme(chatId, getMapTheme(chatId) === "dark" ? "light" : "dark");
-      return { card, draw: tripMenu };
     default: return { card, draw: cardScreen };
   }
 }

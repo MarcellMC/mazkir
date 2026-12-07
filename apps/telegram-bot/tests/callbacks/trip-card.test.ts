@@ -211,6 +211,10 @@ describe("trip card taps", () => {
     api.tripsOn.mockResolvedValue({
       date: "2026-01-05",
       trips: [card({ id: "11112222", left: "2026-01-05T08:00:00+02:00" }), c,
+        // left after this trip left but before it came back: not a next trip
+        card({ id: "77778888", left: "2026-01-05T11:00:00+02:00", back: "2026-01-05T11:30:00+02:00" }),
+        // still open: the server refuses to join it
+        card({ id: "99990000", left: "2026-01-05T13:00:00+02:00", back: null, open: true }),
         card({ id: "33334444", left: "2026-01-05T14:00:00+02:00" }), card({ id: "55556666", left: "2026-01-05T18:00:00+02:00" })],
     });
     api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "Trips joined" });
@@ -219,6 +223,67 @@ describe("trip card taps", () => {
     expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", {
       version: 3, op: "join_trips", part: "trip", args: { other_trip_id: "33334444" },
     });
+  });
+
+  it("the trip menu offers Join with next trip only when there is one", async () => {
+    api.tripCard.mockResolvedValue(card());
+    api.tripsOn.mockResolvedValue({ date: "2026-01-05", trips: [card(), card({ id: "33334444", left: "2026-01-05T14:00:00+02:00" })] });
+    await fire("tc:abcdef12:3:tm:trip");
+    expect(drawn()[1]).toContain(":jn:trip");
+    vi.clearAllMocks();
+    api.tripsOn.mockResolvedValue({ date: "2026-01-05", trips: [card()] });
+    await fire("tc:abcdef12:3:tm:trip");
+    expect(drawn()[1]).not.toContain(":jn:trip");
+    vi.clearAllMocks();
+    api.tripsOn.mockRejectedValue(new Error("down"));
+    await fire("tc:abcdef12:3:tm:trip");
+    expect(drawn()[1]).toContain("Edit the whole trip");
+    expect(drawn()[1]).not.toContain(":jn:trip");
+  });
+
+  it("join with previous never reaches across a ✕'d stop", async () => {
+    api.tripCard.mockResolvedValue(card({ parts: [part(), part({ id: "s2", state: "dismissed" }), part({ id: "s3" })] }));
+    await fire("tc:abcdef12:3:jn:p2");
+    expect(api.tripEdit).not.toHaveBeenCalled();
+  });
+
+  it("after a split, lands on the first half's stop screen", async () => {
+    api.tripCard.mockResolvedValue(card());
+    api.tripEdit.mockResolvedValue({
+      ok: true, toast: "Stop split",
+      card: card({ version: 4, parts: [part({ id: "s1a" }), part({ id: "s1b", name: null, state: "asked" }), part({ id: "s2" })] }),
+    });
+    await fire("tc:abcdef12:3:sa:p0:30");
+    expect(drawn()[1]).toContain("Stop 1 of 3");
+    expect(drawn()[2]?.key).toBe("abcdef12-4-stop-s1a-light");
+  });
+
+  it("a card for another trip (joined) is never read for arguments or part indexes", async () => {
+    api.tripCard.mockResolvedValue(card({ id: "99887766" }));
+    const ctx = await fire("tc:abcdef12:3:a0:p0");
+    expect(api.tripEdit).not.toHaveBeenCalled();
+    expect(toastOf(ctx)).toBe("That trip changed; here it is now");
+    vi.clearAllMocks();
+    await fire("tc:abcdef12:3:ed:p0");
+    expect(drawn()[1]).not.toContain("Stop 1 of");
+  });
+
+  it("stop-only flows skip a leg: ✎, name, type-it and naming open the trip card", async () => {
+    const legCard = card({ parts: [part(), part({ id: "leg:s1-s2", kind: "leg", name: null, state: "pending", guesses: ["Walk"] })] });
+    api.tripCard.mockResolvedValue(legCard);
+    for (const op of ["ed", "nm", "sp", "ty"]) {
+      vi.clearAllMocks();
+      api.tripCard.mockResolvedValue(legCard);
+      await fire(`tc:abcdef12:3:${op}:p1`);
+      expect(api.tripMap).not.toHaveBeenCalledWith("abcdef12", "stop", expect.anything(), expect.anything());
+      expect(takeOpenQuestion(1)).toBeUndefined();
+      expect(drawn()[1]).toContain("Errand run");
+      expect(drawn()[1]).not.toContain("Stop ");
+    }
+    vi.clearAllMocks();
+    api.tripCard.mockResolvedValue(legCard);
+    await fire("tc:abcdef12:3:a0:p1");
+    expect(api.tripEdit).not.toHaveBeenCalled();
   });
 
   it("with no next trip, join says so and sends nothing", async () => {

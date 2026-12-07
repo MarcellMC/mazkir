@@ -110,4 +110,16 @@ describe("treeRows", () => {
     const r = treeRows(card({ version: -1 }), { withButtons: true });
     expect(r.join("")).not.toContain("tg-button ");
   });
+
+  it("a leg row carries no stop-only buttons (no ✎ name/stop screen, no remove)", () => {
+    const c = card({ parts: [
+      part({ id: "leg:a-b", kind: "leg", name: null, state: "pending" }),
+      part({ id: "leg:b-c", kind: "leg", name: null, state: "asked" }),
+      part({ id: "leg:c-d", kind: "leg", name: "Walk", state: "approved" }),
+      part({ id: "leg:d-e", kind: "leg", name: null, state: "dismissed" }),
+    ] });
+    const html = treeRows(c, { withButtons: true }).join("");
+    const ops = [...html.matchAll(/data="tc:[^:]+:\d+:([a-z0-9]+):(p\d+)/g)].map((m) => `${m[1]}:${m[2]}`);
+    expect(ops).toEqual(["ok:p0", "no:p0", "rs:p3"]);
+  });
 });

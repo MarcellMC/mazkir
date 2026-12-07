@@ -157,6 +157,16 @@ def test_day_list_uses_logical_day(tmp_path):
     assert day_cards(deps, dt.date(2026, 11, 14)) == []
 
 
+def test_day_list_skips_a_trip_joined_into_another(tmp_path):
+    # A joined-away trip is part of the trip it joined: listing it would let
+    # "Join with next trip" pick it (always refused) and /day draw it twice.
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps)
+    rec["joined_into"] = "99999999"
+    deps.records.save(rec)
+    assert day_cards(deps, dt.date(2026, 11, 13)) == []
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     deps, _ = make_deps(tmp_path)

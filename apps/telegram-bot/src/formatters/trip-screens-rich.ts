@@ -12,8 +12,13 @@
  *                 times, ruling R25, so no screen offers them)
  *   sp  p<i>      open the split screen
  *   sa  p<i> arg <min>   split at <min> minutes after the stop's start
- *   jn  p<i>      join the stop with the previous stop
- *   jn  trip      join the trip with the next trip
+ *   jn  p<i>      join the stop with the immediately previous stop (offered
+ *                 only when that stop is not ✕'d: merge_stops needs neighbours)
+ *   jn  trip      join the trip with the next trip (offered only on a closed
+ *                 trip with a closed trip after it: tripMenu's hasNextTrip)
+ *
+ *  Every op on a `p<i>` above except ok/no/rs is stop-only: no screen draws it
+ *  for a leg, and a leg has no stop screen or stop map.
  *   eh  p<i>      "I was home from here": end the trip at this stop
  *   rm  p<i>      remove (not a stop)
  *   rs  p<i>      restore a removed stop
@@ -106,14 +111,26 @@ function head(card: TripCard, map: TripScreen["map"]): string {
   return map && card.has_map ? MAP : "";
 }
 
+/** The stop addressed, or null for a part that is gone or is a leg (stop screens only). */
 function pick(card: TripCard, part: number | string): { i: number; p: TripCardPart } | null {
   const i = partIndex(card, part);
   const p = card.parts[i];
-  return p ? { i, p } : null;
+  return p && p.kind === "stop" ? { i, p } : null;
 }
 
-function empty(card: TripCard): TripScreen {
-  return { html: `${crumbs(card)}<p><i>That part is gone.</i></p>`, map: null };
+function empty(card: TripCard, part?: number | string): TripScreen {
+  const leg = part !== undefined && card.parts[partIndex(card, part)]?.kind === "leg";
+  return { html: `${crumbs(card)}<p><i>${leg ? "That is a leg, not a stop." : "That part is gone."}</i></p>`, map: null };
+}
+
+/** The stop just before stop `i` (legs between are skipped), or -1 when there
+ *  is none or it is ✕'d: merge_stops joins only neighbouring stops. */
+export function prevStopIndex(card: TripCard, i: number): number {
+  for (let k = i - 1; k >= 0; k--) {
+    const q = card.parts[k]!;
+    if (q.kind === "stop") return q.state === "dismissed" ? -1 : k;
+  }
+  return -1;
 }
 
 /** Rows of buttons for the name choices, two to a row. */
@@ -134,7 +151,7 @@ function nameButtons(card: TripCard, p: TripCardPart, i: number): string[][] {
 
 export function stopScreen(card: TripCard, part: number | string): TripScreen {
   const hit = pick(card, part);
-  if (!hit) return empty(card);
+  if (!hit) return empty(card, part);
   const { i, p } = hit;
   const tok = `p${i}`;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
@@ -152,7 +169,7 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
   }
   if (p.state === "asked") html += "<p><b>What's this stop?</b></p>";
 
-  const prevStop = card.parts.slice(0, i).some((q) => q.kind === "stop" && q.state !== "dismissed");
+  const prevStop = prevStopIndex(card, i) >= 0;
   const rows: string[][] = [];
   if (p.state === "asked") rows.push(...nameButtons(card, p, i));
   rows.push([
@@ -174,7 +191,7 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
 
 export function nameScreen(card: TripCard, part: number | string): TripScreen {
   const hit = pick(card, part);
-  if (!hit) return empty(card);
+  if (!hit) return empty(card, part);
   const { i, p } = hit;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
   const rows = nameButtons(card, p, i);
@@ -196,7 +213,7 @@ const clamp = (m: number) => Math.max(-MAX_DRAFT, Math.min(MAX_DRAFT, m));
 export function timesScreen(card: TripCard, part: number | string, ds: number, de: number): TripScreen {
   ds = clamp(ds); de = clamp(de);
   const hit = part === "trip" ? null : pick(card, part);
-  if (!hit) return empty(card);
+  if (!hit) return empty(card, part);
   const a = hit.p.start, b = hit.p.end, stopIdx = hit.i, tok = `p${hit.i}`;
   const label = `stop ${stopNo(card, hit.i).n} · ${hit.p.name ? escapeHtml(hit.p.name) : "unnamed"}`;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: stopIdx } : null;
@@ -218,7 +235,7 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
 
 export function splitScreen(card: TripCard, part: number | string): TripScreen {
   const hit = pick(card, part);
-  if (!hit) return empty(card);
+  if (!hit) return empty(card, part);
   const { i, p } = hit;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
   const span = minutes(p.start, p.end);
@@ -244,7 +261,9 @@ export function tripNameGuesses(card: TripCard): string[] {
   return [...new Set(names)].slice(0, 3);
 }
 
-export function tripMenu(card: TripCard): TripScreen {
+/** `hasNextTrip`: a closed trip begins after this one came back (the handler
+ *  looks it up); without it "Join with next trip" is not offered. */
+export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
   const live = card.parts.map((p, i) => ({ p, i })).filter((x) => x.p.kind === "stop" && x.p.state !== "dismissed");
   const rows: string[][] = tripNameGuesses(card).map((g, k) => [btn(card, escapeHtml(g.slice(0, 40)), `a${k}`, "trip")]);
@@ -258,7 +277,7 @@ export function tripMenu(card: TripCard): TripScreen {
     html += table(live.slice(0, 12).map(({ p, i }) => [btn(card, `${stopNo(card, i).n} · ${hm(p.start)}–${hm(p.end)}`, "st", `p${i}`)]));
   }
   html += table([[
-    ...(card.open ? [] : [btn(card, "⇄ Join with next trip", "jn", "trip")]),
+    ...(!card.open && card.back && opts.hasNextTrip ? [btn(card, "⇄ Join with next trip", "jn", "trip")] : []),
     btn(card, "◐", "th", "trip"),
   ]]);
   return { html, map };

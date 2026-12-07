@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import {
-  stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses,
+  stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, prevStopIndex,
 } from "../../src/formatters/trip-screens-rich.js";
 
 function part(over: Partial<TripCardPart> = {}): TripCardPart {
@@ -119,7 +119,7 @@ describe("trip screens", () => {
     expect(h).toContain(":sa:p0:45");
   });
   it("trip menu has rename guesses, type, split, join, theme", () => {
-    const h = tripMenu(card()).html;
+    const h = tripMenu(card(), { hasNextTrip: true }).html;
     expect(tripNameGuesses(card())).toEqual(["Cafe"]);
     expect(h).toContain(":a0:trip");
     expect(h).toContain(":ty:trip");
@@ -135,5 +135,29 @@ describe("trip screens", () => {
   });
   it("no coordinates leak", () => {
     for (const s of all(card())) expect(s.html).not.toMatch(/\d+\.\d{3,}/);
+  });
+
+  it("offers Join with next trip only on a closed trip that has a next trip", () => {
+    expect(tripMenu(card()).html).not.toContain(":jn:trip");
+    expect(tripMenu(card(), { hasNextTrip: false }).html).not.toContain(":jn:trip");
+    expect(tripMenu(card({ open: true, back: null }), { hasNextTrip: true }).html).not.toContain(":jn:trip");
+    expect(tripMenu(card(), { hasNextTrip: true }).html).toContain(":jn:trip");
+  });
+  it("joins only with the immediately previous stop, never across a ✕'d one", () => {
+    const leg = part({ id: "leg:s1-s2", kind: "leg", name: null });
+    const c = card({ parts: [part(), leg, part({ id: "s2" })] });
+    expect(prevStopIndex(c, 2)).toBe(0);
+    expect(stopScreen(c, 2).html).toContain(":jn:p2");
+    const d = card({ parts: [part(), part({ id: "s2", state: "dismissed" }), part({ id: "s3" })] });
+    expect(prevStopIndex(d, 2)).toBe(-1);
+    expect(stopScreen(d, 2).html).not.toContain(":jn:p2");
+  });
+  it("a leg gets no stop-only screen: no stop map, no stop buttons", () => {
+    const c = card({ parts: [part(), part({ id: "leg:s1-s2", kind: "leg", name: null, state: "pending" })] });
+    for (const s of [stopScreen(c, 1), nameScreen(c, 1), timesScreen(c, 1, 5, 0), splitScreen(c, 1)]) {
+      expect(s.map).toBeNull();
+      const ops = cbs(s.html).filter((d) => d.startsWith("tc:")).map((d) => d.split(":")[3]);
+      expect(ops).toEqual(["bk"]);
+    }
   });
 });

@@ -65,6 +65,12 @@ function partText(p: TripCardPart, tripOpen: boolean): string {
 
 function partButtons(card: TripCard, p: TripCardPart, i: number): string[] {
   const tok = `p${i}`;
+  if (p.kind === "leg") {
+    // A leg has no stop screen, name screen or remove (all stop-only on the
+    // server): it is only confirmed, refused, or brought back.
+    if (p.state === "pending") return [btn(card, "✓", "ok", tok, undefined, "success"), btn(card, "✕", "no", tok, undefined, "danger")];
+    return p.state === "dismissed" ? [btn(card, "↶", "rs", tok)] : [];
+  }
   switch (p.state) {
     case "dismissed": return [btn(card, "↶", "rs", tok)];
     case "asked": return [btn(card, "✕", "rm", tok, undefined, "danger"), btn(card, "✎", "nm", tok)];
