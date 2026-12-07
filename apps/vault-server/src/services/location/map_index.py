@@ -29,7 +29,7 @@ import math
 import sqlite3
 from pathlib import Path
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 PLACE_KEYS = ("amenity", "shop", "leisure", "tourism", "healthcare", "office", "craft", "sport")
 AREA_PLACES = ("suburb", "quarter", "neighbourhood", "city")
