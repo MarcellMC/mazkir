@@ -18,6 +18,8 @@ import { stripSuppressedProposals } from "../state/dismissed-proposals.js";
 import { dayActionHandlers } from "./day-actions.js";
 import { receiptHandlers } from "./receipt.js";
 import { tripHandlers } from "./trip.js";
+import { tripCardHandlers } from "./trip-card.js";
+import { config } from "../config.js";
 
 export const callbackHandlers = new Composer();
 
@@ -29,6 +31,9 @@ callbackHandlers.use(dayActionHandlers);
 callbackHandlers.use(receiptHandlers);
 // Location trip taps (`trip:…`); a trip line's ✎ is `block:edit:…`, above.
 callbackHandlers.use(tripHandlers);
+// Trip card taps (`tc:…`), only behind TRIP_CARD (spec 2026-12-07 §6.2);
+// with it off they fall through to the catch-all below, as on master.
+if (config.tripCard) callbackHandlers.use(tripCardHandlers);
 
 // Confirmation choice buttons. The action id comes from the callback data
 // rather than module state, so a button on an older message cannot answer

@@ -45,7 +45,7 @@ function partIndex(card: TripCard, part: number | string): number {
 }
 
 /** The logical day of a moment: a day ends at 05:00 in the vault timezone. */
-function logicalDay(iso: string): string {
+export function logicalDay(iso: string): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: config.vaultTimezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
   }).formatToParts(new Date(Date.parse(iso)));
