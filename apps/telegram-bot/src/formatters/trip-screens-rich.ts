@@ -5,9 +5,11 @@
  *   ed  p<i>      open that stop's screen (also used by "not right")
  *   ok  p<i>      ✓ Right (approve the stop)
  *   nm  p<i>      open the name screen
- *   tt  p<i>|trip [arg <ds>.<de>]  open the times screen with that draft
+ *   tt  p<i>      [arg <ds>.<de>]  open the times screen with that draft
  *                 (signed minutes); the nudge buttons are this op too
- *   ts  p<i>|trip arg <ds>.<de>    save the times draft
+ *   ts  p<i>      arg <ds>.<de>    save the times draft
+ *                 (no `trip` part: the server has no op for the whole trip's
+ *                 times, ruling R25, so no screen offers them)
  *   sp  p<i>      open the split screen
  *   sa  p<i> arg <min>   split at <min> minutes after the stop's start
  *   jn  p<i>      join the stop with the previous stop
@@ -190,22 +192,14 @@ function signed(m: number): string {
 const MAX_DRAFT = 180;
 const clamp = (m: number) => Math.max(-MAX_DRAFT, Math.min(MAX_DRAFT, m));
 
+/** A stop's times draft. The whole trip has none (R25): `"trip"` is not a part. */
 export function timesScreen(card: TripCard, part: number | string, ds: number, de: number): TripScreen {
   ds = clamp(ds); de = clamp(de);
-  const trip = part === "trip";
-  let a: string, b: string, label: string, stopIdx: number | undefined, tok: string;
-  if (trip) {
-    a = card.left;
-    b = card.back ?? card.parts[card.parts.length - 1]?.end ?? card.left;
-    label = "the whole trip";
-    tok = "trip";
-  } else {
-    const hit = pick(card, part);
-    if (!hit) return empty(card);
-    a = hit.p.start; b = hit.p.end; stopIdx = hit.i; tok = `p${hit.i}`;
-    label = `stop ${stopNo(card, hit.i).n} · ${hit.p.name ? escapeHtml(hit.p.name) : "unnamed"}`;
-  }
-  const map: TripScreen["map"] = card.has_map ? (trip ? { view: "trip" } : { view: "stop", part: stopIdx! }) : null;
+  const hit = part === "trip" ? null : pick(card, part);
+  if (!hit) return empty(card);
+  const a = hit.p.start, b = hit.p.end, stopIdx = hit.i, tok = `p${hit.i}`;
+  const label = `stop ${stopNo(card, hit.i).n} · ${hit.p.name ? escapeHtml(hit.p.name) : "unnamed"}`;
+  const map: TripScreen["map"] = card.has_map ? { view: "stop", part: stopIdx } : null;
   const length = minutes(a, b) + de - ds;
   let html = head(card, map) + crumbs(card, stopIdx)
     + `<p><b>Times · ${label}</b><br/>Start  <b>${hm(a, ds)}</b>${signed(ds)}<br/>End  <b>${hm(b, de)}</b>${signed(de)}  · ${length} min</p>`;
@@ -254,7 +248,7 @@ export function tripMenu(card: TripCard): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
   const live = card.parts.map((p, i) => ({ p, i })).filter((x) => x.p.kind === "stop" && x.p.state !== "dismissed");
   const rows: string[][] = tripNameGuesses(card).map((g, k) => [btn(card, escapeHtml(g.slice(0, 40)), `a${k}`, "trip")]);
-  rows.push([btn(card, "✎ Type it", "ty", "trip"), btn(card, "⏱ Times", "tt", "trip", "0.0")]);
+  rows.push([btn(card, "✎ Type it", "ty", "trip")]);
   const html0 = `<p><b>Edit the whole trip · ${escapeHtml(card.name ?? "Unnamed trip")}</b><br/>`
     + `${tgTime(card.left)} → ${card.back && !card.open ? tgTime(card.back) : "now"} · ${live.length} stops</p>`
     + "<p><b>Rename</b></p>";
@@ -277,7 +271,7 @@ export function notRightScreen(card: TripCard): TripScreen {
     + `<p><b>What's not right about ${escapeHtml(card.name ?? "this trip")}?</b></p>`
     + table([
       [first >= 0 ? btn(card, "A stop is wrong", "ed", `p${first}`) : "", btn(card, "The name is wrong", "tm", "trip")],
-      [btn(card, "The times are wrong", "tt", "trip", "0.0"), btn(card, "It's two trips", "tm", "trip")],
+      [btn(card, "It's two trips", "tm", "trip")],
       [btn(card, "✕ Not a trip at all", "no", "trip", undefined, "danger")],
     ]);
   return { html, map };

@@ -24,7 +24,7 @@ function card(over: Partial<TripCard> = {}): TripCard {
 }
 const cbs = (h: string) => [...h.matchAll(/data="([^"]*)"/g)].map((m) => m[1]!);
 const all = (c: TripCard) => [
-  stopScreen(c, 0), stopScreen(c, 1), nameScreen(c, 1), timesScreen(c, 0, 0, 0), timesScreen(c, "trip", 5, -5),
+  stopScreen(c, 0), stopScreen(c, 1), nameScreen(c, 1), timesScreen(c, 0, 0, 0), timesScreen(c, 1, 5, -5),
   splitScreen(c, 0), tripMenu(c), notRightScreen(c),
 ];
 
@@ -104,7 +104,13 @@ describe("trip screens", () => {
     expect(h).toContain("tc:abcdef12:3:tt:p0:-10.0");
     expect(h).toContain("tc:abcdef12:3:ts:p0:5.0");
     expect(h).not.toContain("💾");
-    expect(timesScreen(card(), "trip", 0, -15).html).toContain(":tt:trip:0.-30");
+  });
+  it("no screen offers the whole trip's times (R25: the server has no op for them)", () => {
+    for (const c of [card(), card({ open: true, back: null })]) {
+      for (const s of [...all(c), timesScreen(c, "trip", 0, -15)]) {
+        expect(cbs(s.html).filter((d) => /^tc:[^:]+:\d+:t[ts]:trip(:|$)/.test(d))).toEqual([]);
+      }
+    }
   });
   it("split offers quarter, half, three quarters rounded to 5 min", () => {
     const h = splitScreen(card(), 0).html;

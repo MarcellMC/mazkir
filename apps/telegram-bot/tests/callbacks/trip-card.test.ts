@@ -26,7 +26,7 @@ const rich = vi.hoisted(() => ({
 }));
 vi.mock("../../src/bot-utils/send-rich.js", () => rich);
 
-import { tripCardHandlers, TRIP_CARD_TAP } from "../../src/callbacks/trip-card.js";
+import { tripCardHandlers, TRIP_CARD_TAP, parseTripTap, applyTripTap } from "../../src/callbacks/trip-card.js";
 import { callbackHandlers } from "../../src/callbacks/index.js";
 import { ApiError } from "../../src/api/client.js";
 import { noteOpenQuestion, takeOpenQuestion, resetOpenQuestions } from "../../src/state/open-question.js";
@@ -294,11 +294,45 @@ describe("trip card taps", () => {
     expect(takeOpenQuestion(1)).toBe("What was this trip? [trip abcdef12]");
   });
 
-  it("saving the whole trip's times is not sent (no server op)", async () => {
+  it("a trip-wide times tap (from an old message) sends nothing", async () => {
     api.tripCard.mockResolvedValue(card());
-    const ctx = await fire("tc:abcdef12:3:ts:trip:5.0");
+    await fire("tc:abcdef12:3:ts:trip:5.0");
+    await fire("tc:abcdef12:3:tt:trip:5.0");
     expect(api.tripEdit).not.toHaveBeenCalled();
-    expect(toastOf(ctx)).toBeTruthy();
+    for (const [, html] of rich.editRichWithPhoto.mock.calls) expect(html).not.toContain("Times · the whole trip");
+  });
+});
+
+describe("the exported edit step (shared with /day's td: taps)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("parses the callback grammar, with or without the tc: prefix's twin", () => {
+    expect(parseTripTap("tc:abcdef12:3:ts:p0:-15.10")).toEqual({ id: "abcdef12", version: 3, op: "ts", part: "p0", arg: "-15.10" });
+    expect(parseTripTap("td:abcdef12:3:ok:p1")).toEqual({ id: "abcdef12", version: 3, op: "ok", part: "p1", arg: undefined });
+    expect(parseTripTap("tc:abcdef12:3:bk")).toEqual({ id: "abcdef12", version: 3, op: "bk", part: undefined, arg: undefined });
+    expect(parseTripTap("trip:abcdef12:s1:ok")).toBeNull();
+    expect(parseTripTap("tc:abcdef12:x:ok")).toBeNull();
+  });
+
+  it("applies an edit and returns the card and toast, drawing nothing", async () => {
+    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "✓ Cafe" });
+    const out = await applyTripTap(api as never, parseTripTap("td:abcdef12:3:ok:p0")!);
+    expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", { version: 3, op: "approve", part: "#0" });
+    expect(out).toMatchObject({ applied: true, toast: "✓ Cafe", card: { version: 4 } });
+    expect(rich.editRichWithPhoto).not.toHaveBeenCalled();
+    expect(rich.sendRichWithPhoto).not.toHaveBeenCalled();
+  });
+
+  it("a refusal returns the server's card and toast, unapplied", async () => {
+    api.tripEdit.mockResolvedValue({ ok: false, status: 409, card: card({ version: 5 }), toast: "✓ waits until the trip is over" });
+    const out = await applyTripTap(api as never, parseTripTap("td:abcdef12:3:ok:trip")!);
+    expect(out).toMatchObject({ applied: false, toast: "✓ waits until the trip is over", card: { version: 5 } });
+  });
+
+  it("a gone trip says so", async () => {
+    api.tripEdit.mockRejectedValue(new ApiError(404, "Not Found"));
+    const out = await applyTripTap(api as never, parseTripTap("td:abcdef12:3:no:p0")!);
+    expect(out).toEqual({ card: null, toast: "That trip is gone", gone: true, applied: false });
   });
 });
 

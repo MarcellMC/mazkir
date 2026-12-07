@@ -25,7 +25,11 @@ import { logger } from "../logger.js";
  *  (409, with the current card) rather than landing on a part that moved.
  *  An edit whose arguments come from the card (a guess, a place, times, the
  *  stop before) reads them from the card only when it is still at that
- *  version; otherwise it redraws the current card and sends nothing. */
+ *  version; otherwise it redraws the current card and sends nothing.
+ *
+ *  The edit step is `applyTripTap`, exported with `parseTripTap` so /day's
+ *  `td:` taps (same grammar, Task 15) apply edits exactly as the card does
+ *  and only redraw differently. */
 export const TRIP_CARD_TAP =
   /^tc:([0-9a-f]{8}):(\d+):([a-z0-9]{1,4})(?::([a-z0-9]{1,8}))?(?::([-a-z0-9.]{1,12}))?$/;
 
@@ -37,35 +41,45 @@ const NO_CHOICE = "That choice is gone; here is the trip now";
 const NO_NEXT = "No later trip to join";
 const NO_CHANGE = "No change";
 const BACKWARDS = "The end must be after the start";
-const TRIP_TIMES = "The whole trip's times can't be changed yet: change a stop's times instead";
 const IMG = '<img src="tg://photo?id=map"/>';
 
-/** What a tap leads to: a card to draw (and how), or only a toast. */
-interface Outcome {
-  toast?: string;
-  card?: TripCard;
-  draw?: (card: TripCard) => TripScreen;
-  asNew?: boolean;
-  question?: string;
+/** The same grammar under either prefix: `tc:` (the card) or `td:` (✓/✕ drawn in /day). */
+const ANY_TAP =
+  /^t[cd]:([0-9a-f]{8}):(\d+):([a-z0-9]{1,4})(?::([a-z0-9]{1,8}))?(?::([-a-z0-9.]{1,12}))?$/;
+
+export interface TripTap { id: string; version: number; op: string; part?: string; arg?: string }
+
+/** A `tc:` or `td:` callback, or null when it breaks the grammar. */
+export function parseTripTap(data: string): TripTap | null {
+  const m = ANY_TAP.exec(data);
+  if (!m) return null;
+  return { id: m[1]!, version: Number(m[2]), op: m[3]!, part: m[4], arg: m[5] };
 }
 
-const cardScreen = (card: TripCard): TripScreen => ({
-  html: tripCardRich(card, { hasMap: false }),
-  map: card.has_map ? { view: "trip" } : null,
-});
+/** What an edit tap did. `card` is the card to draw now (the server's, which
+ *  after a join can be another trip's), or null when there is none; `applied`
+ *  is false for a refusal or for a tap that sent nothing; `partId` is the
+ *  addressed part's id at the tap's version, when it was read. */
+export interface TripTapResult {
+  card: TripCard | null;
+  toast: string;
+  gone?: boolean;
+  applied: boolean;
+  partId?: string;
+}
 
-/** The stop screen of the part with this id, or the card when it is gone. */
-const stopById = (id: string | undefined) => (card: TripCard): TripScreen => {
-  const i = id === undefined ? -1 : card.parts.findIndex((p) => p.id === id);
-  return i >= 0 ? stopScreen(card, i) : cardScreen(card);
-};
-
-/** Edit ops whose server op and part come from the callback alone. */
+/** The server op of each edit whose op and part come from the callback alone. */
 const DIRECT: Record<string, string> = {
   ok: "approve", all: "approve", no: "dismiss", rm: "remove_stop", rs: "restore_block",
   pz: "pause", eh: "end_trip_at", un: "undo", st: "split_trip",
 };
+/** Edits whose arguments are read from the card at the tap's version. */
+const FROM_CARD = /^(a\d|p[a-e]|ts|sa|jn)$/;
 const NAV = new Set(["ed", "nm", "tt", "sp", "tm", "nr", "bk", "th"]);
+
+export function isTripEdit(op: string): boolean {
+  return op in DIRECT || FROM_CARD.test(op);
+}
 
 function partIndex(tok: string | undefined): number | undefined {
   const m = tok ? /^p(\d{1,3})$/.exec(tok) : null;
@@ -95,14 +109,16 @@ function errType(err: unknown): string {
   return err instanceof Error ? err.name : typeof err;
 }
 
+type TripApi = Pick<typeof api, "tripCard" | "tripsOn" | "tripEdit">;
+
 /** The trip after this one, from its logical day's list (then the next day's). */
-async function nextTrip(card: TripCard): Promise<string | undefined> {
+async function nextTrip(client: TripApi, card: TripCard): Promise<string | undefined> {
   const after = Date.parse(card.left);
   const day = logicalDay(card.left);
   const d = new Date(`${day}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + 1);
   for (const date of [day, d.toISOString().slice(0, 10)]) {
-    const { trips } = await api.tripsOn(date);
+    const { trips } = await client.tripsOn(date);
     const later = trips
       .filter((t) => t.id !== card.id && t.state !== "dismissed" && Date.parse(t.left) > after)
       .sort((a, b) => Date.parse(a.left) - Date.parse(b.left));
@@ -111,119 +127,165 @@ async function nextTrip(card: TripCard): Promise<string | undefined> {
   return undefined;
 }
 
-async function edit(
-  id: string, body: TripEditBody, after: (card: TripCard) => TripScreen = cardScreen,
-): Promise<Outcome> {
-  const res = await api.tripEdit(id, body);
-  if (res.ok) return { card: res.card, draw: after, toast: res.toast };
-  // A refusal with a card redraws it: it may be another trip's (after a join),
-  // and the redrawn buttons address that one.
-  if (res.card) return { card: res.card, draw: cardScreen, toast: res.toast };
-  return { toast: res.status === 404 ? GONE : res.toast };
+async function send(client: TripApi, id: string, body: TripEditBody, partId?: string): Promise<TripTapResult> {
+  const res = await client.tripEdit(id, body);
+  if (res.ok) return { card: res.card, toast: res.toast, applied: true, partId };
+  if (res.card) return { card: res.card, toast: res.toast, applied: false };
+  return res.status === 404
+    ? { card: null, toast: GONE, gone: true, applied: false }
+    : { card: null, toast: res.toast, applied: false };
 }
 
-async function handle(chatId: number | undefined, id: string, version: number, op: string,
-  tok: string | undefined, arg: string | undefined): Promise<Outcome> {
+async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
+  const { id, version, op, part: tok, arg } = tap;
   const i = partIndex(tok);
   const part = serverPart(tok);
 
-  if (DIRECT[op]) {
+  if (op in DIRECT) {
     const body: TripEditBody = { version, op: DIRECT[op]! };
     if (part !== undefined) body.part = part;
-    return edit(id, body);
+    return send(client, id, body);
   }
+  if (!FROM_CARD.test(op)) return { card: null, toast: FAILED, applied: false };
 
-  const card = await api.tripCard(id);
-  // A part index, a times draft or a guess index means something only at the
-  // version it was drawn for.
-  const stale = card.version !== version;
-
-  if (NAV.has(op)) {
-    if (stale && (i !== undefined || op === "tt")) return { card, draw: cardScreen, toast: STALE };
-    switch (op) {
-      case "ed": return tok === "trip" || i === undefined
-        ? { card, draw: cardScreen, asNew: tok === "trip" }
-        : { card, draw: (c) => stopScreen(c, i) };
-      case "nm": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => nameScreen(c, i) };
-      case "tt": {
-        const [ds, de] = draft(arg);
-        return { card, draw: (c) => timesScreen(c, i ?? "trip", ds, de) };
-      }
-      case "sp": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => splitScreen(c, i) };
-      case "tm": return { card, draw: tripMenu };
-      case "nr": return { card, draw: notRightScreen };
-      case "th":
-        if (chatId !== undefined) setMapTheme(chatId, getMapTheme(chatId) === "dark" ? "light" : "dark");
-        return { card, draw: tripMenu };
-      default: return { card, draw: cardScreen };
-    }
-  }
-
-  if (stale) return { card, draw: cardScreen, toast: STALE };
+  // A guess index, a place letter, a draft or "the stop before" means
+  // something only at the version it was drawn for: never read it off a newer card.
+  const card = await client.tripCard(id);
+  if (card.version !== version) return { card, toast: STALE, applied: false };
   const p = i !== undefined ? card.parts[i] : undefined;
-  if (i !== undefined && !p) return { card, draw: cardScreen, toast: NO_CHOICE };
-
-  if (op === "ty") {
-    const question = p
-      ? `What was stop ${card.parts.slice(0, i! + 1).filter((q) => q.kind === "stop").length}? [trip ${id} · stop ${p.id}]`
-      : `What was this trip? [trip ${id}]`;
-    return { toast: TYPE_IT, question };
-  }
+  const missing: TripTapResult = { card, toast: NO_CHOICE, applied: false };
 
   const guess = /^a(\d)$/.exec(op);
   if (guess) {
     const k = Number(guess[1]);
     if (tok === "trip") {
       const name = tripNameGuesses(card)[k];
-      if (!name) return { card, draw: cardScreen, toast: NO_CHOICE };
-      return edit(id, { version, op: "name_trip", part: "trip", args: { name } });
+      return name ? send(client, id, { version, op: "name_trip", part: "trip", args: { name } }) : missing;
     }
     const name = p?.guesses[k];
-    if (!name) return { card, draw: cardScreen, toast: NO_CHOICE };
-    return edit(id, { version, op: "name_stop", part: part!, args: { name } }, stopById(p!.id));
+    return name ? send(client, id, { version, op: "name_stop", part: part!, args: { name } }, p!.id) : missing;
   }
 
   const letter = /^p([a-e])$/.exec(op);
   if (letter) {
     const place = p?.places.find((pl) => pl.letter.toLowerCase() === letter[1]);
-    if (!place) return { card, draw: cardScreen, toast: NO_CHOICE };
-    return edit(id, { version, op: "name_stop", part: part!, args: { name: place.label } }, stopById(p!.id));
+    return place ? send(client, id, { version, op: "name_stop", part: part!, args: { name: place.label } }, p!.id) : missing;
   }
 
   if (op === "ts") {
-    if (tok === "trip") return { toast: TRIP_TIMES };
-    if (!p) return { card, draw: cardScreen, toast: NO_CHOICE };
+    if (!p) return missing;
     const [ds, de] = draft(arg);
-    if (!ds && !de) return { toast: NO_CHANGE };
-    if (Date.parse(p.end) + de * 60_000 <= Date.parse(p.start) + ds * 60_000) return { toast: BACKWARDS };
+    if (!ds && !de) return { card: null, toast: NO_CHANGE, applied: false };
+    if (Date.parse(p.end) + de * 60_000 <= Date.parse(p.start) + ds * 60_000) {
+      return { card: null, toast: BACKWARDS, applied: false };
+    }
     const args: Record<string, unknown> = {};
     if (ds) args.start = shiftIso(p.start, ds);
     if (de) args.end = shiftIso(p.end, de);
-    return edit(id, { version, op: "set_stop_times", part: part!, args }, stopById(p.id));
+    return send(client, id, { version, op: "set_stop_times", part: part!, args }, p.id);
   }
 
   if (op === "sa") {
     const m = Number(arg);
-    if (!p || !Number.isInteger(m) || m <= 0) return { card, draw: cardScreen, toast: NO_CHOICE };
-    return edit(id, { version, op: "split_stop", part: part!, args: { at: shiftIso(p.start, m) } }, stopById(p.id));
+    if (!p || !Number.isInteger(m) || m <= 0) return missing;
+    return send(client, id, { version, op: "split_stop", part: part!, args: { at: shiftIso(p.start, m) } }, p.id);
   }
 
-  if (op === "jn") {
-    if (tok === "trip") {
-      const other = await nextTrip(card);
-      if (!other) return { toast: NO_NEXT };
-      return edit(id, { version, op: "join_trips", part: "trip", args: { other_trip_id: other } });
-    }
-    let j = -1;
-    for (let k = i! - 1; k >= 0; k--) {
-      const q = card.parts[k]!;
-      if (q.kind === "stop" && q.state !== "dismissed") { j = k; break; }
-    }
-    if (j < 0) return { card, draw: cardScreen, toast: NO_CHOICE };
-    return edit(id, { version, op: "merge_stops", part: part!, args: { stop_ids: [`#${j}`] } });
+  // jn
+  if (tok === "trip") {
+    const other = await nextTrip(client, card);
+    if (!other) return { card: null, toast: NO_NEXT, applied: false };
+    return send(client, id, { version, op: "join_trips", part: "trip", args: { other_trip_id: other } });
+  }
+  if (i === undefined || !p) return missing;
+  let j = -1;
+  for (let k = i - 1; k >= 0; k--) {
+    const q = card.parts[k]!;
+    if (q.kind === "stop" && q.state !== "dismissed") { j = k; break; }
+  }
+  if (j < 0) return missing;
+  return send(client, id, { version, op: "merge_stops", part: part!, args: { stop_ids: [`#${j}`] } });
+}
+
+/** One edit tap, applied with no redraw: the card's handler and /day's `td:`
+ *  taps (Task 15) both go through here, so the two cannot drift. A trip that
+ *  is gone answers `gone`; any other failure throws (ApiError or network). */
+export async function applyTripTap(client: TripApi, tap: TripTap): Promise<TripTapResult> {
+  try {
+    return await editStep(client, tap);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return { card: null, toast: GONE, gone: true, applied: false };
+    throw err;
+  }
+}
+
+/** What a tap leads to: a card to draw (and how), or only a toast. */
+interface Outcome {
+  toast?: string;
+  card?: TripCard;
+  draw?: (card: TripCard) => TripScreen;
+  asNew?: boolean;
+  question?: string;
+}
+
+const cardScreen = (card: TripCard): TripScreen => ({
+  html: tripCardRich(card, { hasMap: false }),
+  map: card.has_map ? { view: "trip" } : null,
+});
+
+/** The stop screen of the part with this id, or the card when it is gone. */
+const stopById = (id: string | undefined) => (card: TripCard): TripScreen => {
+  const i = id === undefined ? -1 : card.parts.findIndex((p) => p.id === id);
+  return i >= 0 ? stopScreen(card, i) : cardScreen(card);
+};
+
+async function handle(chatId: number | undefined, tap: TripTap): Promise<Outcome> {
+  const { op, part: tok, arg } = tap;
+  const i = partIndex(tok);
+
+  if (isTripEdit(op)) {
+    const r = await applyTripTap(api, tap);
+    if (!r.card) return { toast: r.toast };
+    // A named, retimed or split stop stays on its own screen; anything else,
+    // and every refusal, shows the whole card.
+    return { card: r.card, toast: r.toast, draw: r.applied && r.partId ? stopById(r.partId) : cardScreen };
   }
 
-  return { toast: FAILED };
+  const card = await api.tripCard(tap.id);
+  // A part index or a times draft means something only at the version it was drawn for.
+  if (card.version !== tap.version && (i !== undefined || op === "tt" || op === "ty")) {
+    return { card, draw: cardScreen, toast: STALE };
+  }
+
+  if (op === "ty") {
+    const p = i !== undefined ? card.parts[i] : undefined;
+    if (i !== undefined && !p) return { card, draw: cardScreen, toast: NO_CHOICE };
+    const question = p
+      ? `What was stop ${card.parts.slice(0, i! + 1).filter((q) => q.kind === "stop").length}? [trip ${tap.id} · stop ${p.id}]`
+      : `What was this trip? [trip ${tap.id}]`;
+    return { toast: TYPE_IT, question };
+  }
+  if (!NAV.has(op)) return { toast: FAILED };
+
+  switch (op) {
+    case "ed": return tok === "trip" || i === undefined
+      ? { card, draw: cardScreen, asNew: tok === "trip" }
+      : { card, draw: (c) => stopScreen(c, i) };
+    case "nm": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => nameScreen(c, i) };
+    case "tt": {
+      // Only a stop has a times screen (R25).
+      if (i === undefined) return { card, draw: cardScreen };
+      const [ds, de] = draft(arg);
+      return { card, draw: (c) => timesScreen(c, i, ds, de) };
+    }
+    case "sp": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => splitScreen(c, i) };
+    case "tm": return { card, draw: tripMenu };
+    case "nr": return { card, draw: notRightScreen };
+    case "th":
+      if (chatId !== undefined) setMapTheme(chatId, getMapTheme(chatId) === "dark" ? "light" : "dark");
+      return { card, draw: tripMenu };
+    default: return { card, draw: cardScreen };
+  }
 }
 
 /** The map for a screen: the cached file_id when Telegram has it, else the PNG.
@@ -257,11 +319,12 @@ async function draw(ctx: Context, out: Outcome): Promise<void> {
 export const tripCardHandlers = new Composer();
 
 tripCardHandlers.callbackQuery(TRIP_CARD_TAP, async (ctx) => {
-  const [, id, v, op, tok, arg] = ctx.match! as unknown as [string, string, string, string, string?, string?];
+  const tap = parseTripTap(ctx.callbackQuery.data)!;
+  const op = tap.op;
   const chatId = ctx.chat?.id;
   let out: Outcome;
   try {
-    out = await handle(chatId, id, Number(v), op, tok, arg);
+    out = await handle(chatId, tap);
   } catch (err) {
     markActiveSpanError(err);
     const gone = err instanceof ApiError && err.status === 404;
