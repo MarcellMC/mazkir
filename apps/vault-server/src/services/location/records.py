@@ -61,13 +61,57 @@ def bump_version(records: "TripRecords", trip_id: str) -> None:
         logger.warning("trip version bump failed (%s)", type(exc).__name__)
 
 
+class TripLock:
+    """A re-entrant lock that knows whether the calling thread holds it.
+
+    `threading.RLock` has no public owner check, and the trip-version hook
+    needs one: a write made by the thread that holds the trip (the location
+    writer, an edit) must not bump the version itself, because the holder
+    saves its own copy of the record, with its own bump, on the way out.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._owner: int | None = None
+        self._depth = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            self._owner = threading.get_ident()
+            self._depth += 1
+        return got
+
+    def release(self) -> None:
+        self._depth -= 1
+        if self._depth == 0:
+            self._owner = None             # cleared before the lock is free, so never stale
+        self._lock.release()
+
+    def __enter__(self) -> "TripLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+    def held_here(self) -> bool:
+        return self._owner == threading.get_ident()
+
+
 class TripRecords:
     def __init__(self, root: Path):
         self.dir = Path(root) / "trips"
         self._lock = threading.RLock()
-        self._trip_locks: dict[str, threading.RLock] = {}
+        self._trip_locks: dict[str, TripLock] = {}
 
-    def lock_for(self, trip_id: str) -> threading.RLock:
+    def held_here(self, trip_id: str) -> bool:
+        """Whether the calling thread holds this trip's lock."""
+        with self._lock:
+            lock = self._trip_locks.get(trip_id)
+        return lock is not None and lock.held_here()
+
+    def lock_for(self, trip_id: str) -> TripLock:
         """One lock per trip, held across read → decide → write → save.
 
         The worker (seconds, through a model call), a button tap and the
@@ -75,7 +119,7 @@ class TripRecords:
         the slower one saves a stale copy over the other's answer.
         """
         with self._lock:
-            return self._trip_locks.setdefault(trip_id, threading.RLock())
+            return self._trip_locks.setdefault(trip_id, TripLock())
 
     def _path(self, trip_id: str) -> Path | None:
         # The id builds a file path, and taps carry it from the bot.

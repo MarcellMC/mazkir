@@ -22,11 +22,11 @@ before it becomes a toast.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from src.services.location.edits import JOINED_TRIP, trip_of
+from src.services.location.model import safe_text
 from src.services.location.records import version_of
 
 STALE = "That trip changed; here it is now"
@@ -38,8 +38,6 @@ NEEDS_STOP = "That needs a stop"
 NEEDS_TRIP = "That is for the whole trip"
 NOTHING = {"ok": "Nothing to ✓ there yet: name it first", "no": "Nothing to ✕ there: remove the stop instead"}
 
-# A decimal with three or more places reads like a position: never shown.
-_COORD = re.compile(r"\d{1,3}\.\d{3,}")
 
 STOP_OPS = ("name_stop", "split_stop", "set_stop_times", "remove_stop")
 EDIT_TOASTS = {
@@ -48,7 +46,7 @@ EDIT_TOASTS = {
     "remove_stop": "Stop removed — its time stays in the trip", "split_trip": "Trip split",
     "join_trips": "Trips joined", "restore_block": "Brought back",
 }
-_STATUS = {"PATH_NOT_FOUND": 404, "SCHEMA_INVALID": 422}
+_STATUS = {"PATH_NOT_FOUND": 404, "SCHEMA_INVALID": 422, "EXTERNAL_FAILURE": 500}
 
 
 class Gone(Exception):
@@ -84,10 +82,8 @@ class Done:
 
 
 def safe_toast(message: Any) -> str:
-    text = str(message or "").strip()
-    if not text or _COORD.search(text):
-        return FAILED
-    return text[:200]                  # Telegram's toast limit
+    """Never a position (`model.safe_text`); at most Telegram's 200-character toast."""
+    return safe_text(str(message or ""), FAILED)[:200]
 
 
 def resolve_part(view: dict[str, Any], token: str | None) -> tuple[str, dict[str, Any] | None]:
@@ -148,7 +144,7 @@ def _edit_trip(op: str) -> Callable[[Tap], Done]:
         elif op == "split_trip" and not args.get("at") and tap.info is not None:
             args["at"] = _stop(tap)    # split at this stop
         params.update(args)
-        params.update(_confidence=1.0, _reasoning="trip card")
+        params.update(_confidence=1.0, _reasoning="trip card", _fast={"card": True})
         result = tap.agent.run_tool("edit_trip", params, source="trip_card")
         if not isinstance(result, dict) or "ok" not in result:
             raise Refused(500, FAILED)  # the handler raised; its text is not shown
@@ -243,6 +239,8 @@ def prepare(rt, agent, trip_id: str, version: int, op: str, part: str | None, ar
 
     if op not in OPS:
         raise Refused(422, "Unknown op")
+    # A join locks both trips in trip order itself; holding this one first could
+    # deadlock against it, so its version check runs unlocked (the join re-reads both).
     held = nullcontext() if op == "join_trips" else rt.deps.records.lock_for(trip_id)
     with held:
         rec = rt.deps.records.get(trip_id)

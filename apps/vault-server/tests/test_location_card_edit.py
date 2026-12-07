@@ -270,9 +270,25 @@ def test_edit_trip_refusal_is_409_with_its_message(env):
     assert version(deps) == start
 
 
+def _logged(rec) -> str:
+    """Everything a log record carries: its message, its structured extras and any traceback."""
+    text = repr(rec.__dict__)
+    if rec.exc_info:
+        text += logging.Formatter().formatException(rec.exc_info)
+    return text
+
+
 def test_error_text_has_no_coordinates(env, monkeypatch, caplog):
     client, deps = env
-    lat, lng = trip_of(deps.records.get(TRIP)).stops[0].lat, trip_of(deps.records.get(TRIP)).stops[0].lng
+    stop = trip_of(deps.records.get(TRIP)).stops[0]
+    lat, lng = stop.lat, stop.lng
+
+    def assert_clean(r):
+        assert not COORD.search(r.text)
+        assert f"{lat:.4f}" not in r.text and f"{lng:.4f}" not in r.text
+        for rec in caplog.records:
+            text = _logged(rec)
+            assert f"{lat:.4f}" not in text and f"{lng:.4f}" not in text
 
     def leaky(*a, **k):
         raise ValueError(f"no stop near {lat:.6f}, {lng:.6f}")
@@ -281,18 +297,18 @@ def test_error_text_has_no_coordinates(env, monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG):
         r = edit(client, version(deps), "split_stop", "s1", at="10:25")
     assert r.status_code == 409
-    assert not COORD.search(r.text)
-    assert f"{lat:.4f}" not in r.text and f"{lng:.4f}" not in r.text
-    for rec in caplog.records:
-        line = rec.getMessage()
-        assert f"{lat:.4f}" not in line and f"{lng:.4f}" not in line
+    assert_clean(r)
 
     def raising(*a, **k):
         raise RuntimeError(f"crash at {lat:.6f}, {lng:.6f}")
 
     monkeypatch.setattr(edits_mod, "apply_edit", raising)
-    r = edit(client, version(deps), "split_stop", "s1", at="10:25")
-    assert r.status_code >= 400 and not COORD.search(r.text)
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        r = edit(client, version(deps), "split_stop", "s1", at="10:25")
+    assert r.status_code == 500
+    assert_clean(r)
+    assert any("RuntimeError" in rec.getMessage() for rec in caplog.records)   # logged by type
 
 
 def test_agent_unavailable_503(env, monkeypatch):
@@ -328,3 +344,181 @@ def test_set_event_state_on_a_trip_block_bumps_the_version(env):
     asyncio.run(events_route.set_event_state(dt.date.fromisoformat(frag["date"]), frag["event_id"],
                                              events_route.SetStateBody(state="dismissed")))
     assert version(deps) > start
+
+
+# --- fix round 1: every writer of a trip block bumps the version ------------------
+
+def with_legs(client, deps):
+    """Name the trip with a destination, so the writer plans legs; returns the card."""
+    r = edit(client, version(deps), "name_trip", "trip", name="Errand", destination="Market")
+    assert r.status_code == 200, r.text
+    card = r.json()["card"]
+    assert any(p["kind"] == "leg" for p in card["parts"]), [p["id"] for p in card["parts"]]
+    return card
+
+
+def leg_event(deps, key):
+    ref = deps.records.get(TRIP)["blocks"][key]
+    frag = fragments(ref)[0]
+    return frag["date"], next(e for e in deps.events.get_events(frag["date"]) if e["id"] == frag["event_id"])
+
+
+def test_agent_update_event_on_a_leg_bumps_and_old_index_409(env):
+    import datetime as dt
+
+    client, deps = env
+    card = with_legs(client, deps)
+    leg = next(p for p in card["parts"] if p["kind"] == "leg")
+    day, ev = leg_event(deps, leg["id"])
+    agent = deps.run_tool.__self__
+    moved = (dt.datetime.fromisoformat(ev["start_time"]) + dt.timedelta(minutes=1)).isoformat()
+    # The model's own path (not run_tool): the hook must fire there too.
+    out = agent._execute_tool("update_event", {"event_id": ev["id"], "date": day, "start_time": moved},
+                              confidence=1.0, action="auto_execute")
+    assert out["ok"], out
+    assert version(deps) > card["version"]
+    r = edit(client, card["version"], "name_stop", "#0", name="Shop")
+    assert r.status_code == 409 and r.json()["toast"] == "That trip changed; here it is now"
+
+
+def test_agent_delete_event_of_a_leg_bumps(env):
+    client, deps = env
+    card = with_legs(client, deps)
+    leg = next(p for p in card["parts"] if p["kind"] == "leg")
+    day, ev = leg_event(deps, leg["id"])
+    out = deps.run_tool.__self__._execute_tool("delete_event", {"event_id": ev["id"], "date": day},
+                                               confidence=1.0, action="auto_execute")
+    assert out["ok"], out
+    assert out["data"]["trip"] == {"id": TRIP, "part": leg["id"]}
+    assert version(deps) > card["version"]
+
+
+def test_writer_holding_the_lock_bumps_once(tmp_path, monkeypatch):
+    """The writer's own block writes (run_tool inside _handle_on) skip the hook: one bump, none lost."""
+    from src.services.location import records as records_mod
+
+    deps, clock = make_deps(tmp_path)
+    deps.raw_dir = tmp_path / "loc" / "raw"
+    track = Track(t(13, 10, 0)).stay(10).walk_to(700).stay(8).walk_to(0).stay(5)
+    record_points(track, tmp_path)
+    evs = feed_all(Tracker(HOME, [], new_id=lambda: TRIP), track.fixes)
+    for ev in evs[:-1]:
+        clock["now"] = ev.ts
+        handle_event(ev, deps)
+    _setup(tmp_path, monkeypatch, deps)                 # the runtime is on: the hook would act
+    hook_bumps = []
+    real = records_mod.bump_version
+    monkeypatch.setattr(records_mod, "bump_version", lambda r, tid: (hook_bumps.append(tid), real(r, tid)))
+    writes = len([x for x in audit_rows(tmp_path) if x["tool"] in ("create_event", "update_event")])
+    before = version(deps)
+    clock["now"] = evs[-1].ts
+    handle_event(evs[-1], deps)                         # BACK_HOME: the writer updates the trip block
+    assert len([x for x in audit_rows(tmp_path) if x["tool"] in ("create_event", "update_event")]) > writes
+    assert hook_bumps == []
+    assert version(deps) == before + 1
+
+
+def test_tracker_stop_bumps_and_old_index_409(tmp_path, monkeypatch):
+    deps, clock = make_deps(tmp_path)
+    deps.raw_dir = tmp_path / "loc" / "raw"
+    track = Track(t(13, 10, 0)).stay(10).walk_to(700).stay(8).walk_to(1400).stay(8)
+    record_points(track, tmp_path)
+    evs = feed_all(Tracker(HOME, [], new_id=lambda: TRIP), track.fixes, flush=False)
+    last_stop = max(i for i, ev in enumerate(evs) if ev.kind == "STOPPED")
+    for ev in evs[:last_stop]:
+        clock["now"] = ev.ts
+        handle_event(ev, deps)
+    client, _ = _setup(tmp_path, monkeypatch, deps)
+    old = client.get(f"/locations/trips/{TRIP}/card").json()
+    clock["now"] = evs[last_stop].ts
+    handle_event(evs[last_stop], deps)                  # a new stop: the parts changed
+    assert version(deps) > old["version"]
+    r = edit(client, old["version"], "name_stop", "#0", name="Kiosk")
+    assert r.status_code == 409
+
+
+def _day_and_id(deps, key="trip"):
+    ref = deps.records.get(TRIP)["blocks"][key]
+    frag = fragments(ref)[0]
+    import datetime as dt
+    return dt.date.fromisoformat(frag["date"]), frag["event_id"]
+
+
+def test_day_patch_bumps(env):
+    import asyncio
+
+    client, deps = env
+    start = version(deps)
+    day, eid = _day_and_id(deps)
+    asyncio.run(events_route.patch_event(day, eid, events_route.PatchEventBody(name="Errand")))
+    assert version(deps) == start + 1
+
+
+def test_day_cancel_bumps(env):
+    import asyncio
+
+    class FakeCalendar:
+        is_initialized = True
+
+        async def cancel_event(self, calendar_id):
+            return True
+
+    client, deps = env
+    sys.modules["src.main"].get_calendar = lambda: FakeCalendar()
+    day, eid = _day_and_id(deps)
+    deps.events.update_event(date=day.isoformat(), event_id=eid, updates={"source_ids": {"calendar_id": "g1"}})
+    start = version(deps)
+    asyncio.run(events_route.cancel_event(day, eid))
+    assert version(deps) == start + 1
+
+
+def test_day_delete_bumps(env):
+    import asyncio
+
+    client, deps = env
+    start = version(deps)
+    day, eid = _day_and_id(deps)
+    asyncio.run(events_route.delete_event(day, eid))
+    assert version(deps) == start + 1
+
+
+TRIP2 = "5e6f7a8b"
+
+
+def test_join_trips_through_the_card(tmp_path, monkeypatch):
+    deps, clock = make_deps(tmp_path)
+    deps.raw_dir = tmp_path / "loc" / "raw"
+    track = (Track(t(13, 10, 0)).stay(10).walk_to(700).stay(8).walk_to(0).stay(15)
+             .walk_to(900).stay(8).walk_to(0).stay(5))
+    record_points(track, tmp_path)
+    ids = iter([TRIP, TRIP2])
+    for ev in feed_all(Tracker(HOME, [], new_id=lambda: next(ids)), track.fixes):
+        clock["now"] = ev.ts
+        handle_event(ev, deps)
+    clock["now"] = t(13, 12, 0)
+    assert deps.records.get(TRIP2) is not None and deps.records.get(TRIP2)["closed"]
+    client, _ = _setup(tmp_path, monkeypatch, deps)
+    before = client.get(f"/locations/trips/{TRIP}/card").json()
+    r = edit(client, before["version"], "join_trips", other_trip_id=TRIP2)
+    assert r.status_code == 200, r.text
+    card = r.json()["card"]
+    assert card["id"] == TRIP and card["version"] > before["version"]
+    assert len([p for p in card["parts"] if p["kind"] == "stop"]) == 2
+    assert deps.records.get(TRIP2)["joined_into"] == TRIP
+    # the joined trip's card is the trip it joined now
+    assert client.get(f"/locations/trips/{TRIP2}/card").status_code == 200
+
+
+def test_approve_and_dismiss_a_leg(env):
+    client, deps = env
+    card = with_legs(client, deps)
+    legs = [p["id"] for p in card["parts"] if p["kind"] == "leg"]
+    assert len(legs) >= 2
+    r = edit(client, card["version"], "approve", legs[0])
+    assert r.status_code == 200, r.text
+    assert block_state(deps, legs[0]) == "approved"
+    assert part(r.json()["card"], legs[0])["state"] == "approved"
+    r = edit(client, r.json()["card"]["version"], "dismiss", legs[1])
+    assert r.status_code == 200, r.text
+    assert block_state(deps, legs[1]) == "dismissed"
+    assert part(r.json()["card"], legs[1])["state"] == "dismissed"
