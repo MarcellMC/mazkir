@@ -199,3 +199,23 @@ def test_near_places_letters_named_places_only(monkeypatch):
     out = card.near_places(SimpleNamespace(map_index="x"), SimpleNamespace(lat=1.0, lng=2.0))
     assert [(a, b) for a, b, *_ in out] == [("A", "One"), ("B", "Two"), ("C", "Three"), ("D", "Four"), ("E", "Five")]
     assert seen == {"spread": 20, "radius": 90}
+
+
+def test_stop_image_rerenders_when_the_pins_change(env, monkeypatch):
+    from src.services.location.mapimg import route as mr
+    calls = []
+    real = mr.render_stop
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(mr, "render_stop", spy)
+    pins = [[("A", "One", 32.0, 34.0)]]
+    monkeypatch.setattr(card, "near_places", lambda d, s: pins[0])
+    url = f"/locations/trips/{TRIP}/map.png?view=stop&stop=s1"
+    env.client.get(url)
+    env.client.get(url)
+    assert len(calls) == 1
+    pins[0] = [("A", "Other", 32.0, 34.0)]
+    env.client.get(url)
+    assert len(calls) == 2

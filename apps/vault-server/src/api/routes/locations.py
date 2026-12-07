@@ -151,6 +151,27 @@ async def tap_trip(body: TapBody, trip_id: str = Path(pattern=_ID)) -> dict:
     return {"receipt": receipt, "toast": toast, "open_question": result.get("open_question")}
 
 
+@router.get("/trips/{trip_id}/card")
+async def trip_card(trip_id: str = Path(pattern=_ID)) -> dict:
+    """The trip as the card draws it (trip card spec §4.1). No coordinates."""
+    from src.services.location.card import card
+
+    rt = _runtime_or_404()
+    rec = rt.deps.records.get(trip_id)
+    if rec is None:
+        raise HTTPException(404, "That trip is gone")
+    return await asyncio.to_thread(card, rec, rt.deps)
+
+
+@router.get("/trips")
+async def trips_of_day(date: dt.date = Query(...)) -> dict:
+    """The day's trips as cards, by logical day (trip card spec §4.1)."""
+    from src.services.location.card import day_cards
+
+    rt = _runtime_or_404()
+    return {"date": date.isoformat(), "trips": await asyncio.to_thread(day_cards, rt.deps, date)}
+
+
 class _NoPoints(Exception):
     pass
 
@@ -224,6 +245,12 @@ async def trip_map(trip_id: str = Path(pattern=_ID), view: Literal["trip", "stop
     root = FsPath(settings.location_data_path) / "maps"
     try:
         prep = await asyncio.to_thread(_prepare_map, rt, rec)
+        if view == "stop":
+            # The letters drawn on the image must match the card's name buttons (ruling R14).
+            import hashlib
+            from src.services.location.card import near_places
+            pins = [(a, b) for a, b, *_ in near_places(rt.deps, prep["trip"].stop(stop))]
+            prep["fp"] = hashlib.sha256((prep["fp"] + repr(pins)).encode()).hexdigest()[:8]
         data = await asyncio.to_thread(
             cached, root, trip_id, version_of(rec), view, stop if view == "stop" else None, theme,
             lambda: _render_map(rt, prep, view, stop, theme), fp=prep["fp"])

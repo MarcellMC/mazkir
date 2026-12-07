@@ -20,3 +20,45 @@ export interface TripTapResult {
   toast: string | null;
   open_question: string | null;
 }
+
+export type TripCardState = "approved" | "pending" | "asked";
+
+/** A lettered map place near a stop; the distance is rounded to 10 m. No position. */
+export interface TripCardPlace {
+  letter: string;
+  label: string;
+  distance_m: number;
+}
+
+export interface TripCardPart {
+  id: string;
+  kind: "stop" | "leg";
+  name: string | null;
+  state: "approved" | "pending" | "asked" | "pause" | "dismissed";
+  start: string; // ISO with offset
+  end: string;
+  depth: number;
+  guesses: string[];
+  places: TripCardPlace[];
+}
+
+/** `GET /locations/trips/{id}/card` (trip card spec §4.1). */
+export interface TripCard {
+  id: string;
+  version: number;
+  name: string | null;
+  state: TripCardState;
+  left: string; // ISO with offset
+  back: string | null; // null while the trip is open
+  open: boolean;
+  km: number | null;
+  parts: TripCardPart[];
+  can_undo: boolean;
+  has_map: boolean;
+}
+
+/** `GET /locations/trips?date=YYYY-MM-DD`. */
+export interface TripCardList {
+  date: string;
+  trips: TripCard[];
+}
