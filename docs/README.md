@@ -30,6 +30,8 @@ and the repo `CLAUDE.md` overrides that, so a file appearing under
 - [`specs/2026-11-10-location-trips-design.md`](specs/2026-11-10-location-trips-design.md) — location awareness: trips, stops, asking, filling the day (plan: [`plans/2026-11-10-location-trips.md`](plans/2026-11-10-location-trips.md))
 - [`specs/2026-11-24-location-trip-repair-design.md`](specs/2026-11-24-location-trip-repair-design.md) — trips you can fix: every trip asks, trip tools for the agent, photos and locations looked up on the map (plan: [`plans/2026-11-24-location-trip-repair.md`](plans/2026-11-24-location-trip-repair.md))
 - [`specs/2026-12-02-trip-naming-design.md`](specs/2026-12-02-trip-naming-design.md) — trips named by their best guess (pending), drawn as one trip with stops under it; plans take the times location saw
+- [`sandbox.md`](sandbox.md) — the UI sandbox: try bot changes on a copy of the data, with a test bot and no Google
+- [`specs/2026-12-07-trip-card-sandbox-design.md`](specs/2026-12-07-trip-card-sandbox-design.md) — trip card, map images and a UI sandbox (plan: [`plans/2026-12-07-trip-card-sandbox.md`](plans/2026-12-07-trip-card-sandbox.md))
 - [`research/jev-message-routing/report.md`](research/jev-message-routing/report.md) — whether TypeSafe AI's Jev fits Mazkir's message router
 - [`research/cross-midnight/report.md`](research/cross-midnight/report.md) — how apps and agents handle things that cross midnight, and an audit of Mazkir's own day rules
 

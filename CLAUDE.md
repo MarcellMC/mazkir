@@ -327,6 +327,13 @@ All vault files use YAML frontmatter. See `memory/AGENTS.md` for complete schema
 - **A `date` path param is typed, never a raw string (Ship 5):** every `date` in `api/routes/events.py` **and** `api/routes/daily.py` (`get_daily`, `fill_gap`, `approve_all`) is declared `date: date_type` (`daily.py` imports the alias as `dt_date`), so FastAPI rejects anything that is not a real calendar date with a 422 before a handler runs. This is load-bearing rather than tidy: `EventsService._file_path` builds `self.events_path / f"{date}.json"`, so an unvalidated string lets the request path choose a filesystem **write** target via `save_events`. `routes/daily.py` records having made the same change after `?date=../../../../etc/hosts` read an arbitrary file off disk. Note that `_set_state_for_approve_all` and `_fill_gap_for_approve_all` call `set_event_state` / `fill_gap` as direct Python calls rather than over HTTP, so FastAPI's coercion never runs there and each seam converts the string itself — a test pins the `set_event_state` conversion, because every other approve-all test mocks the seam and would not catch its absence.
 - New features → add route to vault-server, then add UI in telegram bot or web app
 
+### UI development goes through the sandbox
+
+Any change to how the bot looks or behaves is tried with `infra/sandbox/sandbox.sh up` from a
+worktree before a PR: real code, a snapshot copy of the data, a test bot, no Google. Never in the
+main checkout, never on live data, never as a throwaway prototype in another language. See
+`docs/sandbox.md`.
+
 ### Agent tool risk levels
 - **safe** (read-only): `get_trip`, `find_place`, `find_visit`, `list_tasks`, `list_habits`, `list_goals`, `get_daily`, `get_tokens`, `search_knowledge`, `read_knowledge`, `get_related`, `read_daily_section`, `list_events` (Ship 4: now merges from calendar/timeline via `day_assembly.merge_from_sources`, so it reaches the network and is not free — still `safe` risk-class since it writes nothing)
 - **write** (auto-execute at ≥0.85 confidence): `create_task`, `create_habit`, `create_goal`, `update_task`, `update_habit`, `update_goal`, `save_knowledge`, `attach_to_daily`, `edit_daily_section`, `attach_photo_to_event`, `create_event`, `update_event`, `set_trip_purpose`, `edit_trip`, `edit_place`, `daily_add_task`, `daily_set_task_state`, `daily_check_todo`, `daily_rollover`, `promote_daily_task`, `propose_coding_session` (write tier but `preview: True`, so always confirmed regardless of confidence)
@@ -427,6 +434,12 @@ python scripts/location_trips_report.py 2026-11-14                         # a d
 python scripts/location_labels_from_ledger.py --from 2026-11-14 --to 2026-11-20   # confirmed trips become labels
 python scripts/location_map_update.py [--force]                            # the local map copy now (the server does it monthly)
 python scripts/location_replay.py --from 2026-11-05 --to 2026-11-14 --map  # the map places at every stop, offline
+
+# UI sandbox: try bot changes on a copy of the data (run from a worktree, never the main checkout)
+infra/sandbox/sandbox.sh snapshot            # copy live data into ~/dev/mazkir-sandbox (also resets it)
+infra/sandbox/sandbox.sh up [--no-bot]       # guards, then server on :8001 and the test bot
+infra/sandbox/sandbox.sh status              # what is running; `logs [server|bot]` for output
+infra/sandbox/sandbox.sh down                # stop only what the sandbox started
 ```
 
 ## Ending a Coding Session
@@ -475,6 +488,12 @@ The Ship 1–5 and fast-lane work the architecture notes above keep referring to
 - **Conventions:** `infra/coding-agent/CONVENTIONS.md` — rules for agents working inside a containerized session (two repos, isolated clone, landing changes)
 - **Setup:** `infra/coding-agent/SETUP.md` — one-time setup; `session.sh` usage, modes, and cleanup
 - **Design:** `docs/specs/2026-08-08-agent-sessions-design.md` — two-lane design (autonomous vs hand-off)
+
+### UI sandbox
+
+- **Guide:** `docs/sandbox.md` — the loop, the guarantees, and what has bitten us
+- **Design:** `docs/specs/2026-12-07-trip-card-sandbox-design.md` (section 3 is the sandbox)
+- **Plan:** `docs/plans/2026-12-07-trip-card-sandbox.md`
 
 ### Reference
 
