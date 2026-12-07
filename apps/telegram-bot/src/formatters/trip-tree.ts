@@ -47,19 +47,20 @@ function nb(text: string): string {
 /** A time Telegram draws in the reader's locale; the plain HH:MM is the fallback. */
 export function tgTime(iso: string, format = "t"): string {
   const ms = Date.parse(iso);
-  const fallback = iso.slice(11, 16);
+  const fallback = escapeHtml(iso.slice(11, 16));
   if (Number.isNaN(ms)) return fallback;
   return `<tg-time unix="${Math.floor(ms / 1000)}" format="${format}">${fallback}</tg-time>`;
 }
 
-function partText(p: TripCardPart): string {
+function partText(p: TripCardPart, tripOpen: boolean): string {
   const name = p.name
     ? escapeHtml(p.name)
-    : p.kind === "leg" ? "Walk" : "<mark><i>unnamed</i></mark>";
+    : p.kind === "leg" ? "" : "<mark><i>unnamed</i></mark>";
   const pad = "&nbsp;".repeat(3 * Math.max(1, p.depth));
   const arrow = p.kind === "leg" ? "↝  " : "";
   if (p.state === "dismissed") return `│${pad}✕ <s>${tgTime(p.start)}  ${name}</s>`;
-  return `│${pad}${GL[p.state] ?? "●"} ${arrow}${tgTime(p.start)}–${tgTime(p.end)}  ${name}`;
+  const end = p.open && tripOpen ? "now" : tgTime(p.end);
+  return `│${pad}${GL[p.state] ?? "●"} ${arrow}${tgTime(p.start)}–${end}${name ? `  ${name}` : ""}`;
 }
 
 function partButtons(card: TripCard, p: TripCardPart, i: number): string[] {
@@ -85,12 +86,18 @@ function row(text: string, buttons: string[]): string {
 export function treeRows(card: TripCard, opts: { withButtons: boolean; tripButtons?: boolean }): string[] {
   const name = escapeHtml(card.name ?? "Unnamed trip");
   const rows: string[] = [];
+  if (card.state === "dismissed") {
+    return [
+      row(`┌ ✕ <s>${tgTime(card.left)}  ${name}</s>`, opts.withButtons && opts.tripButtons ? [btn(card, "✎", "ed", "trip")] : []),
+      row("└ <i>not a trip</i>", []),
+    ];
+  }
   const tripBs = opts.withButtons && opts.tripButtons
     ? [btn(card, "✓", "ok", "trip", undefined, "success"), btn(card, "✕", "no", "trip", undefined, "danger"), btn(card, "✎", "ed", "trip")]
     : [];
-  rows.push(row(`┌ ${GL[card.state] ?? "●"} ${tgTime(card.left)}  ${name}`, tripBs));
+  rows.push(row(`┌ ${GL[card.state] ?? "●"} <b>${tgTime(card.left)}</b>  ${name}`, tripBs));
   card.parts.forEach((p, i) => {
-    rows.push(row(partText(p), opts.withButtons ? partButtons(card, p, i) : []));
+    rows.push(row(partText(p, card.open), opts.withButtons ? partButtons(card, p, i) : []));
   });
   rows.push(row(card.open || !card.back ? "└ <i>still out</i>" : `└ ⌂ <b>${tgTime(card.back)}</b>  home`, []));
   return rows;

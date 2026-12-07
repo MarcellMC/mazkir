@@ -22,7 +22,7 @@ export interface TripTapResult {
 }
 
 // A trip is only ever approved, pending or asked; its parts also can be paused or dismissed.
-export type TripCardState = "approved" | "pending" | "asked";
+export type TripCardState = "approved" | "pending" | "asked" | "dismissed";
 
 /** A lettered map place near a stop; the distance is rounded to 10 m. No position. */
 export interface TripCardPlace {
@@ -41,6 +41,8 @@ export interface TripCardPart {
   depth: number;
   guesses: string[];
   places: TripCardPlace[];
+  /** A stop with no end yet: the tracker is still there. */
+  open: boolean;
 }
 
 /** `GET /locations/trips/{id}/card` (trip card spec §4.1). */

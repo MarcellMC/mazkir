@@ -25,7 +25,7 @@ export function tripCardRich(card: TripCard, opts: { hasMap: boolean; note?: str
   html += `<table compact>${treeRows(card, { withButtons: true }).join("")}</table>`;
   if (opts.note) html += `<p><i>${escapeHtml(opts.note)}</i></p>`;
 
-  const unsettled = card.state !== "approved" || card.parts.some((p) => p.state === "pending" || p.state === "asked");
+  const unsettled = card.state !== "dismissed" && (card.state !== "approved" || card.parts.some((p) => p.state === "pending" || p.state === "asked"));
   const menu = [
     ...(unsettled
       ? [btn(card, "✓ All right", "all", "trip", undefined, "success"), btn(card, "✕ Not right", "nr", "trip", undefined, "danger")]

@@ -9,7 +9,7 @@ function card(over: Partial<TripCard> = {}): TripCard {
     open: false, km: 3.2, can_undo: false, has_map: true,
     parts: [{ id: "s1", kind: "stop", name: "Cafe", state: "pending",
       start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T10:20:00+02:00",
-      depth: 1, guesses: [], places: [] }],
+      depth: 1, guesses: [], places: [], open: false }],
     ...over,
   };
 }
@@ -36,6 +36,12 @@ describe("tripCardRich", () => {
   it("shows undo only when can_undo", () => {
     expect(tripCardRich(card(), { hasMap: false })).not.toContain("↶");
     expect(tripCardRich(card({ can_undo: true }), { hasMap: false })).toContain("tc:abcdef12:3:un:trip");
+  });
+  it("offers no settle menu for a dismissed trip, but keeps edit", () => {
+    const h = tripCardRich(card({ state: "dismissed" }), { hasMap: false });
+    expect(h).not.toContain("All right");
+    expect(h).not.toContain("Not right");
+    expect(h).toContain("Edit trip");
   });
   it("renders the note and escapes the name", () => {
     const h = tripCardRich(card({ name: "A<B" }), { hasMap: false, note: "Saved & done" });

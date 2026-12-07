@@ -135,7 +135,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
         parts.append((stop.start, {
             "id": stop.id, "kind": "stop", "name": name, "state": state,
             "start": _iso(stop.start, zone), "end": _iso(stop.end or horizon, zone),
-            "depth": 1, "guesses": guesses, "places": places}))
+            "depth": 1, "guesses": guesses, "places": places, "open": stop.end is None}))
 
     for key, ref in blocks.items():
         if not key.startswith("leg:"):
@@ -147,13 +147,15 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
         end = _aware(event["end_time"], zone) if event.get("end_time") else horizon
         parts.append((start, {
             "id": key, "kind": "leg", "name": event.get("name"), "state": bstate,
-            "start": _iso(start, zone), "end": _iso(end, zone), "depth": 1, "guesses": [], "places": []}))
+            "start": _iso(start, zone), "end": _iso(end, zone), "depth": 1, "guesses": [], "places": [], "open": False}))
 
     parts.sort(key=lambda p: p[0])
     trip_states = {_block_state(deps, ref, cache)[0] for key, ref in blocks.items()
                    if key == "trip" or key.startswith("leg:")} - {None}
     name = purpose.get("name")
     state = "approved" if trip_states == {"approved"} else ("pending" if name else "asked")
+    if _block_state(deps, blocks.get("trip"), cache)[0] == "dismissed":
+        state = "dismissed"
     distance = trip.distance_m or 0.0
     return {"id": rec["id"], "version": version_of(rec), "name": name, "state": state,
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),

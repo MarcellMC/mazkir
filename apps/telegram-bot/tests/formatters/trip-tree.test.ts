@@ -47,7 +47,25 @@ describe("treeRows", () => {
     expect(rows[0]).toContain("┌ ●");
     expect(rows[0]).toContain("Errand run");
     expect(rows[0]).toContain('format="t"');
-    expect(rows[0]).not.toContain("<b>");
+    expect(rows[0]).toMatch(/<b><tg-time[^>]*>[^<]*<\/tg-time><\/b>/);
+    expect(rows.slice(1, -1).join("")).not.toContain("<b>");
+  });
+  it("draws a dismissed trip struck out, with only an edit button", () => {
+    const r = treeRows(card({ state: "dismissed" }), { withButtons: true, tripButtons: true });
+    expect(r).toHaveLength(2);
+    expect(r[0]).toContain("┌ ✕ <s>");
+    expect(r[0]).toContain(">✎<");
+    expect(r[0]).not.toContain("✓");
+    expect(r[1]).toContain("<i>not a trip</i>");
+  });
+  it("draws an open part as ending now, and a nameless leg with times only", () => {
+    const r = treeRows(card({ open: true, back: null, parts: [
+      part({ open: true }), part({ id: "leg:s1-s2", kind: "leg", name: null }),
+    ] }), { withButtons: false });
+    expect(r[1]).toContain("–now");
+    expect(r[2]).toContain("↝");
+    expect(r[2]).not.toContain("Walk");
+    expect(r[2]).not.toContain("unnamed");
   });
   it("indents parts 3 nbsp per depth", () => {
     expect(rows[1]).toContain("<td>│" + "&nbsp;".repeat(3) + "●");

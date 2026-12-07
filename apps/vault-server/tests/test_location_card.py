@@ -202,3 +202,23 @@ def test_naive_leg_time_is_read_in_the_vault_zone(tmp_path):
     assert [p["id"] for p in parts] == ["leg:home-s1", "s1", "s2"]
     assert all(dt.datetime.fromisoformat(p["start"]).tzinfo for p in parts)
 
+
+
+def test_dismissed_trip_block_makes_the_trip_dismissed(tmp_path):
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps)
+    block(deps, rec, "trip", "Walk", t(13, 10, 0), t(13, 11, 0), state="dismissed")
+    assert card(rec, deps)["state"] == "dismissed"
+
+
+def test_open_flag_on_parts(tmp_path):
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps, back=False)
+    assert all(p["open"] is False for p in card(rec, deps)["parts"])
+    left = t(13, 10, 0)
+    lat, lng = at(300, 0)
+    trip = Trip("ee11ff22", "home", left, "location",
+                [Stop("s1", left + dt.timedelta(minutes=10), None, lat, lng, 5.0, 300.0)], [], None, "location")
+    rec2 = new_record(trip)
+    deps.records.save(rec2)
+    assert card(rec2, deps)["parts"][0]["open"] is True
