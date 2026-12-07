@@ -34,17 +34,28 @@ def _iso(ts: dt.datetime | None, zone: ZoneInfo) -> str | None:
     return ts.astimezone(zone).isoformat(timespec="seconds") if ts else None
 
 
+def _aware(value: str, zone: ZoneInfo) -> dt.datetime:
+    """An event time as an instant: one stored without an offset is read in the vault's zone."""
+    ts = dt.datetime.fromisoformat(value)
+    return ts.replace(tzinfo=zone) if ts.tzinfo is None else ts
+
+
 def _round10(metres: float) -> int:
     return int(round(metres / 10) * 10)
 
 
-def _block_state(deps, ref: dict[str, Any] | None) -> tuple[str | None, dict[str, Any]]:
+def _block_state(deps, ref: dict[str, Any] | None, cache: dict | None = None) -> tuple[str | None, dict[str, Any]]:
     """(state, event) of a part's block; (None, {}) when it has none or it is gone."""
     if not ref:
         return None, {}
     states, first = [], {}
     for frag in fragments(ref):
-        ev = next((e for e in deps.events.get_events(frag["date"]) if e.get("id") == frag["event_id"]), None)
+        day = frag["date"]
+        if cache is None:
+            day_events = deps.events.get_events(day)
+        else:
+            day_events = cache.setdefault(day, deps.events.get_events(day))
+        ev = next((e for e in day_events if e.get("id") == frag["event_id"]), None)
         if ev is None:
             continue
         first = first or ev
@@ -56,20 +67,36 @@ def _block_state(deps, ref: dict[str, Any] | None) -> tuple[str | None, dict[str
     return ("approved" if set(states) == {"approved"} else "pending"), first
 
 
-def _has_map(deps, trip) -> bool:
+MAP_MIN_POINTS = 2
+MAP_MAX_ACCURACY_M = 30
+
+
+def day_span(trip, zone: ZoneInfo, now: dt.datetime) -> tuple[dt.date, dt.date]:
+    return (trip.left_at.astimezone(zone).date(), (trip.back_at or now).astimezone(zone).date())
+
+
+def map_points(fixes, trip) -> list[tuple]:
+    """The trip's usable points, (ts, lat, lng, accuracy): the one rule the map image and `has_map` share.
+
+    Fewer than MAP_MIN_POINTS means the map route answers 404 "No map yet".
+    """
+    end = trip.back_at
+    return [(f.ts, f.lat, f.lng, f.accuracy_m) for f in fixes
+            if f.ts >= trip.left_at and (end is None or f.ts <= end)
+            and (f.accuracy_m is None or f.accuracy_m <= MAP_MAX_ACCURACY_M)]
+
+
+def _has_map(deps, trip, fixes=None) -> bool:
     from src.config import settings
     from src.services.location.mapimg.roads import roads_path
     from src.services.location.raw import load_fixes
 
     if not roads_path(settings.location_map_path).exists():
         return False
-    zone = ZoneInfo(deps.tz)
-    last = (trip.back_at or deps.now()).astimezone(zone).date()
-    fixes = load_fixes(deps.raw_dir.parent, trip.left_at.astimezone(zone).date(), last)
-    end = trip.back_at
-    n = sum(1 for f in fixes if f.ts >= trip.left_at and (end is None or f.ts <= end)
-            and (f.accuracy_m is None or f.accuracy_m <= 30))
-    return n >= 2
+    if fixes is None:
+        first, last = day_span(trip, ZoneInfo(deps.tz), deps.now())
+        fixes = load_fixes(deps.raw_dir.parent, first, last)
+    return len(map_points(fixes, trip)) >= MAP_MIN_POINTS
 
 
 def _can_undo(rec: dict[str, Any], now: dt.datetime) -> bool:
@@ -83,11 +110,12 @@ def _can_undo(rec: dict[str, Any], now: dt.datetime) -> bool:
     return False
 
 
-def card(rec: dict[str, Any], deps) -> dict[str, Any]:
+def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
     """The trip as the card draws it. No position of any kind: places carry a letter, a label and a distance."""
     zone = ZoneInfo(deps.tz)
     trip = trip_of(rec)
     now = deps.now()
+    cache: dict = {}
     horizon = trip.back_at or now
     blocks = rec.get("blocks") or {}
     purpose = rec.get("purpose") or {}
@@ -96,7 +124,7 @@ def card(rec: dict[str, Any], deps) -> dict[str, Any]:
 
     for stop in trip.stops:
         info = stops_info.get(stop.id) or {}
-        bstate, event = _block_state(deps, blocks.get(f"stop:{stop.id}"))
+        bstate, event = _block_state(deps, blocks.get(f"stop:{stop.id}"), cache)
         name = info.get("name") or event.get("name")
         pause = bool(info.get("answered")) and not name and info.get("status") == "unnamed"
         if bstate == "dismissed":
@@ -109,7 +137,7 @@ def card(rec: dict[str, Any], deps) -> dict[str, Any]:
             state = bstate or "pending"
         places = [{"letter": letter, "label": label,
                    "distance_m": _round10(haversine_m(stop.lat, stop.lng, lat, lng))}
-                  for letter, label, lat, lng in near_places(deps, stop)] if state == "asked" else []
+                  for letter, label, lat, lng in near_places(deps, stop)] if state != "dismissed" else []
         guesses = [o["name"] for o in info.get("options") or [] if isinstance(o, dict) and o.get("name")]
         parts.append((stop.start, {
             "id": stop.id, "kind": "stop", "name": name, "state": state,
@@ -119,17 +147,17 @@ def card(rec: dict[str, Any], deps) -> dict[str, Any]:
     for key, ref in blocks.items():
         if not key.startswith("leg:"):
             continue
-        bstate, event = _block_state(deps, ref)
+        bstate, event = _block_state(deps, ref, cache)
         if bstate is None or not event.get("start_time"):
             continue
-        start = dt.datetime.fromisoformat(event["start_time"])
-        end = dt.datetime.fromisoformat(event["end_time"]) if event.get("end_time") else horizon
+        start = _aware(event["start_time"], zone)
+        end = _aware(event["end_time"], zone) if event.get("end_time") else horizon
         parts.append((start, {
             "id": key, "kind": "leg", "name": event.get("name"), "state": bstate,
             "start": _iso(start, zone), "end": _iso(end, zone), "depth": 1, "guesses": [], "places": []}))
 
     parts.sort(key=lambda p: p[0])
-    trip_states = {_block_state(deps, ref)[0] for key, ref in blocks.items()
+    trip_states = {_block_state(deps, ref, cache)[0] for key, ref in blocks.items()
                    if key == "trip" or key.startswith("leg:")} - {None}
     name = purpose.get("name")
     state = "approved" if trip_states == {"approved"} else ("pending" if name else "asked")
@@ -138,7 +166,7 @@ def card(rec: dict[str, Any], deps) -> dict[str, Any]:
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),
             "open": trip.back_at is None,
             "km": round(distance / 1000, 1) if distance else None,
-            "parts": [p for _, p in parts], "can_undo": _can_undo(rec, now), "has_map": _has_map(deps, trip)}
+            "parts": [p for _, p in parts], "can_undo": _can_undo(rec, now), "has_map": _has_map(deps, trip, fixes)}
 
 
 def day_cards(deps, date: dt.date) -> list[dict[str, Any]]:
@@ -148,4 +176,10 @@ def day_cards(deps, date: dt.date) -> list[dict[str, Any]]:
     recs = [r for r in deps.records.all()
             if logical_day(trip_of(r).left_at, deps.tz, deps.boundary_hour) == date]
     recs.sort(key=lambda r: trip_of(r).left_at)
-    return [card(r, deps) for r in recs]
+    fixes = None
+    if recs:
+        from src.services.location.raw import load_fixes
+        zone = ZoneInfo(deps.tz)
+        spans = [day_span(trip_of(r), zone, deps.now()) for r in recs]
+        fixes = load_fixes(deps.raw_dir.parent, min(a for a, _ in spans), max(b for _, b in spans))
+    return [card(r, deps, fixes) for r in recs]

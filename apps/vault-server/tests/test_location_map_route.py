@@ -219,3 +219,23 @@ def test_stop_image_rerenders_when_the_pins_change(env, monkeypatch):
     pins[0] = [("A", "Other", 32.0, 34.0)]
     env.client.get(url)
     assert len(calls) == 2
+
+
+def test_has_map_agrees_with_the_route_on_one_good_point(env):
+    from src.services.location.card import card
+    rt = route._runtime()
+    import datetime as dt
+    rt.deps.now = lambda: dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc)
+    rec = env.records.get(TRIP)
+    assert card(rec, rt.deps)["has_map"] is True
+    assert env.client.get(f"/locations/trips/{TRIP}/map.png").status_code == 200
+    # keep exactly one good point: the rest are made inaccurate
+    import json
+    for f in (env.tmp / "raw").glob("*.jsonl"):
+        rows = [json.loads(x) for x in f.read_text().splitlines()]
+        for i, r in enumerate(rows):
+            if i:
+                r["accuracy_m"] = 80.0
+        f.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    assert card(rec, rt.deps)["has_map"] is False
+    assert env.client.get(f"/locations/trips/{TRIP}/map.png").status_code == 404

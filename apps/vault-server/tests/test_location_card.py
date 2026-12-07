@@ -173,3 +173,28 @@ def test_routes(client, monkeypatch):
     monkeypatch.setattr(route, "_runtime", lambda: None)
     assert client.get(f"/locations/trips/{TID}/card").status_code == 404
     assert client.get("/locations/trips?date=2026-11-13").status_code == 404
+
+
+def test_places_for_every_stop_but_dismissed(tmp_path, monkeypatch):
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps)
+    rec["stops"]["s1"] = {"status": "named", "name": "Cafe", "place": None}
+    rec["stops"]["s2"] = {"status": "named", "name": "Shop", "place": None}
+    block(deps, rec, "stop:s2", "Shop", t(13, 10, 30), t(13, 10, 38), state="approved")
+    monkeypatch.setattr(card_mod, "near_places", lambda d, s: [("A", "One", *at(310, 20))])
+    p1, p2 = card(rec, deps)["parts"]
+    assert p1["state"] == "pending" and p2["state"] == "approved"
+    assert [(x["letter"], x["label"]) for x in p1["places"]] == [(x["letter"], x["label"]) for x in p2["places"]] and p1["places"][0]["letter"] == "A"
+    block(deps, rec, "stop:s1", "Cafe", t(13, 10, 10), t(13, 10, 18), state="dismissed")
+    assert card(rec, deps)["parts"][0]["places"] == []
+
+
+def test_naive_leg_time_is_read_in_the_vault_zone(tmp_path):
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps)
+    naive = dt.datetime(2026, 11, 13, 10, 5)
+    block(deps, rec, "leg:home-s1", "Walk", naive, naive + dt.timedelta(minutes=5))
+    parts = card(rec, deps)["parts"]
+    assert [p["id"] for p in parts] == ["leg:home-s1", "s1", "s2"]
+    assert all(dt.datetime.fromisoformat(p["start"]).tzinfo for p in parts)
+

@@ -191,11 +191,9 @@ def _prepare_map(rt, rec: dict) -> dict:
     last = (trip.back_at or dt.datetime.now(zone)).astimezone(zone).date()
     fixes = load_fixes(deps.raw_dir.parent, first, last)
     # Only the live stream at a usable accuracy (the prototype's filter); an open trip ends at its last point.
-    end = trip.back_at
-    pts = [(f.ts, f.lat, f.lng, f.accuracy_m) for f in fixes
-           if f.ts >= trip.left_at and (end is None or f.ts <= end)
-           and (f.accuracy_m is None or f.accuracy_m <= 30)]
-    if not pts:
+    from src.services.location.card import MAP_MIN_POINTS, map_points
+    pts = map_points(fixes, trip)
+    if len(pts) < MAP_MIN_POINTS:
         raise _NoPoints()
     horizon = pts[-1][0]
     stops = [{"id": s.id, "n": i, "lat": s.lat, "lng": s.lng, "start": s.start.isoformat(),
@@ -249,7 +247,8 @@ async def trip_map(trip_id: str = Path(pattern=_ID), view: Literal["trip", "stop
             # The letters drawn on the image must match the card's name buttons (ruling R14).
             import hashlib
             from src.services.location.card import near_places
-            pins = [(a, b) for a, b, *_ in near_places(rt.deps, prep["trip"].stop(stop))]
+            found = await asyncio.to_thread(near_places, rt.deps, prep["trip"].stop(stop))
+            pins = [(a, b) for a, b, *_ in found]
             prep["fp"] = hashlib.sha256((prep["fp"] + repr(pins)).encode()).hexdigest()[:8]
         data = await asyncio.to_thread(
             cached, root, trip_id, version_of(rec), view, stop if view == "stop" else None, theme,

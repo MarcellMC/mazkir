@@ -21,6 +21,7 @@ export interface TripTapResult {
   open_question: string | null;
 }
 
+// A trip is only ever approved, pending or asked; its parts also can be paused or dismissed.
 export type TripCardState = "approved" | "pending" | "asked";
 
 /** A lettered map place near a stop; the distance is rounded to 10 m. No position. */
