@@ -1,0 +1,95 @@
+import { describe, it, expect } from "vitest";
+import type { TripCard, TripCardPart } from "@mazkir/shared-types";
+import { treeRows, cb } from "../../src/formatters/trip-tree.js";
+
+function part(over: Partial<TripCardPart>): TripCardPart {
+  return {
+    id: "s1", kind: "stop", name: "Cafe", state: "approved",
+    start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T10:20:00+02:00",
+    depth: 1, guesses: [], places: [], ...over,
+  };
+}
+
+function card(over: Partial<TripCard> = {}): TripCard {
+  return {
+    id: "abcdef1234567890", version: 7, name: "Errand run", state: "pending",
+    left: "2026-01-05T09:30:00+02:00", back: "2026-01-05T11:00:00+02:00",
+    open: false, km: 3.2, can_undo: false, has_map: false,
+    parts: [
+      part({ id: "s1", state: "pending" }),
+      part({ id: "s2", name: null, state: "asked" }),
+      part({ id: "s3", state: "approved" }),
+      part({ id: "s4", state: "dismissed", name: "Gone" }),
+    ],
+    ...over,
+  };
+}
+
+describe("cb", () => {
+  it("builds tc:<id8>:<version>:<op>[:<part>[:<arg>]]", () => {
+    expect(cb(card(), "ok", "p0")).toBe("tc:abcdef12:7:ok:p0");
+    expect(cb(card(), "tt", "p1", "-15.10")).toBe("tc:abcdef12:7:tt:p1:-15.10");
+    expect(cb(card(), "all")).toBe("tc:abcdef12:7:all");
+  });
+  it("refuses anything outside the grammar or over 64 bytes", () => {
+    expect(cb(card(), "OK", "p0")).toBe("");
+    expect(cb(card(), "ok", "leg:s1-s2")).toBe("");
+    expect(cb(card(), "ok", "p0", "a b")).toBe("");
+    expect(cb(card({ version: -1 }), "ok", "p0")).toBe("");
+    expect(cb(card({ id: "x".repeat(90) }), "ok", "p0")).toBe("tc:xxxxxxxx:7:ok:p0");
+  });
+});
+
+describe("treeRows", () => {
+  const rows = treeRows(card(), { withButtons: true });
+
+  it("opens with the trip glyph, name and time", () => {
+    expect(rows[0]).toContain("┌ ●");
+    expect(rows[0]).toContain("Errand run");
+    expect(rows[0]).toContain('format="t"');
+    expect(rows[0]).not.toContain("<b>");
+  });
+  it("indents parts 3 nbsp per depth", () => {
+    expect(rows[1]).toContain("<td>│" + "&nbsp;".repeat(3) + "●");
+    const deep = treeRows(card({ parts: [part({ depth: 2 })] }), { withButtons: false });
+    expect(deep[1]).toContain("<td>│" + "&nbsp;".repeat(6));
+  });
+  it("closes with home or still out", () => {
+    expect(rows[rows.length - 1]).toMatch(/└ ⌂ <b><tg-time[^>]*>[^<]*<\/tg-time><\/b>&nbsp;&nbsp;home/);
+    const open = treeRows(card({ open: true, back: null }), { withButtons: true });
+    expect(open[open.length - 1]).toContain("└ <i>still out</i>");
+  });
+  it("marks unnamed parts", () => {
+    expect(rows[2]).toContain("○");
+    expect(rows[2]).toContain("<mark><i>unnamed</i></mark>");
+  });
+  it("gives each state its buttons, never primary", () => {
+    expect(rows[1]).toContain('data="tc:abcdef12:7:ok:p0" style="success">✓');
+    expect(rows[1]).toContain('style="danger">✕');
+    expect(rows[1]).toContain(">✎<");
+    expect(rows[2]).toContain("tc:abcdef12:7:rm:p1");
+    expect(rows[2]).not.toContain("✓");
+    expect(rows[2]).toContain("tc:abcdef12:7:nm:p1");
+    expect(rows[3]).toContain("tc:abcdef12:7:ed:p2");
+    expect(rows[3]).not.toContain("✕");
+    expect(rows[4]).toContain("<s>");
+    expect(rows[4]).toContain("tc:abcdef12:7:rs:p3");
+    expect(rows[4]).toContain("↶");
+    expect(rows.join("")).not.toContain("primary");
+  });
+  it("shows the pending ✕ as no", () => {
+    expect(rows[1]).toContain("tc:abcdef12:7:no:p0");
+  });
+  it("draws no buttons when withButtons is false", () => {
+    expect(treeRows(card(), { withButtons: false }).join("")).not.toContain("tg-button");
+  });
+  it("escapes names", () => {
+    const r = treeRows(card({ name: "<b>x</b>", parts: [part({ name: "A & B" })] }), { withButtons: false });
+    expect(r[0]).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(r[1]).toContain("A &amp; B");
+  });
+  it("drops a button whose data is too long", () => {
+    const r = treeRows(card({ version: -1 }), { withButtons: true });
+    expect(r.join("")).not.toContain("tg-button ");
+  });
+});

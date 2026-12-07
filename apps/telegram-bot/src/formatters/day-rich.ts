@@ -3,6 +3,7 @@ import type { InputRichMessage } from "@grammyjs/types";
 import type { DailyResponse, DailyBlock, DailyGap, DailyIncomplete } from "@mazkir/shared-types";
 import { config } from "../config.js";
 import { escapeHtml } from "./telegram.js";
+import { button, cellButtons } from "./rich-buttons.js";
 
 /** Rich messages are authored as HTML here rather than markdown because
  *  button syntax (`<tg-button>`) has no markdown equivalent. That also means
@@ -87,19 +88,6 @@ function facetLabel(b: DailyBlock): string {
   if (b.activity) return escapeHtml(b.activity);
   if (b.category) return escapeHtml(b.category);
   return "";
-}
-
-function button(label: string, data: string, style?: string): string {
-  const s = style ? ` style="${style}"` : "";
-  return `<tg-button type="callback_data" data="${data}"${s}>${label}</tg-button>`;
-}
-
-/** A `<tg-button-row>` wrapped in the `<td>` it must live in. Buttons only
- *  render as compact pills inside a cell — at top level the row stretches to
- *  full width, and inside an `<li>` Telegram hoists it out of the list and
- *  stretches it anyway. Verified on device 2026-09-10. */
-function cellButtons(...buttons: string[]): string {
-  return `<td><tg-button-row>${buttons.join("")}</tg-button-row></td>`;
 }
 
 /** A trip's stop or leg is drawn indented under the trip's own block
