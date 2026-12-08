@@ -2,7 +2,9 @@
 
 A sandbox runs the real server on a copy of the data with Google off. If any
 setting still reaches the live data or Google, refuse to start. Messages name
-the setting only, never its value.
+the setting only, never its value. A running sandbox also refuses
+`propose_coding_session` (`NO_CODING_SESSIONS`): a session makes worktrees
+from the repos, and those are the live ones.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ PATH_SETTINGS = (
     "location_map_path",
     "logs_dir",
     "coding_tasks_data_path",
+    "mazkir_vault_repo_path",
 )
 
 AUDIT_ENV = "MAZKIR_AUDIT_LOG_PATH"
@@ -54,8 +57,16 @@ def problems(settings, live_root: Path | None = None) -> list[str]:
     return found
 
 
+def active() -> bool:
+    """Whether this server is the sandbox (MAZKIR_SANDBOX=1)."""
+    return os.environ.get("MAZKIR_SANDBOX") == "1"
+
+
+NO_CODING_SESSIONS = "Coding sessions are not started from the sandbox: it runs on a copy, not the live repos"
+
+
 def enforce(settings) -> None:
-    if os.environ.get("MAZKIR_SANDBOX") != "1":
+    if not active():
         return
     found = problems(settings)
     if found:

@@ -95,3 +95,28 @@ def test_propose_defaults_to_handoff_checkpoints():
     propose_coding_session(coding_tasks, {"task_description": "fix it"}, chat_id=42)
 
     assert coding_tasks.launch.call_args[0][0]["session_mode"] == "handoff-checkpoints"
+
+
+def test_propose_is_refused_in_the_sandbox(monkeypatch):
+    """The sandbox must never start a coding session from the live repos."""
+    monkeypatch.setenv("MAZKIR_SANDBOX", "1")
+    coding_tasks = MagicMock()
+
+    result = propose_coding_session(coding_tasks, {"task_description": "Fix it"}, chat_id=42)
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "STATE_CONFLICT"
+    assert "sandbox" in result["error"]["message"]
+    coding_tasks.save_task.assert_not_called()
+    coding_tasks.launch.assert_not_called()
+
+
+def test_propose_runs_outside_the_sandbox(monkeypatch):
+    monkeypatch.delenv("MAZKIR_SANDBOX", raising=False)
+    coding_tasks = MagicMock()
+    coding_tasks.launch.return_value = {"id": "ct_x", "branch": "b", "worktree_path": "/w", "status": "running"}
+
+    result = propose_coding_session(coding_tasks, {"task_description": "Fix it"}, chat_id=42)
+
+    assert result["ok"] is True
+    coding_tasks.launch.assert_called_once()

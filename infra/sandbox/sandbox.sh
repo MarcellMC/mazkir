@@ -28,8 +28,8 @@ USAGE
 
 var_pat() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]*=[[:space:]]*' "$1"; }
 
-read_var() { # file name -> value, without sourcing the file
-  [ -f "$1" ] || return 0
+read_var() { # file name -> value of the first declaration, without sourcing the file
+  [ -e "$1" ] || return 0
   local v
   v="$(sed -nE "s/$(var_pat "$2")//p" "$1" | head -n 1)"
   case "$v" in
@@ -40,16 +40,19 @@ read_var() { # file name -> value, without sourcing the file
   printf '%s' "$v"
 }
 
-unparseable() { # file name: the variable is declared but read_var cannot read it
-  [ -f "$1" ] || return 1
-  grep -Eq "^[[:space:]]*(export[[:space:]]+)?$2([^A-Za-z0-9_]|\$)" "$1" || return 1
-  local raw; raw="$(sed -nE "s/$(var_pat "$2")//p" "$1" | head -n 1)"
+declared_lines() { # file name -> every line that declares the variable (sourcing keeps the last)
+  [ -f "$1" ] || return 0
+  grep -E "^[[:space:]]*(export[[:space:]]+)?$2([^A-Za-z0-9_]|\$)" "$1" || true
+}
+
+line_unparseable() { # line name: the line declares the variable but read_var's rules cannot read it
+  local raw; raw="$(printf '%s\n' "$1" | sed -nE "s/$(var_pat "$2")//p")"
   if [ -z "$raw" ]; then
     # declared with no readable "=" form, or an empty assignment
-    grep -Eq "$(var_pat "$2")\$" "$1" && return 1
+    printf '%s\n' "$1" | grep -Eq "$(var_pat "$2")\$" && return 1
     return 0
   fi
-  [ -z "$(read_var "$1" "$2")" ]
+  [ -z "$(read_var <(printf '%s\n' "$1") "$2")" ]
 }
 
 overlaps() { # two paths: equal, or one inside the other
@@ -76,6 +79,8 @@ LOCATION_MAP_MAX_AGE_DAYS=100000
 LOGS_DIR=$SB/logs
 MAZKIR_AUDIT_LOG_PATH=$SB/logs/tool-calls.jsonl
 CODING_TASKS_DATA_PATH=$SB/data/coding-tasks
+MAZKIR_VAULT_REPO_PATH=$SB/memory
+AGENT_SESSIONS_ROOT=$SB/agent-sessions
 OTEL_SERVICE_NAME=${1:-vault-server}-sandbox
 VARS
 }
@@ -84,7 +89,9 @@ cmd_env() {
   sandbox_vars vault-server | sed 's/^/export /'
   echo 'export TELEGRAM_BOT_TOKEN=<from sandbox.env>'
   echo 'export AUTHORIZED_USER_ID=<from sandbox.env>'
+  echo "export TRIP_CARD=${TRIP_CARD:-on}"
   echo '# the bot uses OTEL_SERVICE_NAME=telegram-bot-sandbox and VAULT_SERVER_URL=http://localhost:'"$PORT"
+  echo '# TRIP_CARD: on in the sandbox bot, whatever the live .env says; TRIP_CARD=off sandbox.sh up wins'
   echo '# LOCATION_INGEST, LOCATION_AWARENESS, FAST_LANE_MODE: as live'
 }
 
@@ -113,7 +120,16 @@ cmd_snapshot() {
     "$LIVE/memory/" "$SB/memory/"
   mkdir -p "$SB/memory/00-system/media"
   rm -rf "$SB/data/map"
-  [ -d "$LIVE/data/map" ] && cp -al "$LIVE/data/map" "$SB/data/map"
+  if [ -d "$LIVE/data/map" ]; then
+    # Hard links to the map's finished files only: never the updater's lock or a
+    # half-written *.part, which would tie the live server and the sandbox together.
+    mkdir -p "$SB/data/map"
+    local m
+    for m in "$LIVE/data/map"/*.osm.pbf "$LIVE/data/map/index.sqlite" "$LIVE/data/map/ways.sqlite" \
+             "$LIVE/data/map/meta.json"; do
+      [ -f "$m" ] && ln "$m" "$SB/data/map/"
+    done
+  fi
   rm -rf "$SB/logs"; mkdir -p "$SB/logs"
   echo "snapshot done: $SB"
 }
@@ -164,15 +180,18 @@ cmd_check() {
   if [ -z "$tok" ]; then
     bad+=("no test bot token in sandbox.env")
   else
-    local h f lt; h="$(sha "$tok")"
+    local h f lt line; h="$(sha "$tok")"
+    # Every declaration, not only the first: sourcing keeps the last, and either could be the token.
     for f in "$LIVE/apps/telegram-bot/.env" "$LIVE/apps/vault-server/.env"; do
-      if unparseable "$f" TELEGRAM_BOT_TOKEN; then
-        bad+=("the live bot token line cannot be parsed, so it cannot be compared"); continue
-      fi
-      lt="$(read_var "$f" TELEGRAM_BOT_TOKEN)"
-      if [ -n "$lt" ] && [ "$(sha "$lt")" = "$h" ]; then
-        bad+=("the sandbox token is the live bot token")
-      fi
+      while IFS= read -r line; do
+        if line_unparseable "$line" TELEGRAM_BOT_TOKEN; then
+          bad+=("the live bot token line cannot be parsed, so it cannot be compared"); continue
+        fi
+        lt="$(read_var <(printf '%s\n' "$line") TELEGRAM_BOT_TOKEN)"
+        if [ -n "$lt" ] && [ "$(sha "$lt")" = "$h" ]; then
+          bad+=("the sandbox token is the live bot token")
+        fi
+      done < <(declared_lines "$f" TELEGRAM_BOT_TOKEN)
     done
   fi
   port_busy && bad+=("port $PORT is already in use")
@@ -191,7 +210,7 @@ cmd_check() {
 
 # Runs inside the background process, so its functions and env are this script's own.
 cmd_child() { # server|bot worktree
-  local kind="$1" wt="$2" f
+  local kind="$1" wt="$2" f cli_trip_card="${TRIP_CARD-}"
   if [ "$kind" = server ]; then f="$LIVE/apps/vault-server/.env"; else f="$LIVE/apps/telegram-bot/.env"; fi
   set -a; [ -f "$f" ] && . "$f"; set +a
   apply_env "$([ "$kind" = server ] && echo vault-server || echo telegram-bot)"
@@ -205,6 +224,8 @@ cmd_child() { # server|bot worktree
     exec "$py" -m uvicorn src.main:app --reload --port "$PORT"
   else
     export VAULT_SERVER_URL="http://localhost:$PORT"
+    # The sandbox is where the trip card is tried: on unless `up` was called with TRIP_CARD set.
+    export TRIP_CARD="${cli_trip_card:-on}"
     cd "$wt/apps/telegram-bot"
     exec npx tsx watch src/index.ts
   fi

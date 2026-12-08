@@ -88,3 +88,26 @@ def test_problem_text_never_contains_the_path(tmp_path, live, monkeypatch):
     s = make_settings(tmp_path, vault_path=live / "memory" / "secret-dir-name")
     text = " ".join(problems(s, live))
     assert "secret-dir-name" not in text and str(live) not in text
+
+
+def test_every_guarded_name_is_a_real_setting():
+    """A renamed setting would make getattr return None and pass the guard silently."""
+    from src.config import Settings
+
+    fields = set(Settings.model_fields)
+    for name in (*PATH_SETTINGS, "enable_calendar_sync"):
+        assert name in fields, name
+
+
+def test_the_vault_repo_is_guarded(tmp_path, live):
+    """A coding session would make worktrees from it: the live vault repo is live data."""
+    assert "mazkir_vault_repo_path" in PATH_SETTINGS
+    out = problems(make_settings(tmp_path, mazkir_vault_repo_path=live / "memory"), live)
+    assert len(out) == 1 and "mazkir_vault_repo_path" in out[0]
+
+
+def test_active_only_with_the_flag(monkeypatch):
+    monkeypatch.delenv("MAZKIR_SANDBOX", raising=False)
+    assert sandbox_guard.active() is False
+    monkeypatch.setenv("MAZKIR_SANDBOX", "1")
+    assert sandbox_guard.active() is True
