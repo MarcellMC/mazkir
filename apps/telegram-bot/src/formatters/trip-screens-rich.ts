@@ -16,10 +16,11 @@
  *                 only when that stop is not ✕'d: merge_stops needs neighbours)
  *   jn  trip      join the trip with the next trip (offered only on a closed
  *                 trip with a closed trip after it: tripMenu's hasNextTrip)
+ *   jb  trip arg <k>   join with card.your_blocks[k]: name the trip after it,
+ *                 so the trip takes that block of yours
  *
  *  Every op on a `p<i>` above except ok/no/rs is stop-only: no screen draws it
  *  for a leg, and a leg has no stop screen or stop map.
- *   eh  p<i>      "I was home from here": end the trip at this stop
  *   rm  p<i>      remove (not a stop)
  *   rs  p<i>      restore a removed stop
  *   pz  p<i>      just a pause
@@ -31,7 +32,7 @@
  *   no  trip      dismiss the trip (not a trip at all)
  *   nr  trip      open the "what's not right" screen
  *   th  trip      toggle the map theme (◐)
- *   day:<date>    (not tc:) the day view
+ *   day:<date>    (not tc:) the day view: every screen's crumbs, the card's too
  */
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import { config } from "../config.js";
@@ -62,6 +63,14 @@ export function logicalDay(iso: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** The calendar day of a moment in the vault timezone: the /day a trip is drawn
+ *  on (ruling R30 places a trip on the calendar day it left). */
+export function calendarDay(iso: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: config.vaultTimezone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(Date.parse(iso)));
+}
+
 function dayLabel(day: string): string {
   const d = new Date(`${day}T12:00:00Z`);
   return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", day: "numeric" }).format(d);
@@ -88,12 +97,17 @@ function table(rows: string[][]): string {
   return rs.length ? `<table>${rs.map((r) => `<tr>${cellButtons(...r)}</tr>`).join("")}</table>` : "";
 }
 
+/** Back to the /day this trip is drawn on, in the same message. */
+export function dayCrumb(card: TripCard): string {
+  const day = calendarDay(card.left);
+  return `<tg-button type="callback_data" data="day:${day}">↑ ${dayLabel(day)}</tg-button>`;
+}
+
 function crumbs(card: TripCard, stop?: number): string {
-  const day = logicalDay(card.left);
   const row = [
     btn(card, "↑ Trip", "bk"),
     ...(stop !== undefined ? [btn(card, `↑ Stop ${stopNo(card, stop).n}`, "ed", `p${stop}`)] : []),
-    `<tg-button type="callback_data" data="day:${day}">↑ ${dayLabel(day)}</tg-button>`,
+    dayCrumb(card),
   ];
   return table([row]);
 }
@@ -182,7 +196,6 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
     ...(prevStop ? [btn(card, "⇄ Join with previous", "jn", tok)] : []),
     btn(card, "🗑 Remove", "rm", tok),
   ]);
-  if (p.kind === "stop" && (!card.open || p.open)) rows.push([btn(card, "🏠 I was home from here", "eh", tok)]);
   rows.push([btn(card, "Just a pause", "pz", tok)]);
   html += table(rows);
   html += "<p><i>Just a pause: a stop that was not a place. It stays inside the trip and Mazkir will not ask about this spot again.</i></p>";
@@ -276,6 +289,8 @@ export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): 
     html += "<p><b>Split trip at a stop</b> <i>(the trip ends there; a new one starts after it)</i></p>";
     html += table(live.slice(0, 12).map(({ p, i }) => [btn(card, `${stopNo(card, i).n} · ${hm(p.start)}–${hm(p.end)}`, "st", `p${i}`)]));
   }
+  const yours = (card.your_blocks ?? []).map((b, k) => [btn(card, escapeHtml(`⇄ Join with ${b.name}`.slice(0, 40)), "jb", "trip", String(k))]);
+  if (yours.length) html += table(yours);
   html += table([[
     ...(!card.open && card.back && opts.hasNextTrip ? [btn(card, "⇄ Join with next trip", "jn", "trip")] : []),
     btn(card, "◐", "th", "trip"),

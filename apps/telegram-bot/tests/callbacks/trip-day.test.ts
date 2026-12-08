@@ -49,7 +49,7 @@ async function fire(data: string) {
 describe("td: taps in /day", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    rich.sendRichWithPhoto.mockReset();
+    rich.editRichWithPhoto.mockReset();
     resetOpenQuestions();
     api.getDaily.mockResolvedValue(DAY);
     api.tripsOn.mockResolvedValue({ date: "2026-01-05", trips: [CARD] });
@@ -81,7 +81,7 @@ describe("td: taps in /day", () => {
     expect(rich.editRich).toHaveBeenCalledOnce();
   });
 
-  it("a part's ✎ opens the stop screen as a NEW message and leaves /day alone", async () => {
+  it("a part's ✎ draws the stop screen over /day in the same message (owner, 2026-12-09)", async () => {
     const stop = {
       id: "s1", kind: "stop", name: "Cafe", state: "pending",
       start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
@@ -89,15 +89,16 @@ describe("td: taps in /day", () => {
     };
     api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [stop] });
     const ctx = await fire("td:abcdef12:4:ed:p0:2026-01-05");
-    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
-    expect(rich.sendRichWithPhoto.mock.calls[0]![1]).toContain("Cafe");
-    expect(rich.editRichWithPhoto).not.toHaveBeenCalled();
+    expect(rich.editRichWithPhoto).toHaveBeenCalledOnce();
+    expect(rich.editRichWithPhoto.mock.calls[0]![1]).toContain("Cafe");
+    expect(rich.editRichWithPhoto.mock.calls[0]![1]).toContain('data="day:2026-01-05"');   // the way back
+    expect(rich.sendRichWithPhoto).not.toHaveBeenCalled();
     expect(rich.editRich).not.toHaveBeenCalled();
     expect(api.tripEdit).not.toHaveBeenCalled();
     expect(ctx.answerCallbackQuery).toHaveBeenCalled();
   });
 
-  it("a part's name tap opens the name screen as a new message", async () => {
+  it("a part's name tap draws the name screen in the same message", async () => {
     const stop = {
       id: "s1", kind: "stop", name: null, state: "asked",
       start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
@@ -105,8 +106,8 @@ describe("td: taps in /day", () => {
     };
     api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [stop] });
     await fire("td:abcdef12:4:nm:p0:2026-01-05");
-    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
-    expect(rich.sendRichWithPhoto.mock.calls[0]![1]).toContain("Bakery");
+    expect(rich.editRichWithPhoto).toHaveBeenCalledOnce();
+    expect(rich.editRichWithPhoto.mock.calls[0]![1]).toContain("Bakery");
   });
 
   const STOP = {
@@ -115,19 +116,19 @@ describe("td: taps in /day", () => {
     depth: 1, guesses: [], places: [], open: false,
   };
 
-  it("a part's ✎ keeps the pending open question across the new message, as tc: does", async () => {
+  it("a part's ✎ keeps the pending open question across the redraw, as tc: does", async () => {
     api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [STOP] });
-    // The real send clears the hint (bot.ts dropPerMessageHints); the stub does the same.
-    rich.sendRichWithPhoto.mockImplementation(async () => { takeOpenQuestion(1); });
+    // The real edit clears the hint (bot.ts dropPerMessageHints); the stub does the same.
+    rich.editRichWithPhoto.mockImplementation(async () => { takeOpenQuestion(1); });
     noteOpenQuestion(1, "held");
     await fire("td:abcdef12:4:ed:p0:2026-01-05");
-    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
+    expect(rich.editRichWithPhoto).toHaveBeenCalledOnce();
     expect(takeOpenQuestion(1)).toBe("held");
   });
 
   it("a failed draw answers the tap once, with the error toast", async () => {
     api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [STOP] });
-    rich.sendRichWithPhoto.mockRejectedValue(new Error("telegram said no"));
+    rich.editRichWithPhoto.mockRejectedValue(new Error("telegram said no"));
     noteOpenQuestion(1, "held");
     const ctx = await fire("td:abcdef12:4:ed:p0:2026-01-05");
     expect(ctx.answerCallbackQuery).toHaveBeenCalledOnce();

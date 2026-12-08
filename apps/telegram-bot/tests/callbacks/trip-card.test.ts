@@ -137,7 +137,6 @@ describe("trip card taps", () => {
   it.each([
     ["un", "trip", { op: "undo", part: "trip" }],
     ["pz", "p0", { op: "pause", part: "#0" }],
-    ["eh", "p0", { op: "end_trip_at", part: "#0" }],
     ["rm", "p1", { op: "remove_stop", part: "#1" }],
     ["rs", "p1", { op: "restore_block", part: "#1" }],
     ["all", "trip", { op: "approve", part: "trip" }],
@@ -342,11 +341,33 @@ describe("trip card taps", () => {
     expect(drawn()[1]).toContain("Edit the whole trip");
   });
 
-  it("✎ on the trip row opens the card as a new message", async () => {
+  it("✎ on the trip row draws the card in the same message (owner, 2026-12-09)", async () => {
     api.tripCard.mockResolvedValue(card());
     await fire("tc:abcdef12:3:ed:trip");
-    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
-    expect(rich.editRichWithPhoto).not.toHaveBeenCalled();
+    expect(rich.editRichWithPhoto).toHaveBeenCalledOnce();
+    expect(rich.sendRichWithPhoto).not.toHaveBeenCalled();
+    expect(drawn()[1]).toContain('data="day:');
+  });
+
+  it("eh is no longer a tap (the 🏠 button is gone)", async () => {
+    api.tripCard.mockResolvedValue(card());
+    await fire("tc:abcdef12:3:eh:p0");
+    expect(api.tripEdit).not.toHaveBeenCalled();
+  });
+
+  it("jb names the trip after the block of yours drawn at that index", async () => {
+    const yours = [{ name: "Sauna", start: "2026-01-05T09:40:00+02:00", end: "2026-01-05T10:10:00+02:00" }];
+    api.tripCard.mockResolvedValue(card({ your_blocks: yours }));
+    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: null });
+    await fire("tc:abcdef12:3:jb:trip:0");
+    expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", { version: 3, op: "name_trip", part: "trip", args: { name: "Sauna" } });
+  });
+
+  it("jb on a changed trip sends nothing", async () => {
+    const yours = [{ name: "Sauna", start: "2026-01-05T09:40:00+02:00", end: "2026-01-05T10:10:00+02:00" }];
+    api.tripCard.mockResolvedValue(card({ version: 9, your_blocks: yours }));
+    await fire("tc:abcdef12:3:jb:trip:0");
+    expect(api.tripEdit).not.toHaveBeenCalled();
   });
 
   it("an old part index never opens a screen on a changed trip", async () => {

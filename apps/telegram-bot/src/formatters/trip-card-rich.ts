@@ -1,6 +1,7 @@
 import type { TripCard } from "@mazkir/shared-types";
 import { escapeHtml } from "./telegram.js";
 import { btn, tgTime, treeRows } from "./trip-tree.js";
+import { dayCrumb } from "./trip-screens-rich.js";
 
 function duration(card: TripCard): string {
   if (!card.back) return "";
@@ -21,6 +22,7 @@ export function tripCardRich(card: TripCard, opts: { hasMap: boolean; note?: str
   if (dur) facts.push(dur);
   if (card.km !== null && card.km !== undefined) facts.push(`${card.km.toFixed(1)} km`);
   facts.push(card.open || !card.back ? "still out" : `home ${tgTime(card.back, "r")}`);
+  html += `<table><tr><td><tg-button-row>${dayCrumb(card)}</tg-button-row></td></tr></table>`;
   html += `<p><b>${name}</b>&nbsp;&nbsp;${tgTime(card.left, "wD")}<br/>${facts.join(" · ")}</p>`;
   html += `<table compact>${treeRows(card, { withButtons: true }).join("")}</table>`;
   if (opts.note) html += `<p><i>${escapeHtml(opts.note)}</i></p>`;

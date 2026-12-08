@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import {
   stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, prevStopIndex,
+  logicalDay,
 } from "../../src/formatters/trip-screens-rich.js";
 
 function part(over: Partial<TripCardPart> = {}): TripCardPart {
@@ -41,9 +42,9 @@ describe("trip screens", () => {
       expect(s.html).toContain('data="day:2026-01-05"');
     }
   });
-  it("the day crumb uses the 05:00 logical day", () => {
+  it("the day crumb is the calendar day /day draws the trip on (R30), not the 05:00 logical day", () => {
     const c = card({ left: "2026-01-05T02:00:00+02:00" });
-    expect(stopScreen(c, 0).html).toContain('data="day:2026-01-04"');
+    expect(stopScreen(c, 0).html).toContain('data="day:2026-01-05"');
   });
   it("stop screen carries the stop map first", () => {
     const s = stopScreen(card(), 0);
@@ -67,10 +68,10 @@ describe("trip screens", () => {
     expect(stopScreen(approved, 0).html).not.toContain(":ok:p0");
     expect(stopScreen(approved, 0).html).not.toContain("Join with previous");
     expect(stopScreen(approved, 1).html).toContain(":jn:p1");
-    expect(stopScreen(approved, 0).html).toContain(":eh:p0");
+    // "🏠 I was home from here" is gone (owner, 2026-12-09): the agent's end_trip_at stays.
+    expect(stopScreen(approved, 0).html).not.toContain(":eh:");
     const open = card({ open: true, back: null, parts: [part(), part({ id: "s2", open: true })] });
-    expect(stopScreen(open, 0).html).not.toContain(":eh:");
-    expect(stopScreen(open, 1).html).toContain(":eh:p1");
+    expect(stopScreen(open, 1).html).not.toContain(":eh:");
   });
   it("offers ✓ Right only on a named pending stop", () => {
     const c = card({ parts: [part(), part({ id: "s2", name: null, state: "asked" }), part({ id: "s3", state: "pause" }), part({ id: "s4", name: null, state: "pending" })] });
@@ -79,10 +80,9 @@ describe("trip screens", () => {
     expect(stopScreen(c, 2).html).not.toContain(":ok:p2");
     expect(stopScreen(c, 3).html).not.toContain(":ok:p3");
   });
-  it("logical day is DST-safe around the spring change", () => {
-    const c = card({ left: "2026-03-27T05:10:00+03:00" });
-    expect(stopScreen(c, 0).html).toContain('data="day:2026-03-27"');
-    expect(stopScreen(card({ left: "2026-03-27T04:50:00+03:00" }), 0).html).toContain('data="day:2026-03-26"');
+  it("the day crumb is DST-safe around the spring change", () => {
+    expect(stopScreen(card({ left: "2026-03-27T03:10:00+03:00" }), 0).html).toContain('data="day:2026-03-27"');
+    expect(stopScreen(card({ left: "2026-03-26T23:50:00+02:00" }), 0).html).toContain('data="day:2026-03-26"');
   });
   it("times: no noop buttons, draft clamped, save only when valid", () => {
     expect(timesScreen(card(), 0, 0, 0).html).not.toContain("noop");
@@ -142,6 +142,18 @@ describe("trip screens", () => {
     expect(tripMenu(card(), { hasNextTrip: false }).html).not.toContain(":jn:trip");
     expect(tripMenu(card({ open: true, back: null }), { hasNextTrip: true }).html).not.toContain(":jn:trip");
     expect(tripMenu(card(), { hasNextTrip: true }).html).toContain(":jn:trip");
+  });
+  it("offers Join with each block of yours the trip did not take (Sauna, 6 Dec)", () => {
+    const yours = [{ name: "Sauna", start: "2026-01-05T09:40:00+02:00", end: "2026-01-05T10:10:00+02:00" }];
+    const h = tripMenu(card({ your_blocks: yours })).html;
+    expect(h).toContain(">⇄ Join with Sauna<");
+    expect(h).toContain(":jb:trip:0");
+    expect(tripMenu(card({ your_blocks: [] })).html).not.toContain(":jb:");
+    expect(tripMenu(card()).html).not.toContain(":jb:");
+  });
+  it("logical day ends at 05:00 and is DST-safe (used to find the next trip)", () => {
+    expect(logicalDay("2026-03-27T05:10:00+03:00")).toBe("2026-03-27");
+    expect(logicalDay("2026-03-27T04:50:00+03:00")).toBe("2026-03-26");
   });
   it("joins only with the immediately previous stop, never across a ✕'d one", () => {
     const leg = part({ id: "leg:s1-s2", kind: "leg", name: null });

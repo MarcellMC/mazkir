@@ -8,7 +8,7 @@ import {
   prevStopIndex,
 } from "../formatters/trip-screens-rich.js";
 import type { TripScreen } from "../formatters/trip-screens-rich.js";
-import { editRichWithPhoto, sendRichWithPhoto } from "../bot-utils/send-rich.js";
+import { editRichWithPhoto } from "../bot-utils/send-rich.js";
 import type { RichPhoto } from "../bot-utils/send-rich.js";
 import { getMapFileId, mapCacheKey } from "../state/map-file-ids.js";
 import { getMapTheme, setMapTheme } from "../state/map-theme.js";
@@ -74,10 +74,10 @@ export interface TripTapResult {
 /** The server op of each edit whose op and part come from the callback alone. */
 const DIRECT: Record<string, string> = {
   ok: "approve", all: "approve", no: "dismiss", rm: "remove_stop", rs: "restore_block",
-  pz: "pause", eh: "end_trip_at", un: "undo", st: "split_trip",
+  pz: "pause", un: "undo", st: "split_trip",
 };
 /** Edits whose arguments are read from the card at the tap's version. */
-const FROM_CARD = /^(a\d|p[a-e]|ts|sa|jn)$/;
+const FROM_CARD = /^(a\d|p[a-e]|ts|sa|jn|jb)$/;
 const NAV = new Set(["ed", "nm", "tt", "sp", "tm", "nr", "bk", "th"]);
 
 export function isTripEdit(op: string): boolean {
@@ -207,6 +207,12 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
     return send(client, id, { version, op: "split_stop", part: part!, args: { at: shiftIso(p.start, m) } }, `${p.id}a`);
   }
 
+  if (op === "jb") {
+    // Naming the trip after a block of yours is what makes the trip take it (writer._match).
+    const b = tok === "trip" ? card.your_blocks?.[Number(arg)] : undefined;
+    return b ? send(client, id, { version, op: "name_trip", part: "trip", args: { name: b.name } }) : missing;
+  }
+
   // jn
   if (tok === "trip") {
     const other = await nextTrip(client, card);
@@ -236,7 +242,6 @@ interface Outcome {
   toast?: string | null;
   card?: TripCard;
   draw?: (card: TripCard) => TripScreen;
-  asNew?: boolean;
   question?: string;
 }
 
@@ -285,7 +290,7 @@ async function handle(chatId: number | undefined, tap: TripTap): Promise<Outcome
 
   switch (op) {
     case "ed": return tok === "trip" || i === undefined
-      ? { card, draw: cardScreen, asNew: tok === "trip" }
+      ? { card, draw: cardScreen }
       : { card, draw: (c) => stopScreen(c, i) };
     case "nm": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => nameScreen(c, i) };
     case "tt": {
@@ -334,13 +339,12 @@ async function draw(ctx: Context, out: Outcome): Promise<void> {
   // The screens lead with the image tag themselves; the send adds it with the media.
   const html = screen.html.startsWith(IMG) ? screen.html.slice(IMG.length) : screen.html;
   const photo = await photoFor(ctx.chat?.id, card, screen.map);
-  if (out.asNew) await sendRichWithPhoto(ctx, html, photo);
-  else await editRichWithPhoto(ctx, html, photo);
+  await editRichWithPhoto(ctx, html, photo);
 }
 
 /** Draw `out` (an edit or a send, either of which clears the open question:
  *  bot.ts, dropPerMessageHints) and put back what was pending after, or the
- *  question the tap asks. Shared by the `tc:` handler and `openScreenAsNew`. */
+ *  question the tap asks. Shared by the `tc:` handler and `openScreen`. */
 async function drawKeepingQuestion(ctx: Context, out: Outcome): Promise<void> {
   const chatId = ctx.chat?.id;
   const pending = chatId !== undefined ? takeOpenQuestion(chatId) : undefined;
@@ -362,16 +366,18 @@ async function answer(ctx: Context, toast: string | null | undefined): Promise<v
   }
 }
 
-/** A screen of the trip (a stop, its name) opened as a NEW message: /day's
- *  `td:` ✎ and name taps (rulings R26, R29) draw exactly what the card would.
+/** A screen of the trip (a stop, its name) drawn over /day in the same message:
+ *  /day's `td:` ✎ and name taps draw exactly what the card would, and every
+ *  screen's "↑ <day>" crumb draws the day back (owner, 2026-12-09: one menu
+ *  message, not a new one per edit; replaces rulings R26, R29).
  *  The tap is answered once, after the draw: with the error toast when the
  *  draw fails. A failed fetch throws before anything is answered, so the
  *  caller answers it. */
-export async function openScreenAsNew(ctx: Context, tap: TripTap): Promise<void> {
+export async function openScreen(ctx: Context, tap: TripTap): Promise<void> {
   const out = await handle(ctx.chat?.id, tap);
   let toast = out.toast;
   try {
-    await drawKeepingQuestion(ctx, { ...out, asNew: true });
+    await drawKeepingQuestion(ctx, out);
   } catch (err) {
     markActiveSpanError(err);
     logger.warn({ event_type: "trip_day_open_failed", op: tap.op, err_type: errType(err) }, "trip_day_open_failed");

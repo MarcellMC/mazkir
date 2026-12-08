@@ -53,4 +53,9 @@ describe("tripCardRich", () => {
     expect(h).not.toContain('format="r"');
     expect(h).toContain("still out");
   });
+  it("leads with a crumb back to the /day the trip is drawn on, in the same message", () => {
+    const h = tripCardRich(card({ left: "2026-01-05T02:00:00+02:00" }), { hasMap: true });
+    expect(h).toContain('data="day:2026-01-05"');
+    expect(h.indexOf('data="day:')).toBeLessThan(h.indexOf("<b>Errand run</b>"));
+  });
 });

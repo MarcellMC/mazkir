@@ -1,14 +1,15 @@
 import { Composer } from "grammy";
 import { api, ApiError } from "../api/client.js";
-import { applyTripTap, isTripEdit, openScreenAsNew, parseTripTap } from "./trip-card.js";
+import { applyTripTap, isTripEdit, openScreen, parseTripTap } from "./trip-card.js";
 import { rerender } from "./day-actions.js";
 import { markActiveSpanError } from "../tracing-utils.js";
 import { logger } from "../logger.js";
 
 /** Taps drawn in /day (rulings R26, R29, R31): `td:` with the trip card's
  *  grammar, the viewed date in the arg slot. ✓/✕/↶ apply the edit as the card
- *  does and redraw /day for the viewed date in place; a part's ✎ and name open
- *  the stop or name screen as a new message. A trip's own ✎ is a `tc:` tap. */
+ *  does and redraw /day for the viewed date in place; a part's ✎ and name draw
+ *  the stop or name screen over /day in the same message, whose "↑ <day>"
+ *  crumb draws the day back. A trip's own ✎ is a `tc:` tap. */
 export const TRIP_DAY_TAP =
   /^td:([0-9a-f]{8}):(\d+):([a-z0-9]{1,4})(?::([a-z0-9]{1,8}))?(?::([-a-z0-9.]{1,12}))?$/;
 
@@ -26,7 +27,7 @@ tripDayHandlers.callbackQuery(TRIP_DAY_TAP, async (ctx) => {
 
   if (tap.op === "ed" || tap.op === "nm") {
     try {
-      await openScreenAsNew(ctx, tap);
+      await openScreen(ctx, tap);
     } catch (err) {
       markActiveSpanError(err);
       const gone = err instanceof ApiError && err.status === 404;
