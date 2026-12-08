@@ -38,7 +38,7 @@ tripDayHandlers.callbackQuery(TRIP_DAY_TAP, async (ctx) => {
     return;
   }
 
-  let toast = FAILED;
+  let toast: string | null = FAILED;
   if (isTripEdit(tap.op)) {
     try {
       toast = (await applyTripTap(api, tap)).toast;
@@ -48,7 +48,7 @@ tripDayHandlers.callbackQuery(TRIP_DAY_TAP, async (ctx) => {
     }
   }
   try {
-    await ctx.answerCallbackQuery({ text: toast });
+    await ctx.answerCallbackQuery(toast ? { text: toast } : undefined);
   } catch (err) {
     logger.warn({ event_type: "trip_day_answer_failed", err_type: errType(err) }, "trip_day_answer_failed");
   }

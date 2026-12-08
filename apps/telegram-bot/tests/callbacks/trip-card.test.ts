@@ -312,6 +312,20 @@ describe("trip card taps", () => {
     expect(drawn()[2]).toEqual({ key: "abcdef12-3-trip--light" });
   });
 
+  it("an open trip's map is fetched again: new points do not bump the version", async () => {
+    api.tripCard.mockResolvedValue(card({ open: true, back: null }));
+    setMapFileId("abcdef12-3-trip--light", "FILE");
+    await fire("tc:abcdef12:3:bk");
+    expect(api.tripMap).toHaveBeenCalledWith("abcdef12", "trip", null, "light");
+    expect(drawn()[2]).toEqual({ key: "abcdef12-3-trip--light", bytes: PNG });
+  });
+
+  it("an edit answered with no toast answers the tap with none", async () => {
+    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: null });
+    const ctx = await fire("tc:abcdef12:3:ok:p0");
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith(undefined);
+  });
+
   it("a null map draws the card without an image", async () => {
     api.tripCard.mockResolvedValue(card());
     api.tripMap.mockResolvedValue(null);

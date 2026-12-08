@@ -25,6 +25,7 @@ vi.mock("../../src/bot-utils/send-rich.js", () => rich);
 
 import { tripDayHandlers } from "../../src/callbacks/trip-day.js";
 import { ApiError } from "../../src/api/client.js";
+import { noteOpenQuestion, takeOpenQuestion, resetOpenQuestions } from "../../src/state/open-question.js";
 
 const CARD: TripCard = {
   id: "abcdef12", version: 5, name: "Errand run", state: "approved",
@@ -48,6 +49,8 @@ async function fire(data: string) {
 describe("td: taps in /day", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    rich.sendRichWithPhoto.mockReset();
+    resetOpenQuestions();
     api.getDaily.mockResolvedValue(DAY);
     api.tripsOn.mockResolvedValue({ date: "2026-01-05", trips: [CARD] });
   });
@@ -104,6 +107,46 @@ describe("td: taps in /day", () => {
     await fire("td:abcdef12:4:nm:p0:2026-01-05");
     expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
     expect(rich.sendRichWithPhoto.mock.calls[0]![1]).toContain("Bakery");
+  });
+
+  const STOP = {
+    id: "s1", kind: "stop", name: "Cafe", state: "pending",
+    start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
+    depth: 1, guesses: [], places: [], open: false,
+  };
+
+  it("a part's ✎ keeps the pending open question across the new message, as tc: does", async () => {
+    api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [STOP] });
+    // The real send clears the hint (bot.ts dropPerMessageHints); the stub does the same.
+    rich.sendRichWithPhoto.mockImplementation(async () => { takeOpenQuestion(1); });
+    noteOpenQuestion(1, "held");
+    await fire("td:abcdef12:4:ed:p0:2026-01-05");
+    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
+    expect(takeOpenQuestion(1)).toBe("held");
+  });
+
+  it("a failed draw answers the tap once, with the error toast", async () => {
+    api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [STOP] });
+    rich.sendRichWithPhoto.mockRejectedValue(new Error("telegram said no"));
+    noteOpenQuestion(1, "held");
+    const ctx = await fire("td:abcdef12:4:ed:p0:2026-01-05");
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledOnce();
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "❌ That didn't work." });
+    expect(takeOpenQuestion(1)).toBe("held");
+  });
+
+  it("a failed fetch answers the tap once", async () => {
+    api.tripCard.mockRejectedValue(new ApiError(404, "Not Found"));
+    const ctx = await fire("td:abcdef12:4:ed:p0:2026-01-05");
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledOnce();
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "That trip is gone" });
+  });
+
+  it("an edit the server answers with no toast answers the tap with none", async () => {
+    api.tripEdit.mockResolvedValue({ ok: true, card: CARD, toast: null });
+    const ctx = await fire("td:abcdef12:4:ok:trip:2026-01-05");
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledOnce();
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith(undefined);
   });
 
   it("does not take tc: taps", async () => {

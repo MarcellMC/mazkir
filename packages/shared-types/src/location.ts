@@ -78,5 +78,6 @@ export interface TripEditBody {
  *  card is null when the server could not build one. */
 export interface TripEditResult {
   card: TripCard | null;
-  toast: string;
+  /** null when an applied edit has nothing to say (the server's ✓ with no habit tick, say). */
+  toast: string | null;
 }

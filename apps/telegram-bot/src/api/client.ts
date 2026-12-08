@@ -62,7 +62,7 @@ export interface StreamHandlers {
  *  refusal the server explained (409 stale, 404/422/500 refused), with the toast
  *  to show and the card to redraw when it has one. */
 export type TripEditOutcome =
-  | { ok: true; card: TripCard; toast: string }
+  | { ok: true; card: TripCard; toast: string | null }
   | { ok: false; status: number; card: TripCard | null; toast: string };
 
 /** A non-2xx answer from vault-server; the message text is unchanged. */

@@ -64,7 +64,8 @@ export function parseTripTap(data: string): TripTap | null {
  *  addressed part's id at the tap's version, when it was read. */
 export interface TripTapResult {
   card: TripCard | null;
-  toast: string;
+  /** null when the server applied the edit and had nothing to say. */
+  toast: string | null;
   gone?: boolean;
   applied: boolean;
   partId?: string;
@@ -232,7 +233,7 @@ export async function applyTripTap(client: TripApi, tap: TripTap): Promise<TripT
 
 /** What a tap leads to: a card to draw (and how), or only a toast. */
 interface Outcome {
-  toast?: string;
+  toast?: string | null;
   card?: TripCard;
   draw?: (card: TripCard) => TripScreen;
   asNew?: boolean;
@@ -316,7 +317,8 @@ async function photoFor(chatId: number | undefined, card: TripCard, map: TripScr
   if (stop === undefined) return null;
   const theme = chatId !== undefined ? getMapTheme(chatId) : "light";
   const key = mapCacheKey(card.id, card.version, map.view, stop, theme);
-  if (getMapFileId(key)) return { key };
+  // An open trip's new points do not bump its version, so its cached image may be behind.
+  if (!card.open && getMapFileId(key)) return { key };
   try {
     const bytes = await api.tripMap(card.id, map.view, stop, theme);
     return bytes ? { key, bytes } : null;
@@ -336,16 +338,46 @@ async function draw(ctx: Context, out: Outcome): Promise<void> {
   else await editRichWithPhoto(ctx, html, photo);
 }
 
-/** A screen of the trip (a stop, its name) opened as a NEW message: /day's
- *  `td:` ✎ and name taps (rulings R26, R29) draw exactly what the card would. */
-export async function openScreenAsNew(ctx: Context, tap: TripTap): Promise<void> {
-  const out = await handle(ctx.chat?.id, tap);
+/** Draw `out` (an edit or a send, either of which clears the open question:
+ *  bot.ts, dropPerMessageHints) and put back what was pending after, or the
+ *  question the tap asks. Shared by the `tc:` handler and `openScreenAsNew`. */
+async function drawKeepingQuestion(ctx: Context, out: Outcome): Promise<void> {
+  const chatId = ctx.chat?.id;
+  const pending = chatId !== undefined ? takeOpenQuestion(chatId) : undefined;
   try {
-    await ctx.answerCallbackQuery(out.toast ? { text: out.toast } : undefined);
+    if (out.card) await draw(ctx, out);
+  } finally {
+    if (chatId !== undefined) {
+      const question = out.question ?? pending;
+      if (question !== undefined) noteOpenQuestion(chatId, question);
+    }
+  }
+}
+
+async function answer(ctx: Context, toast: string | null | undefined): Promise<void> {
+  try {
+    await ctx.answerCallbackQuery(toast ? { text: toast } : undefined);
   } catch (err) {
     logger.warn({ event_type: "trip_card_answer_failed", err_type: errType(err) }, "trip_card_answer_failed");
   }
-  if (out.card) await draw(ctx, { ...out, asNew: true });
+}
+
+/** A screen of the trip (a stop, its name) opened as a NEW message: /day's
+ *  `td:` ✎ and name taps (rulings R26, R29) draw exactly what the card would.
+ *  The tap is answered once, after the draw: with the error toast when the
+ *  draw fails. A failed fetch throws before anything is answered, so the
+ *  caller answers it. */
+export async function openScreenAsNew(ctx: Context, tap: TripTap): Promise<void> {
+  const out = await handle(ctx.chat?.id, tap);
+  let toast = out.toast;
+  try {
+    await drawKeepingQuestion(ctx, { ...out, asNew: true });
+  } catch (err) {
+    markActiveSpanError(err);
+    logger.warn({ event_type: "trip_day_open_failed", op: tap.op, err_type: errType(err) }, "trip_day_open_failed");
+    toast = FAILED;
+  }
+  await answer(ctx, toast);
 }
 
 export const tripCardHandlers = new Composer();
@@ -369,24 +401,12 @@ tripCardHandlers.callbackQuery(TRIP_CARD_TAP, async (ctx) => {
     return;
   }
 
-  try {
-    await ctx.answerCallbackQuery(out.toast ? { text: out.toast } : undefined);
-  } catch (err) {
-    logger.warn({ event_type: "trip_card_answer_failed", err_type: errType(err) }, "trip_card_answer_failed");
-  }
+  await answer(ctx, out.toast);
 
-  // A redraw is an edit or a send, and either clears the open question
-  // (bot.ts, dropPerMessageHints): whatever was pending is put back after.
-  const pending = chatId !== undefined ? takeOpenQuestion(chatId) : undefined;
   try {
-    if (out.card) await draw(ctx, out);
+    await drawKeepingQuestion(ctx, out);
   } catch (err) {
     markActiveSpanError(err);
     logger.warn({ event_type: "trip_card_redraw_failed", op, err_type: errType(err) }, "trip_card_redraw_failed");
-  } finally {
-    if (chatId !== undefined) {
-      const question = out.question ?? pending;
-      if (question !== undefined) noteOpenQuestion(chatId, question);
-    }
   }
 });
