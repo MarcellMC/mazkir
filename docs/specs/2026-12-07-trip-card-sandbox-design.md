@@ -72,7 +72,8 @@ It copies the live data into `~/dev/mazkir-sandbox/`, replacing what is there:
 - `data/events/`, `data/locations/` (raw, trips, derived, state, inbox, outbox), `data/places.json`,
   `data/eval/location/`, `data/timeline/`, `data/actions/` if present;
 - `memory/`, without `.git/` and without `00-system/media/`;
-- `data/map/` as **hard links** (194 MB). They are safe only because nothing writes those files in
+- `data/map/` as **hard links** (194 MB), of the finished files only (`*.osm.pbf`, `index.sqlite`,
+  `ways.sqlite`, `meta.json`), never the updater's lock or a `.part`. They are safe only because nothing writes those files in
   place: updates are switched off (§3.3), `map_lookup` already opens `index.sqlite` with `mode=ro`,
   the new roads table (§5.2) must be opened the same way, and a rebuild writes a new file and
   `os.replace`s it, which re-points only the sandbox's own name.
@@ -91,9 +92,9 @@ Environment variables set by `up` (they override `.env` in both apps):
 | `VAULT_PATH`, `MAZKIR_SKILLS_DIR`, `MEDIA_PATH` | under `~/dev/mazkir-sandbox/memory/` | vault writes land in the copy |
 | `EVENTS_DATA_PATH`, `LOCATION_DATA_PATH`, `TIMELINE_DATA_PATH` | under `~/dev/mazkir-sandbox/data/` | `places.json`, `actions/` and `eval/` follow, since the server finds them from these |
 | `LOCATION_MAP_PATH` | `~/dev/mazkir-sandbox/data/map` | the hard-linked copy |
-| `LOCATION_MAP_MAX_AGE_DAYS` | `100000` | the sandbox never downloads or rebuilds the map |
+| `LOCATION_MAP_MAX_AGE_DAYS` | `100000` | the sandbox never downloads the map; a newer `INDEX_VERSION` than the snapshot's still rebuilds it in the sandbox's own folder |
 | `LOGS_DIR`, `MAZKIR_AUDIT_LOG_PATH` | `~/dev/mazkir-sandbox/logs/…` | the live audit log and turn memory stay untouched |
-| `CODING_TASKS_DATA_PATH` | under the snapshot | no coding sessions from the sandbox |
+| `CODING_TASKS_DATA_PATH`, `MAZKIR_VAULT_REPO_PATH`, `AGENT_SESSIONS_ROOT` | under the snapshot | no coding sessions from the sandbox; the server also refuses `propose_coding_session` there |
 | `TELEGRAM_BOT_TOKEN` | the test token (both apps) | server notices and bot replies go to the test chat |
 | `LOCATION_INGEST`, `LOCATION_AWARENESS`, `FAST_LANE_MODE` | `log`, `on`, as live | the same code paths as live |
 | `OTEL_SERVICE_NAME` | `vault-server-sandbox`, `telegram-bot-sandbox` | sandbox traces are easy to tell apart in Phoenix |
@@ -120,11 +121,14 @@ data or vault. A wrong `.env` then cannot slip past the script.
 A JSON view the bot draws from, with no coordinates. It reuses `view.py`'s `_trip_view` and
 `_stop_view` and adds what the screens need:
 
-- the trip: id, name, state (`approved` / `pending` / `asked`), left and back times (or open),
-  km, and a version number that changes on every edit (a new field on the trip record, bumped
-  wherever `rec["edits"]` or a part's block state changes);
-- its parts in time order, nested: stop or leg, a stable **part id** (`s3`, `leg2`), name or null,
-  state (`approved`, `pending`, `asked`, `pause`, `dismissed`), start and end, depth;
+- the trip: id, name, state (`approved` / `pending` / `asked` / `dismissed`), left and back times
+  (or open), km, and a version number that changes on every edit (a new field on the trip record,
+  bumped wherever `rec["edits"]` or a part's block state changes). The state is read over all the
+  trip's part blocks, since a trip with legs has no block of its own: `dismissed` when all are,
+  `approved` when every one not dismissed is;
+- its parts in time order, nested: stop or leg, a stable **part id** (`s3`, or for a leg its
+  block key, `leg:s1-s2`: ruling R16), name or null, state (`approved`, `pending`, `asked`,
+  `pause`, `dismissed`), start and end, depth, and `open` (a stop with no end yet);
 - per stop: the guesses already made (names only), and the map places near it as lettered options
   (`A`–`E`, label and distance rounded to 10 m), the same list the stop map pins;
 - whether undo is available.
@@ -176,7 +180,9 @@ non-empty route, never by coordinates.
 ### 5.2 Roads table
 
 `data/map/ways.sqlite` is built by `map_update.py` next to `index.sqlite`, from the same kept file,
-with the same md5 check, `os.replace`, and an `INDEX_VERSION` bump. It takes 1–2 min and is 83 MB.
+with the same md5 check, `os.replace`, and an `INDEX_VERSION` bump. Measured on the full country:
+480 MB, built in about 45 s (plus the index), with about 1 GB of temporary disk. The 83 MB first
+estimated was the prototype's table, limited to a box around the owner's trips.
 A missing table means no map image (the card still works), never an error the owner sees.
 
 ### 5.3 Route
@@ -215,8 +221,11 @@ about 0.4 s per trip map (25 s for all, 39 MB) and 0.2 s per stop map (32 s for 
 detection over the whole history took 0.9 s and trip building 0.3 s. That is fast enough to render
 when a card is first opened, so nothing is pre-rendered.
 
-Images are cached at `data/locations/maps/{trip}-{version}-{view}-{stop}-{theme}.png`. An edit
-bumps the version, so a stale image is never served. Files for old versions are deleted when a new
+Images are cached at `data/locations/maps/{trip}-{version}-{fingerprint}-{view}-{stop}-{theme}.png`.
+An edit bumps the version, and the 8-hex content fingerprint (ruling R13: the drawn points, stops,
+times and title, and for a stop view its lettered pins) catches what bumps nothing, such as a new
+point on an open trip, so a stale image is never served. The fingerprint is derived from positions,
+so it lives only in the file name, never in a log, span or header. Files for old versions are deleted when a new
 one is written. Growth is about 3 MB per day per theme if every trip is opened.
 
 The bot sends the image once and keeps Telegram's `file_id` for that cache key in memory, the way

@@ -29,8 +29,12 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (
 - **No Google at all.** Calendar sync is off, so nothing reads or writes Google. Calendar blocks
   you see come only from the snapshot.
 - **Data stays in the copy.** The vault, events, locations, logs and audit log all point into
-  `~/dev/mazkir-sandbox/`. The big map file is hard-linked, not copied, and is never rebuilt or
-  downloaded there.
+  `~/dev/mazkir-sandbox/`. The map's finished files are hard-linked, not copied (never the live
+  updater's lock or its `.part` files), and the map is never downloaded there.
+- **No coding sessions.** The vault repo and session paths point into the copy, and the server
+  refuses `propose_coding_session` in the sandbox: a session would branch from the live repos.
+- **The trip card is on.** The sandbox bot runs with `TRIP_CARD=on`, whatever the live `.env`
+  says. To try the old `/day`, run `TRIP_CARD=off infra/sandbox/sandbox.sh up`.
 - **A separate bot.** It uses the test token, so replies and server notices go to the test chat.
 - **Guards.** `up` refuses to start, and says why, if the calendar switch is on, the token is the
   live one, any path points into the live data or vault, the worktree is the main checkout, or the port (8001, or `MAZKIR_SANDBOX_PORT`) is busy. `check` runs the same tests. The port check matters when you try two worktrees at once. The
@@ -64,6 +68,11 @@ guards and exits non-zero if one fails. `--help` lists everything.
   `MAZKIR_SANDBOX_PORT`, `SANDBOX_PYTHON`.
 - **`down` is narrow.** It stops what this sandbox started and nothing else.
 - **No Google means a thin calendar.** If a block is not in the snapshot, it will not appear.
+- **The map may rebuild once.** If the snapshot was taken before the live server rebuilt the map
+  for a newer `INDEX_VERSION`, the sandbox server rebuilds it in its own folder on its first clock
+  tick (about a minute and ~1 GB of temporary disk), which replaces only the sandbox's links. The
+  live files are untouched. Until it finishes, cards show no map. Run `snapshot` again after the
+  live rebuild to skip it.
 - **Model calls are real and cost money.** The sandbox agent answers typed messages with the same
   models as live. Other outside services (image generation, Wikimedia) still work too. Only Google
   is cut off.
