@@ -524,6 +524,83 @@ def test_approve_and_dismiss_a_leg(env):
     assert part(r.json()["card"], legs[1])["state"] == "dismissed"
 
 
+# --- a trip with no block of its own: legs and stops, or stops only ---------------
+
+def stops_only(client, deps, monkeypatch):
+    """Name the trip with a destination while every leg folds away: only the named stop has a block."""
+    from src.services.location import writer as writer_mod
+
+    monkeypatch.setattr(writer_mod, "LEG_FOLD_S", 10**6)
+    r = edit(client, version(deps), "name_trip", "trip", name="Errand", destination="Market")
+    assert r.status_code == 200, r.text
+    card = r.json()["card"]
+    assert not any(p["kind"] == "leg" for p in card["parts"])
+    return card
+
+
+def _no_trip_block_round(client, deps, card):
+    rec = deps.records.get(TRIP)
+    blocks = rec["blocks"]
+    assert "trip" not in blocks and blocks
+    keys = list(blocks)
+    # Naming the trip confirmed it already (an answer); clear that, so only the card's ✓ can set it.
+    rec["confirmed"] = False
+    deps.records.save(rec)
+
+    r = edit(client, card["version"], "dismiss", "trip")                    # ✕ Not right
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["state"] == "dismissed"
+    assert all(block_state(deps, k) == "dismissed" for k in keys)
+
+    r = edit(client, r.json()["card"]["version"], "restore_block", "trip")  # ↶ on the dismissed trip
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["state"] == "pending"
+    assert all(block_state(deps, k) == "pending" for k in keys)
+    assert not deps.records.get(TRIP).get("confirmed")
+
+    r = edit(client, r.json()["card"]["version"], "approve", "trip")        # ✓ All right
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["state"] == "approved"
+    assert all(block_state(deps, k) == "approved" for k in keys)
+    assert deps.records.get(TRIP)["confirmed"] is True
+
+
+def test_trip_with_legs_dismiss_restore_approve(env):
+    client, deps = env
+    _no_trip_block_round(client, deps, with_legs(client, deps))
+
+
+def test_trip_with_stop_blocks_only_dismiss_restore_approve(env, monkeypatch):
+    client, deps = env
+    _no_trip_block_round(client, deps, stops_only(client, deps, monkeypatch))
+
+
+def test_trip_state_approved_once_every_live_part_is(env):
+    """A part ✕'d on its own does not hold the trip at pending once the rest is ✓'d."""
+    client, deps = env
+    card = with_legs(client, deps)
+    legs = [p["id"] for p in card["parts"] if p["kind"] == "leg"]
+    r = edit(client, card["version"], "dismiss", legs[0])
+    assert r.json()["card"]["state"] == "pending"
+    v = r.json()["card"]["version"]
+    for pid in [p["id"] for p in card["parts"] if p["id"] != legs[0] and p["state"] == "pending"]:
+        r = edit(client, v, "approve", pid)
+        assert r.status_code == 200, r.text
+        v = r.json()["card"]["version"]
+    assert r.json()["card"]["state"] == "approved"
+
+
+def test_approving_one_part_does_not_confirm_the_trip(env):
+    client, deps = env
+    card = with_legs(client, deps)
+    rec = deps.records.get(TRIP)
+    rec["confirmed"] = False
+    deps.records.save(rec)
+    leg = next(p["id"] for p in card["parts"] if p["kind"] == "leg")
+    assert edit(client, card["version"], "approve", leg).status_code == 200
+    assert not deps.records.get(TRIP).get("confirmed")
+
+
 # --- end_trip_at (Task 9) -------------------------------------------------------
 
 def test_end_trip_at_through_the_card(env):
@@ -946,6 +1023,21 @@ def test_undo_name_after_dismissing_its_block(uenv):
     r = undo(client, deps)
     assert r.status_code == 200, r.text
     assert named(deps, "Cafe") == [] and part(r.json()["card"], "s1")["name"] is None
+
+
+def test_undo_split_of_an_open_trip_refused(open_env):
+    """R20: the continuing part went to a new open record the tracker keeps writing; join is the way back."""
+    client, deps = open_env
+    assert trip_of(deps.records.get(TRIP)).back_at is None
+    r = edit(client, version(deps), "split_trip", "s1")
+    assert r.status_code == 200, r.text
+    assert card_of(client)["can_undo"] is False
+    before = deps.records.get(TRIP)
+    r = undo(client, deps)
+    assert r.status_code == 409
+    assert r.json()["toast"] == "Can't take back splitting a trip still going on"
+    after = deps.records.get(TRIP)
+    assert after.get("split_into") == before.get("split_into") and after.get("undo") == before.get("undo")
 
 
 def test_undo_refused_once_the_tracker_moved_on(open_env):

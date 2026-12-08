@@ -364,13 +364,16 @@ class LocationRuntime:
         return self._settle_parts(rec, parts, action, out, keep_approved=line == "all" and action == "no",
                                   confirm=line == "all" or "trip" in parts)
 
-    def settle_parts(self, trip_id: str, parts: list[str], action: str) -> dict[str, Any]:
+    def settle_parts(self, trip_id: str, parts: list[str], action: str,
+                     confirm: bool | None = None) -> dict[str, Any]:
         """✓ (`ok`) or ✕ (`no`) on a trip's parts, by block key (`trip`, `stop:s1`, `leg:s1-s2`).
 
         The trip card's path to what a tap on the arrival message does: the
         same `approvals` and `syncs` for the route to run, and the same
-        settling of a block of yours the trip merged with. Raises KeyError
-        when the trip is gone.
+        settling of a block of yours the trip merged with. `confirm` says the
+        tap was on the whole trip (✓ All), which confirms its purpose even
+        when the trip has no block of its own (legs); by default, whether
+        `trip` is among the parts. Raises KeyError when the trip is gone.
         """
         with self.deps.records.lock_for(trip_id):
             rec = self.deps.records.get(trip_id)
@@ -381,7 +384,9 @@ class LocationRuntime:
             if rec.get("joined_into"):
                 out["toast"] = JOINED_TRIP
                 return out
-            return self._settle_parts(rec, parts, action, out, keep_approved=False, confirm="trip" in parts)
+            if confirm is None:
+                confirm = "trip" in parts
+            return self._settle_parts(rec, parts, action, out, keep_approved=False, confirm=confirm)
 
     def _settle_parts(self, rec: dict, parts: list[str], action: str, out: dict[str, Any], *,
                       keep_approved: bool, confirm: bool) -> dict[str, Any]:

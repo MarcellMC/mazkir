@@ -51,7 +51,9 @@ def _block_state(deps, ref: dict[str, Any] | None, cache: dict | None = None) ->
         if cache is None:
             day_events = deps.events.get_events(day)
         else:
-            day_events = cache.setdefault(day, deps.events.get_events(day))
+            if day not in cache:
+                cache[day] = deps.events.get_events(day)
+            day_events = cache[day]
         ev = next((e for e in day_events if e.get("id") == frag["event_id"]), None)
         if ev is None:
             continue
@@ -103,6 +105,23 @@ def _can_undo(rec: dict[str, Any], deps, now: dt.datetime) -> bool:
     return can_undo(rec, deps, now)
 
 
+def _trip_state(deps, blocks: dict[str, Any], cache: dict, name: str | None) -> str:
+    """The trip's state over ALL its part blocks (its own, legs, stops): a trip with legs has no block of its own.
+
+    Dismissed when every block is (or its own block is); approved when every
+    block not dismissed is approved; otherwise pending once it has a name.
+    """
+    states = [_block_state(deps, ref, cache)[0] for ref in blocks.values()]
+    states = [s for s in states if s is not None]
+    if states and (all(s == "dismissed" for s in states)
+                   or _block_state(deps, blocks.get("trip"), cache)[0] == "dismissed"):
+        return "dismissed"
+    live = [s for s in states if s != "dismissed"]
+    if live and all(s == "approved" for s in live):
+        return "approved"
+    return "pending" if name else "asked"
+
+
 def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
     """The trip as the card draws it. No position of any kind: places carry a letter, a label and a distance."""
     zone = ZoneInfo(deps.tz)
@@ -150,12 +169,8 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
             "start": _iso(start, zone), "end": _iso(end, zone), "depth": 1, "guesses": [], "places": [], "open": False}))
 
     parts.sort(key=lambda p: p[0])
-    trip_states = {_block_state(deps, ref, cache)[0] for key, ref in blocks.items()
-                   if key == "trip" or key.startswith("leg:")} - {None}
     name = purpose.get("name")
-    state = "approved" if trip_states == {"approved"} else ("pending" if name else "asked")
-    if _block_state(deps, blocks.get("trip"), cache)[0] == "dismissed":
-        state = "dismissed"
+    state = _trip_state(deps, blocks, cache, name)
     distance = trip.distance_m or 0.0
     return {"id": rec["id"], "version": version_of(rec), "name": name, "state": state,
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),

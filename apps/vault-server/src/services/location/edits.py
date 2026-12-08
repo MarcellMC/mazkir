@@ -631,22 +631,35 @@ def finish_end(trip_id: str, deps, handed: list[str] | None = None) -> bool:
 
 def _restore(rec: dict, args: dict, deps) -> list[str]:
     part = _required(args, "part")
-    ref = (rec.get("blocks") or {}).get(part)
+    blocks = rec.get("blocks") or {}
+    from src.services.location import pipeline
+    from src.services.location.writer import fragments, plan_blocks
+
+    planned = {s.part for s in plan_blocks(rec, pipeline._places(deps))}
+
+    def dismissed(ref: dict) -> bool:
+        return any((_find(deps.events, f) or {}).get("state") == "dismissed" for f in fragments(ref))
+
+    if part == "trip" and (blocks.get("trip") is None or blocks["trip"].get("gone")):
+        # A trip with no block of its own (legs and stops): ✕ Not right struck out
+        # every part, so bringing the trip back brings back every dismissed part.
+        keys = [k for k, ref in blocks.items() if not ref.get("gone") and k in planned and dismissed(ref)]
+        if not keys:
+            raise ValueError("nothing of that trip is dismissed")
+        for key in keys:
+            for frag in fragments(blocks[key]):
+                deps.events.update_event(date=frag["date"], event_id=frag["event_id"], updates={"state": None})
+        return [k[5:] for k in keys if k.startswith("stop:")]
+
+    ref = blocks.get(part)
     if ref is None:
         raise KeyError(part)
     if ref.get("gone"):
         raise ValueError("that block was deleted, not dismissed")
-    from src.services.location import pipeline
-    from src.services.location.writer import fragments, plan_blocks
-
-    if part not in {s.part for s in plan_blocks(rec, pipeline._places(deps))}:
+    if part not in planned:
         # Its stop was merged away or removed: made pending, the re-plan would delete it at once.
         raise ValueError("that block's stop is no longer part of the trip")
-
-    dismissed = [f for f in fragments(ref)
-                 if (next((e for e in deps.events.get_events(f["date"]) if e.get("id") == f["event_id"]), None)
-                     or {}).get("state") == "dismissed"]
-    if not dismissed:
+    if not dismissed(ref):
         raise ValueError("that block is not dismissed")
     for frag in fragments(ref):
         deps.events.update_event(date=frag["date"], event_id=frag["event_id"], updates={"state": None})

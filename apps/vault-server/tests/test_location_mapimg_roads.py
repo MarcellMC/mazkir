@@ -152,3 +152,17 @@ def test_index_version_bump_rebuilds_without_download(tmp_path):
     out = update_map(tmp_path, URL, now=NOW, fetch=lambda u, d: calls.append(u) or _fetch(u, d))
     assert out["action"] == "rebuild" and calls == []
     assert roads_path(tmp_path).exists()
+
+
+def test_query_on_a_broken_store_logs_the_error_type_only(tmp_path, caplog):
+    import logging
+
+    db = tmp_path / "ways.sqlite"
+    db.write_bytes(b"not a database at all " * 64)
+    box = (*merc(10.0, 20.0), *merc(10.003, 20.001))
+    with caplog.at_level(logging.WARNING, logger="src.services.location.mapimg.roads"):
+        assert query(db, box) == []
+    [rec] = [r for r in caplog.records if r.name == "src.services.location.mapimg.roads"]
+    assert rec.levelno == logging.WARNING
+    assert "DatabaseError" in rec.getMessage()
+    assert "not a database" not in rec.getMessage() and rec.exc_info is None

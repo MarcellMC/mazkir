@@ -605,7 +605,7 @@ class AgentService:
                             "stop_side": {"type": "string", "enum": ["first", "second"]},
                             "purpose_to": {"type": "string", "enum": ["first", "second"]},
                             "other_trip_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
-                            "part": {"type": "string", "description": "restore_block: stop:s2, leg:s1-s2, trip"},
+                            "part": {"type": "string", "description": "restore_block: stop:s2, leg:s1-s2, trip (a trip with legs: every dismissed part)"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
                         },

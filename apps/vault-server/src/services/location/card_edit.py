@@ -208,7 +208,8 @@ def _settle(action: str) -> Callable[[Tap], Done]:
             parts = [block_key(tap.part, tap.info)]
         if not _targets(rec, parts):
             raise Refused(409, NOTHING[action])
-        out = tap.rt.settle_parts(tap.trip_id, parts, action)
+        # ✓ on the whole trip confirms it, with or without a block of its own (a trip with legs has none).
+        out = tap.rt.settle_parts(tap.trip_id, parts, action, confirm=tap.part == "trip" and action == "ok")
         if out.get("toast") == JOINED_TRIP:
             raise Refused(409, JOINED_TRIP)
         return Done(toast=out.get("toast"), approvals=list(out.get("approvals") or []),

@@ -14,9 +14,12 @@ ordinate, both in radians on the unit sphere (multiply by 6378137 for metres).
 from __future__ import annotations
 
 import json
+import logging
 import math
 import sqlite3
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 ROADS = {"motorway": 9, "trunk": 9, "primary": 8, "secondary": 7, "tertiary": 6, "residential": 4.5,
          "unclassified": 4.5, "living_street": 4, "pedestrian": 4, "service": 2.5,
@@ -150,7 +153,9 @@ def query(db: Path, box: tuple[float, float, float, float]) -> list[tuple[dict, 
     try:
         rows = con.execute(f"SELECT t.tags, t.pts, t.closed FROM {table} t JOIN {table}_rt r ON r.id=t.id "
                            "WHERE r.n >= ? AND r.s <= ? AND r.e >= ? AND r.w <= ?", (s, n, w, e)).fetchall()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        # The type only: a message could name a path, and the map renders without roads.
+        log.warning("roads query failed: %s", type(exc).__name__)
         return []
     finally:
         con.close()
