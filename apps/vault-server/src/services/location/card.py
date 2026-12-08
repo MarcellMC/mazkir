@@ -11,7 +11,7 @@ from src.services.geo import haversine_m
 from src.services.location.edits import trip_of
 from src.services.location.map_lookup import map_near
 from src.services.location.records import version_of
-from src.services.location.writer import fragments
+from src.services.location.writer import fragments, yours_inside
 
 LETTERS = "ABCDE"
 
@@ -172,11 +172,15 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
     name = purpose.get("name")
     state = _trip_state(deps, blocks, cache, name)
     distance = trip.distance_m or 0.0
+    yours = [{"name": e["name"], "start": _iso(_aware(e["start_time"], zone), zone),
+              "end": _iso(_aware(e["end_time"], zone), zone)}
+             for e in yours_inside(deps.events, rec, trip.left_at, horizon, zone)][:3]
     return {"id": rec["id"], "version": version_of(rec), "name": name, "state": state,
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),
             "open": trip.back_at is None,
             "km": round(distance / 1000, 1) if distance else None,
-            "parts": [p for _, p in parts], "can_undo": _can_undo(rec, deps, now), "has_map": _has_map(deps, trip, fixes)}
+            "parts": [p for _, p in parts], "can_undo": _can_undo(rec, deps, now), "has_map": _has_map(deps, trip, fixes),
+            "your_blocks": yours}
 
 
 def day_cards(deps, date: dt.date) -> list[dict[str, Any]]:

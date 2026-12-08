@@ -232,3 +232,31 @@ def test_open_flag_on_parts(tmp_path):
     rec2 = new_record(trip)
     deps.records.save(rec2)
     assert card(rec2, deps)["parts"][0]["open"] is True
+
+
+def _yours(deps, name, start, end, day="2026-11-13", **extra):
+    events = deps.events.get_events(day)
+    ev = {"id": f"evt_y{len(events)}", "name": name, "start_time": start.isoformat(),
+          "end_time": end.isoformat(), "source": "manual", **extra}
+    deps.events.save_events(day, events + [ev])
+    return ev
+
+
+def test_your_blocks_inside_the_trip_are_offered_to_join(tmp_path):            # Sauna, 6 Dec
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps)                                                   # 10:00–11:00
+    _yours(deps, "Sauna", t(13, 10, 20), t(13, 10, 50))                 # inside: offered
+    _yours(deps, "Lunch", t(13, 10, 50), t(13, 11, 40))                 # mostly after: not
+    _yours(deps, "Dog walk", t(13, 10, 5), t(13, 10, 15), trip={"id": "ffffffff", "part": "trip"})  # another trip's
+    _yours(deps, "Guess", t(13, 10, 5), t(13, 10, 15), proposed=True)   # Mazkir's guess, not yours
+    out = card(rec, deps)["your_blocks"]
+    assert [b["name"] for b in out] == ["Sauna"]
+    assert out[0]["start"].startswith("2026-11-13T10:20")
+
+
+def test_a_block_the_trip_took_is_not_offered(tmp_path):
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps)
+    ev = _yours(deps, "Sauna", t(13, 10, 20), t(13, 10, 50))
+    rec["merged"] = {"trip": {"date": "2026-11-13", "event_id": ev["id"]}}
+    assert card(rec, deps)["your_blocks"] == []
