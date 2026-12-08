@@ -72,14 +72,22 @@ function partText(p: TripCardPart, tripOpen: boolean): string {
   return `${GL[p.state] ?? "●"} ${arrow}${tgTime(p.start)}–${end}${name ? `  ${name}` : ""}`;
 }
 
-/** Where the taps drawn in /day go: ✓/✕/↶ are `td:`, everything else `tc:`. */
+/** Where the taps drawn in /day go: ✓/✕/↶ and a part's ✎/name are `td:`
+ *  (they carry the viewed date), everything else `tc:`. */
 function pick(day: boolean, op: string): TapPrefix {
-  return day && (op === "ok" || op === "no" || op === "rs" || op === "rm" || op === "all") ? "td" : "tc";
+  return day && /^(ok|no|rs|rm|all|ed|nm)$/.test(op) ? "td" : "tc";
 }
 
-function partButtons(card: TripCard, p: TripCardPart, i: number, day: boolean): string[] {
+/** A button of the trip or one of its parts; in /day a `td:` one carries the
+ *  viewed date in the arg slot (ruling R31). */
+function dayBtn(card: TripCard, label: string, op: string, part: string, style: string | undefined, day: string | undefined, forcePrefix?: TapPrefix): string {
+  const prefix = forcePrefix ?? pick(day !== undefined, op);
+  return btn(card, label, op, part, prefix === "td" ? day : undefined, style, prefix);
+}
+
+function partButtons(card: TripCard, p: TripCardPart, i: number, day: string | undefined): string[] {
   const tok = `p${i}`;
-  const b = (label: string, op: string, style?: string) => btn(card, label, op, tok, undefined, style, pick(day, op));
+  const b = (label: string, op: string, style?: string) => dayBtn(card, label, op, tok, style, day);
   if (p.kind === "leg") {
     // A leg has no stop screen, name screen or remove (all stop-only on the
     // server): it is only confirmed, refused, or brought back.
@@ -94,15 +102,17 @@ function partButtons(card: TripCard, p: TripCardPart, i: number, day: boolean): 
   }
 }
 
-/** One table row. `rails` leading cells each hold one `│`; the text cell spans
- *  the rest of the `cols` text columns, so a long name wraps inside its own
+/** One table row. `rails` is how deep the part sits: a single `│` cell, then
+ *  empty indent cells for each further level (spec §6.3). The text cell spans
+ *  the rest of the `cols` columns, so a long name wraps inside its own
  *  indented column instead of back under the rails (ruling R28). */
 export function treeRow(rails: number, cols: number, text: string, buttons: string[]): string {
   const bs = buttons.filter(Boolean);
   const cell = bs.length ? `<td align="right"><tg-button-row>${bs.join("")}</tg-button-row></td>` : "<td></td>";
   const span = cols - rails;
   const attr = span > 1 ? ` colspan="${span}"` : "";
-  return `<tr>${"<td>│</td>".repeat(rails)}<td${attr}>${nb(text)}</td>${cell}</tr>`;
+  const lead = rails > 0 ? "<td>│</td>" + "<td></td>".repeat(rails - 1) : "";
+  return `<tr>${lead}<td${attr}>${nb(text)}</td>${cell}</tr>`;
 }
 
 /** The trip as table rows: it opens, its parts sit inside, it closes. Row
@@ -112,28 +122,30 @@ export function treeRow(rails: number, cols: number, text: string, buttons: stri
  *  the rows of other trips and blocks in that table line up. */
 export function treeRows(
   card: TripCard,
-  opts: { withButtons: boolean; tripButtons?: boolean; day?: boolean; depth?: number },
+  opts: { withButtons: boolean; tripButtons?: boolean; day?: string; depth?: number },
 ): string[] {
-  const day = !!opts.day;
+  const day = opts.day;
   const cols = Math.max(opts.depth ?? 0, treeDepth(card)) + 1;
   const name = escapeHtml(card.name ?? "Unnamed trip");
   const rows: string[] = [];
+  const on = opts.withButtons && opts.tripButtons;
+  const edit = btn(card, "✎", "ed", "trip");
   if (card.state === "dismissed") {
+    const bs = on ? [day !== undefined ? dayBtn(card, "↶", "rs", "trip", undefined, day) : edit] : [];
     return [
-      treeRow(0, cols, `┌ ✕ <s>${tgTime(card.left)}  ${name}</s>`, opts.withButtons && opts.tripButtons ? [btn(card, "✎", "ed", "trip")] : []),
+      treeRow(0, cols, `┌ ✕ <s>${tgTime(card.left)}  ${name}</s>`, bs),
       treeRow(0, cols, "└ <i>not a trip</i>", []),
     ];
   }
-  // A trip still out can only be edited (✓ waits until it ends).
-  const tripBs = opts.withButtons && opts.tripButtons
-    ? card.open
-      ? [btn(card, "✎", "ed", "trip")]
-      : [
-        btn(card, "✓", "ok", "trip", undefined, "success", pick(day, "ok")),
-        btn(card, "✕", "no", "trip", undefined, "danger", pick(day, "no")),
-        btn(card, "✎", "ed", "trip"),
-      ]
-    : [];
+  // Spec §6.3: pending ✓ ✕ ✎, unnamed ✕ ✎, settled ✎; a trip still out can
+  // only be edited (✓ waits until it ends).
+  const ok = dayBtn(card, "✓", "ok", "trip", "success", day, day === undefined ? "tc" : undefined);
+  const no = dayBtn(card, "✕", "no", "trip", "danger", day, day === undefined ? "tc" : undefined);
+  const tripBs = !on ? []
+    : card.open ? [edit]
+    : card.state === "pending" ? [ok, no, edit]
+    : card.state === "asked" ? [no, edit]
+    : [edit];
   rows.push(treeRow(0, cols, `┌ ${GL[card.state] ?? "●"} <b>${tgTime(card.left)}</b>  ${name}`, tripBs));
   card.parts.forEach((p, i) => {
     rows.push(treeRow(Math.max(1, p.depth), cols, partText(p, card.open), opts.withButtons ? partButtons(card, p, i, day) : []));

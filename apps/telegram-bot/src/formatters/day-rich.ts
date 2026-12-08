@@ -512,17 +512,27 @@ export function buildDayTreeRich(data: DailyResponse, trips: TripCard[]): InputR
   );
 
   const elapsed = data.coverage.elapsed_minutes;
-  const drawn = new Set(trips.map((t) => t.id));
-  const depth = trips.reduce((d, t) => Math.max(d, treeDepth(t)), 0);
+  // /day D is a calendar day, while the server's trip lists are logical days
+  // (05:00 boundary): draw the trips D's blocks name, plus those that left on
+  // calendar date D (ruling R30). A trip that began the day before sits at 00:00.
+  const named = new Set(data.blocks.flatMap((b) => (b.trip ? [b.trip.id] : [])));
+  const seen = new Set<string>();
+  const shown = trips.filter((t) => {
+    if (seen.has(t.id)) return false;
+    seen.add(t.id);
+    return named.has(t.id) || localOf(t.left).date === data.date;
+  });
+  const drawn = new Set(shown.map((t) => t.id));
+  const depth = shown.reduce((d, t) => Math.max(d, treeDepth(t)), 0);
   const cols = depth + 1;
 
   const rows: { at: number; ahead: boolean; html: string }[] = [];
-  for (const t of trips) {
+  for (const t of shown) {
     const l = localOf(t.left);
     const at = l.date === data.date ? toMinutes(l.hhmm) : 0;
     rows.push({
       at, ahead: !t.open && at >= elapsed,
-      html: treeRows(t, { withButtons: true, tripButtons: true, day: true, depth }).join(""),
+      html: treeRows(t, { withButtons: true, tripButtons: true, day: data.date, depth }).join(""),
     });
   }
   for (const b of data.blocks) {

@@ -17,7 +17,10 @@ vi.mock("../../src/api/client.js", () => {
   }
   return { api, ApiError };
 });
-const rich = vi.hoisted(() => ({ editRich: vi.fn(), sendRich: vi.fn(), richToPlainText: vi.fn(() => "") }));
+const rich = vi.hoisted(() => ({
+  editRich: vi.fn(), sendRich: vi.fn(), richToPlainText: vi.fn(() => ""),
+  editRichWithPhoto: vi.fn(), sendRichWithPhoto: vi.fn(),
+}));
 vi.mock("../../src/bot-utils/send-rich.js", () => rich);
 
 import { tripDayHandlers } from "../../src/callbacks/trip-day.js";
@@ -49,28 +52,58 @@ describe("td: taps in /day", () => {
     api.tripsOn.mockResolvedValue({ date: "2026-01-05", trips: [CARD] });
   });
 
-  it("applies the edit like the card and redraws /day for the trip's day in place", async () => {
+  it("applies the edit like the card and redraws the VIEWED date in place", async () => {
     api.tripEdit.mockResolvedValue({ ok: true, card: CARD, toast: "✓ Trip confirmed" });
-    const ctx = await fire("td:abcdef12:4:ok:trip");
+    const ctx = await fire("td:abcdef12:4:ok:trip:2026-01-06");
     expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", { version: 4, op: "approve", part: "trip" });
     expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "✓ Trip confirmed" });
-    expect(api.getDaily).toHaveBeenCalledWith("2026-01-05");
+    expect(api.getDaily).toHaveBeenCalledWith("2026-01-06");
     expect(rich.editRich).toHaveBeenCalledOnce();
     expect(rich.sendRich).not.toHaveBeenCalled();
   });
 
-  it("a refused tap toasts and still redraws the current day", async () => {
+  it("a refused tap toasts and still redraws the viewed day", async () => {
     api.tripEdit.mockResolvedValue({ ok: false, status: 409, card: CARD, toast: "That trip changed; here it is now" });
-    const ctx = await fire("td:abcdef12:4:no:p0");
+    const ctx = await fire("td:abcdef12:4:no:p0:2026-01-05");
     expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "That trip changed; here it is now" });
+    expect(api.getDaily).toHaveBeenCalledWith("2026-01-05");
     expect(rich.editRich).toHaveBeenCalledOnce();
   });
 
-  it("a gone trip toasts and leaves the message alone", async () => {
+  it("a gone trip toasts and still redraws the viewed day", async () => {
     api.tripEdit.mockRejectedValue(new ApiError(404, "Not Found"));
-    const ctx = await fire("td:abcdef12:4:ok:trip");
+    const ctx = await fire("td:abcdef12:4:ok:trip:2026-01-05");
     expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "That trip is gone" });
+    expect(api.getDaily).toHaveBeenCalledWith("2026-01-05");
+    expect(rich.editRich).toHaveBeenCalledOnce();
+  });
+
+  it("a part's ✎ opens the stop screen as a NEW message and leaves /day alone", async () => {
+    const stop = {
+      id: "s1", kind: "stop", name: "Cafe", state: "pending",
+      start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
+      depth: 1, guesses: [], places: [], open: false,
+    };
+    api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [stop] });
+    const ctx = await fire("td:abcdef12:4:ed:p0:2026-01-05");
+    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
+    expect(rich.sendRichWithPhoto.mock.calls[0]![1]).toContain("Cafe");
+    expect(rich.editRichWithPhoto).not.toHaveBeenCalled();
     expect(rich.editRich).not.toHaveBeenCalled();
+    expect(api.tripEdit).not.toHaveBeenCalled();
+    expect(ctx.answerCallbackQuery).toHaveBeenCalled();
+  });
+
+  it("a part's name tap opens the name screen as a new message", async () => {
+    const stop = {
+      id: "s1", kind: "stop", name: null, state: "asked",
+      start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
+      depth: 1, guesses: ["Bakery"], places: [], open: false,
+    };
+    api.tripCard.mockResolvedValue({ ...CARD, version: 4, state: "pending", parts: [stop] });
+    await fire("td:abcdef12:4:nm:p0:2026-01-05");
+    expect(rich.sendRichWithPhoto).toHaveBeenCalledOnce();
+    expect(rich.sendRichWithPhoto.mock.calls[0]![1]).toContain("Bakery");
   });
 
   it("does not take tc: taps", async () => {

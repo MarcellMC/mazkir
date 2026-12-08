@@ -336,6 +336,18 @@ async function draw(ctx: Context, out: Outcome): Promise<void> {
   else await editRichWithPhoto(ctx, html, photo);
 }
 
+/** A screen of the trip (a stop, its name) opened as a NEW message: /day's
+ *  `td:` ✎ and name taps (rulings R26, R29) draw exactly what the card would. */
+export async function openScreenAsNew(ctx: Context, tap: TripTap): Promise<void> {
+  const out = await handle(ctx.chat?.id, tap);
+  try {
+    await ctx.answerCallbackQuery(out.toast ? { text: out.toast } : undefined);
+  } catch (err) {
+    logger.warn({ event_type: "trip_card_answer_failed", err_type: errType(err) }, "trip_card_answer_failed");
+  }
+  if (out.card) await draw(ctx, { ...out, asNew: true });
+}
+
 export const tripCardHandlers = new Composer();
 
 tripCardHandlers.callbackQuery(TRIP_CARD_TAP, async (ctx) => {

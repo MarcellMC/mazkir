@@ -12,14 +12,22 @@ import { logger } from "../logger.js";
  *  never an error. */
 export async function renderDay(data: DailyResponse): Promise<InputRichMessage<InputFile>> {
   if (!config.tripCard) return buildDayRich(data);
-  let trips: TripCard[] = [];
-  try {
-    trips = (await api.tripsOn(data.date)).trips;
-  } catch (err) {
-    logger.warn(
-      { event_type: "day_trips_failed", err_type: err instanceof Error ? err.name : typeof err },
-      "day_trips_failed",
-    );
+  // The server's lists are logical days (05:00 boundary) and /day is a calendar
+  // day, so a trip that left after midnight sits in the previous list: ask for
+  // both and let the formatter pick (ruling R30). Either failing costs only its trips.
+  const prev = new Date(`${data.date}T00:00:00Z`);
+  prev.setUTCDate(prev.getUTCDate() - 1);
+  const days = [data.date, prev.toISOString().slice(0, 10)];
+  const settled = await Promise.allSettled(days.map((d) => api.tripsOn(d)));
+  const trips: TripCard[] = [];
+  for (const r of settled) {
+    if (r.status === "fulfilled") trips.push(...r.value.trips);
+    else {
+      logger.warn(
+        { event_type: "day_trips_failed", err_type: r.reason instanceof Error ? r.reason.name : typeof r.reason },
+        "day_trips_failed",
+      );
+    }
   }
   return buildDayTreeRich(data, trips);
 }

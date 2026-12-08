@@ -41,8 +41,8 @@ describe("buildDayTreeRich", () => {
     expect(out).toContain("┌ ●");
     expect(out).toContain("└ ⌂");
     expect(out).toContain("Errand run");
-    expect(out).toContain('data="td:abcdef12:4:ok:trip"');
-    expect(out).toContain('data="td:abcdef12:4:no:trip"');
+    expect(out).toContain('data="td:abcdef12:4:ok:trip:2026-08-29"');
+    expect(out).toContain('data="td:abcdef12:4:no:trip:2026-08-29"');
     expect(out).toContain('data="tc:abcdef12:4:ed:trip"');
   });
 
@@ -129,5 +129,32 @@ describe("buildDayTreeRich", () => {
     const d = day({ blocks: [block({ start: "08:00", end: "09:00" }), block({ id: "e2", start: "15:00", end: "16:00", title: "Later" })],
       coverage: { ...base.coverage, elapsed_minutes: 720 } });
     expect(html(d)).toContain(" now ");
+  });
+
+  describe("trip placement (R30)", () => {
+    it("does not draw a trip that left after midnight on the next day", () => {
+      const t = trip({ left: "2026-08-30T01:30:00+03:00", back: "2026-08-30T02:30:00+03:00" });
+      expect(html(day(), [t])).not.toContain("┌");
+      const next = html(day({ date: "2026-08-30" }), [t]);
+      expect(next).toContain("┌");
+    });
+    it("places a trip at its left time, among blocks", () => {
+      const t = trip({ left: "2026-08-30T01:30:00+03:00", back: "2026-08-30T02:30:00+03:00" });
+      const d = day({ date: "2026-08-30", blocks: [block({ start: "01:00", end: "01:10", title: "Before" }), block({ id: "e9", start: "03:00", end: "03:10", title: "After" })] });
+      const out = html(d, [t]);
+      expect(out.indexOf("Before")).toBeLessThan(out.indexOf("┌"));
+      expect(out.indexOf("┌")).toBeLessThan(out.indexOf("After"));
+    });
+    it("draws a trip that crossed midnight, named by D's blocks, at 00:00", () => {
+      const t = trip({ left: "2026-08-28T23:30:00+03:00", back: "2026-08-29T00:40:00+03:00" });
+      const d = day({ blocks: [block({ start: "00:10", end: "00:20", title: "Later" }), block({ id: "t9", title: "Trip block", start: "00:00", end: "00:40", trip: { id: "abcdef1234567890", part: "trip" } } as never)] });
+      const out = html(d, [t]);
+      expect(out).toContain("┌");
+      expect(out).not.toContain("Trip block");
+      expect(out.indexOf("┌")).toBeLessThan(out.indexOf("Later"));
+    });
+    it("does not draw the same trip twice when both lists carry it", () => {
+      expect(html(day(), [trip(), trip()]).match(/┌/g)).toHaveLength(1);
+    });
   });
 });

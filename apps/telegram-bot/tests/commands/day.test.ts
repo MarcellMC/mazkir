@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../../src/config.js", () => ({
   config: {
@@ -103,6 +103,9 @@ describe("/day behind TRIP_CARD", () => {
     vi.mocked(api.tripsOn).mockReset();
     vi.mocked(sendRich).mockReset();
   });
+  afterEach(() => {
+    (config as { tripCard?: boolean }).tripCard = false;
+  });
 
   it("off: never asks for trips and draws the classic week bar", async () => {
     (config as { tripCard?: boolean }).tripCard = false;
@@ -116,9 +119,19 @@ describe("/day behind TRIP_CARD", () => {
     vi.mocked(api.tripsOn).mockResolvedValue({ date: "2026-08-30", trips: [TRIP] } as never);
     await dispatch(ctxForCommand());
     expect(api.tripsOn).toHaveBeenCalledWith("2026-08-30");
+    expect(api.tripsOn).toHaveBeenCalledWith("2026-08-29");
     expect(html()).toContain("┌");
     expect(html()).toContain("»");
-    (config as { tripCard?: boolean }).tripCard = false;
+  });
+
+  it("on: one failed list costs only its trips", async () => {
+    (config as { tripCard?: boolean }).tripCard = true;
+    vi.mocked(api.tripsOn).mockImplementation(((d: string) =>
+      d === "2026-08-29" ? Promise.reject(new Error("boom")) : Promise.resolve({ date: d, trips: [TRIP] })) as never);
+    const ctx = ctxForCommand();
+    await dispatch(ctx);
+    expect(ctx.reply).not.toHaveBeenCalled();
+    expect(html()).toContain("┌");
   });
 
   it("on: a failed trip list still renders, with no error shown", async () => {
@@ -130,7 +143,6 @@ describe("/day behind TRIP_CARD", () => {
     expect(sendRich).toHaveBeenCalledOnce();
     expect(html()).toContain("»");
     expect(html()).not.toContain("┌");
-    (config as { tripCard?: boolean }).tripCard = false;
   });
 });
 
