@@ -214,7 +214,7 @@ def _on_stopped(rec: dict, ev: TrackerEvent, deps: TripDeps, places) -> None:
         # Saved before queueing, and queued by key: a crash in between can
         # replay this event, but never send the question twice.
         deps.records.save(rec)
-        deps.outbox.add("question", receipt, rec["id"], key=question_key(rec["id"], sid))
+        deps.outbox.add("question", receipt, rec["id"], key=question_key(rec["id"], sid), stop=sid)
     _log(deps, ev.kind, rec, sid, history, guesses, dropped, d, extra={"map": info.get("map") or []})
 
 

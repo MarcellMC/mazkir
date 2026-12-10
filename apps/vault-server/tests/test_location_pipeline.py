@@ -73,8 +73,9 @@ def test_unknown_stop_asks_once(tmp_path):
     stopped = [e for e in evs if e.kind == "STOPPED"]
     run(deps, clock, evs[:2])
     run(deps, clock, stopped)                     # a redelivered event
-    kinds = [i["kind"] for i in deps.outbox.serve()]
-    assert kinds == ["question"]
+    served = deps.outbox.serve()
+    assert [i["kind"] for i in served] == ["question"]
+    assert (served[0]["trip_id"], served[0]["stop"]) == ("1a2b3c4d", "s1")    # the bot draws that stop
     rec = deps.records.get("1a2b3c4d")
     assert rec["stops"]["s1"]["status"] == "asked" and rec["stops"]["s1"]["asked_at"]
 

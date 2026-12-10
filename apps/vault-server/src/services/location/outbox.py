@@ -41,8 +41,12 @@ class Outbox:
                                   ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)
 
-    def add(self, kind: str, receipt: dict[str, Any], trip_id: str | None, key: str | None = None) -> str | None:
-        """Queue a message. With a `key`, one already queued or sent is not queued again (returns its id or None)."""
+    def add(self, kind: str, receipt: dict[str, Any], trip_id: str | None, key: str | None = None,
+            stop: str | None = None) -> str | None:
+        """Queue a message. With a `key`, one already queued or sent is not queued again (returns its id or None).
+
+        `trip_id` and, for a question, `stop` ride along so the bot can draw the trip card's own screen.
+        """
         item_id = uuid4().hex[:8]
         with self._lock:
             if key is not None:
@@ -52,7 +56,7 @@ class Outbox:
                 if queued is not None:
                     return queued["id"]
             self._items.append({"id": item_id, "kind": kind, "receipt": receipt, "trip_id": trip_id,
-                                "served": 0, "key": key})
+                                "stop": stop, "served": 0, "key": key})
             self._persist()
         return item_id
 
@@ -66,7 +70,8 @@ class Outbox:
                     continue
                 item["served"] += 1
                 keep.append(item)
-                out.append({"id": item["id"], "kind": item["kind"], "receipt": item["receipt"]})
+                out.append({"id": item["id"], "kind": item["kind"], "receipt": item["receipt"],
+                            "trip_id": item.get("trip_id"), "stop": item.get("stop")})
             changed = len(keep) != len(self._items) or out
             self._items = keep
             if changed:
