@@ -270,9 +270,9 @@ These were decided on the phone, 2026-12-06/07, and are binding:
   screen lead with "↑ <day>", which draws that day's `/day` back in place.
 - No "🏠 I was home from here" button (dropped by the owner, 2026-12-09); `end_trip_at` stays an
   agent op.
-- The trip menu offers "⇄ Join with <name>" for each block of yours, at least half inside the trip,
-  that the trip did not take; it names the trip after that block, and the writer then takes it
-  (a block of yours with the trip's own name is the trip when at least half of it lies inside).
+- A block of yours that is what a stop was (Sauna inside the stop at the sports club) names that
+  stop and is its block, with the place kept (`2026-12-10-trip-activities-design.md` §3). The
+  2026-12-09 "⇄ Join with <name>" button and name-match merge were reverted.
 - The week bar: « (−7 days), ‹ (−1 day), today, › (+1 day), » (+7 days).
 - ✕ on an unnamed stop strikes it out, and ↶ brings it back. Its time stays in the trip.
 
