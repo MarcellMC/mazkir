@@ -41,6 +41,7 @@ const TYPE_IT = "Type what it was — your next message is the answer.";
 const NO_CHOICE = "That choice is gone; here is the trip now";
 const NO_NEXT = "No later trip to join";
 const NOT_A_STOP = "That is a leg, not a stop";
+const PART_GONE = "That part is gone; here is the trip now";
 const NO_CHANGE = "No change";
 const BACKWARDS = "The end must be after the start";
 const IMG = '<img src="tg://photo?id=map"/>';
@@ -251,7 +252,24 @@ const stopById = (id: string | undefined) => (card: TripCard): TripScreen => {
   return i >= 0 ? stopScreen(card, i) : cardScreen(card);
 };
 
-async function handle(chatId: number | undefined, tap: TripTap): Promise<Outcome> {
+const STOP_ID = /^s\d{1,7}$/;
+
+/** A tap from a stop's own screen names the stop by id (`stopTok`): re-read the
+ *  card and address that stop by its index now, at the current version. Leaving
+ *  the stop bumps the version, and a question answered after walking on must
+ *  still land (owner's main flow; final review). `gone` when the stop is not on
+ *  the card any more (removed, merged, or the trip joined into another). */
+async function rebase(tap: TripTap): Promise<{ tap: TripTap } | { gone: TripCard }> {
+  if (!tap.part || !STOP_ID.test(tap.part)) return { tap };
+  const card = await api.tripCard(tap.id);
+  const i = card.id.slice(0, 8) === tap.id ? card.parts.findIndex((p) => p.id === tap.part && p.kind === "stop") : -1;
+  return i < 0 ? { gone: card } : { tap: { ...tap, version: card.version, part: `p${i}` } };
+}
+
+async function handle(chatId: number | undefined, drawnTap: TripTap): Promise<Outcome> {
+  const based = await rebase(drawnTap);
+  if ("gone" in based) return { card: based.gone, draw: cardScreen, toast: PART_GONE };
+  const tap = based.tap;
   const { op, part: tok, arg } = tap;
   const i = partIndex(tok);
 

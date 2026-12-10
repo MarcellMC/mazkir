@@ -24,6 +24,8 @@ export function tripCardRich(card: TripCard, opts: { hasMap: boolean; note?: str
   facts.push(card.open || !card.back ? "still out" : `home ${tgTime(card.back, "r")}`);
   html += tripPath(card);
   html += `<p><b>${name}</b>&nbsp;&nbsp;${tgTime(card.left, "wD")}<br/>${facts.join(" · ")}</p>`;
+  // An unnamed trip asks, as its message did: a typed answer names it (✎ Edit trip offers guesses).
+  if (card.state === "asked") html += "<p><b>What was this trip?</b></p>";
   html += `<table compact>${treeRows(card, { withButtons: true }).join("")}</table>`;
   if (opts.note) html += `<p><i>${escapeHtml(opts.note)}</i></p>`;
 

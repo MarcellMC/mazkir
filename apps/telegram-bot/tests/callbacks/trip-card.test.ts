@@ -158,6 +158,23 @@ describe("trip card taps", () => {
     expect(api.tripEdit).toHaveBeenLastCalledWith("abcdef12", { version: 3, op: "name_stop", part: "#1", args: { letter: "b" } });
   });
 
+  it("a stop screen's tap by stop id applies at the current version after the trip has moved on", async () => {
+    // Drawn at version 3; leaving the stop bumped the trip to 5 and a new stop came first.
+    const now = card({ version: 5, parts: [part({ id: "s0", name: "Kiosk" }), ...card().parts] });
+    api.tripCard.mockResolvedValue(now);
+    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 6 }), toast: "Named" });
+    const ctx = await fire("tc:abcdef12:3:a0:s2");
+    expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", { version: 5, op: "name_stop", part: "#2", args: { name: "Bakery" } });
+    expect(toastOf(ctx)).toBe("Named");
+  });
+
+  it("a tap by the id of a stop that is gone draws the card and sends nothing", async () => {
+    api.tripCard.mockResolvedValue(card({ version: 5 }));
+    const ctx = await fire("tc:abcdef12:3:pz:s7");
+    expect(api.tripEdit).not.toHaveBeenCalled();
+    expect(toastOf(ctx)).toBe("That part is gone; here is the trip now");
+  });
+
   it("names the trip from tripNameGuesses", async () => {
     api.tripCard.mockResolvedValue(card({ parts: [part({ name: "Gym" })] }));
     api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "Named" });

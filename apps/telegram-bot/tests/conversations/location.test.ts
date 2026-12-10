@@ -239,6 +239,25 @@ describe("trip messages drawn as the trip card's screens, with the map", () => {
     expect(api.ackLocationOutbox).toHaveBeenCalledWith("n1");
   });
 
+  it("the typed answer is armed only when the drawn screen asks: never for a stop already named or a named trip", async () => {
+    const q = { ...RECEIPT, open_question: "📍 What's this? [trip 1a2b3c4d · stop s1]" };
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ receipt: q, stop: "s1" })] });   // s1 is named
+    await fire(edit(LOC));
+    expect(takeOpenQuestion(123)).toBeUndefined();
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ id: "n2", kind: "arrival", stop: null, receipt: q })] });
+    await fire(edit(LOC));
+    expect(takeOpenQuestion(123)).toBeUndefined();                                 // the card names the trip
+  });
+
+  it("an unnamed trip's home card asks what it was, and arms the typed answer", async () => {
+    const q = { ...RECEIPT, open_question: "Trip 09:30–12:00 — what was it? [trip 1a2b3c4d]" };
+    api.tripCard.mockResolvedValue({ ...CARD, name: null, state: "asked" });
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ kind: "arrival", stop: null, receipt: q })] });
+    await fire(edit(LOC));
+    expect(sentHtml()).toContain("What was this trip?");
+    expect(takeOpenQuestion(123)).toBe(q.open_question);
+  });
+
   it("a question about a stop no longer on the card draws the card", async () => {
     api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ stop: "s9" })] });
     await fire(edit(LOC));

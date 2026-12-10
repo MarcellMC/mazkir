@@ -103,7 +103,7 @@ export function tripPath(card: TripCard, opts: { stop?: number; leaf?: string } 
   ];
   if (opts.stop !== undefined) {
     const p = card.parts[opts.stop];
-    path.push({ label: p?.name ?? `Stop ${stopNo(card, opts.stop).n}`, data: cb(card, "ed", `p${opts.stop}`) });
+    path.push({ label: p?.name ?? `Stop ${stopNo(card, opts.stop).n}`, data: cb(card, "ed", stopTok(card, opts.stop)) });
   }
   if (opts.leaf) path.push({ label: opts.leaf });
   return breadcrumbs(path);
@@ -120,6 +120,15 @@ function title(p: TripCardPart): string {
 
 function head(card: TripCard, map: TripScreen["map"]): string {
   return map && card.has_map ? MAP : "";
+}
+
+/** How a stop's own screens address it: by its stop id (`s2`), which stays the
+ *  same while the trip moves on, so a question answered after you have left the
+ *  stop still lands on it (the bot re-reads the card for an id). Anything that
+ *  is not a plain stop id falls back to its index at this version (`p<i>`). */
+export function stopTok(card: TripCard, i: number): string {
+  const id = card.parts[i]?.id ?? "";
+  return /^s\d{1,7}$/.test(id) ? id : `p${i}`;
 }
 
 /** The stop addressed, or null for a part that is gone or is a leg (stop screens only). */
@@ -146,7 +155,7 @@ export function prevStopIndex(card: TripCard, i: number): number {
 
 /** Rows of buttons for the name choices, two to a row. */
 function nameButtons(card: TripCard, p: TripCardPart, i: number): string[][] {
-  const tok = `p${i}`;
+  const tok = stopTok(card, i);
   const have = new Set(p.guesses.map((g) => g.toLowerCase()));
   const opts = [
     ...p.guesses.slice(0, 4).map((g, k) => btn(card, escapeHtml(g.slice(0, 38)), `a${k}`, tok)),
@@ -164,7 +173,7 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
   const hit = pick(card, part);
   if (!hit) return empty(card, part);
   const { i, p } = hit;
-  const tok = `p${i}`;
+  const tok = stopTok(card, i);
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
   const { n, total } = stopNo(card, i);
   const end = p.open && card.open ? "now" : tgTime(p.end);
@@ -205,7 +214,7 @@ export function nameScreen(card: TripCard, part: number | string): TripScreen {
   const { i, p } = hit;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
   const rows = nameButtons(card, p, i);
-  rows.push([btn(card, "✎ Type it", "ty", `p${i}`)]);
+  rows.push([btn(card, "✎ Type it", "ty", stopTok(card, i))]);
   const html = head(card, map) + tripPath(card, { stop: i, leaf: "Name" })
     + `<p><b>What was stop ${stopNo(card, i).n}?</b><br/>Now: ${p.name ? escapeHtml(p.name) : "<i>unnamed</i>"}. Pick a place, or type it.</p>`
     + table(rows);
@@ -224,7 +233,7 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
   ds = clamp(ds); de = clamp(de);
   const hit = part === "trip" ? null : pick(card, part);
   if (!hit) return empty(card, part);
-  const a = hit.p.start, b = hit.p.end, stopIdx = hit.i, tok = `p${hit.i}`;
+  const a = hit.p.start, b = hit.p.end, stopIdx = hit.i, tok = stopTok(card, hit.i);
   const label = `stop ${stopNo(card, hit.i).n} · ${hit.p.name ? escapeHtml(hit.p.name) : "unnamed"}`;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: stopIdx } : null;
   const length = minutes(a, b) + de - ds;
@@ -258,7 +267,7 @@ export function splitScreen(card: TripCard, part: number | string): TripScreen {
     + `<p><b>Split stop ${stopNo(card, i).n} · ${title(p)}</b><br/>${tgTime(p.start)}–${tgTime(p.end)}</p>`
     + "<p>Two things happened here? Where does the second begin?</p>";
   if (!at.length) html += "<p><i>Too short to split.</i></p>";
-  html += table([at.map((m) => btn(card, `at ${hm(p.start, m)}`, "sa", `p${i}`, String(m)))]);
+  html += table([at.map((m) => btn(card, `at ${hm(p.start, m)}`, "sa", stopTok(card, i), String(m)))]);
   return { html, map };
 }
 
