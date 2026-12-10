@@ -281,6 +281,42 @@ class LocationRuntime:
             self.deps.records.save(rec)
             return receipt
 
+    def your_block_written(self, start: dt.datetime, end: dt.datetime) -> list[str]:
+        """A block of yours was written over start–end: each trip then looks again; the ids of those it changed.
+
+        Sauna logged at home after the trip is what one of its stops was
+        (trip activities spec §3), but nothing about the trip moves any more, so
+        no tracker event would re-plan it. Only a trip whose stops, blocks or
+        merges actually change is saved and its card version bumped.
+        """
+        from src.services.location import pipeline
+        from src.services.location.records import next_version
+
+        now = self.deps.now()
+        hits = []
+        for rec in self.deps.records.all():
+            if rec.get("joined_into"):
+                continue
+            trip = trip_of(rec)
+            if trip.left_at < end and (trip.back_at or now) > start:
+                hits.append(rec["id"])
+        changed = []
+        for trip_id in hits:
+            with self.deps.records.lock_for(trip_id):
+                rec = self.deps.records.get(trip_id)
+                if rec is None or rec.get("joined_into"):
+                    continue
+                before = json.dumps([rec.get(k) for k in ("stops", "blocks", "merged")], sort_keys=True, default=str)
+                pipeline._apply(rec, self.deps, pipeline._places(self.deps))
+                after = json.dumps([rec.get(k) for k in ("stops", "blocks", "merged")], sort_keys=True, default=str)
+                if before == after:
+                    continue
+                pipeline._refresh_arrival(rec, self.deps)
+                next_version(rec)
+                self.deps.records.save(rec)
+                changed.append(trip_id)
+        return changed
+
     def tap(self, trip_id: str, line: str, action: str) -> dict[str, Any]:
         """A button on a trip message. Raises KeyError when the trip is gone.
 

@@ -89,6 +89,28 @@ def test_states_follow_blocks(tmp_path):
     assert card(rec, deps)["state"] == "approved"
 
 
+def test_a_stop_that_is_your_block_takes_your_blocks_state(tmp_path):     # 6 Dec Sauna
+    deps, _ = make_deps(tmp_path)
+    rec = build(deps, stops=1)
+    rec["stops"]["s1"] = {"status": "named", "name": "Sauna", "place": "Country Club", "answered": True,
+                          "from_block": "evt_0x"}
+    rec["purpose"] = {"name": "Sauna"}
+    s1 = __import__("src.services.location.edits", fromlist=["trip_of"]).trip_of(rec).stops[0]
+    block(deps, rec, "stop:s1", "Sauna", s1.start, s1.end, state="approved")      # your block, approved
+    rec["merged"]["stop:s1"] = rec["blocks"].pop("stop:s1")
+    block(deps, rec, "trip", "Sauna", t(13, 10, 0), t(13, 11, 0))
+    out = card(rec, deps)
+    assert (out["parts"][0]["name"], out["parts"][0]["state"]) == ("Sauna", "approved")
+    rec["merged"]["stop:s1"]["filled"] = {"end_time": None}                       # location filled, not yet ✓
+    assert card(rec, deps)["parts"][0]["state"] == "pending"
+    rec["merged"]["stop:s1"]["rejected"] = rec["merged"]["stop:s1"]["confirmed"] = True   # ✕
+    assert card(rec, deps)["parts"][0]["state"] == "dismissed"
+    rec["blocks"]["trip"]["gone"] = True
+    deps.events.save_events("2026-11-13", [dict(e, state="dismissed") if e["name"] == "Sauna" and e["source"] == "location"
+                                           else e for e in deps.events.get_events("2026-11-13")])
+    assert card(rec, deps)["state"] == "dismissed"
+
+
 def test_unnamed_stop_is_asked(tmp_path):
     deps, _ = make_deps(tmp_path)
     rec = build(deps)

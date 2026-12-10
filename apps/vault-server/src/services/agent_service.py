@@ -24,6 +24,7 @@ from src.services.hooks.audit_log import audit_log as _audit_log_hook
 from src.services.hooks.sync_to_calendar import sync_to_calendar as _sync_to_calendar_hook
 from src.services.hooks.habit_hook import habit_hook as _habit_hook
 from src.services.hooks.trip_version import trip_version_hook as _trip_version_hook
+from src.services.hooks.your_block import your_block_hook as _your_block_hook
 from src.services.memory_service import MemoryService
 from src.services.preview import register_preview_fn, render_preview
 from src.services.skill_executor import LoopOutcome, SkillExecutor
@@ -292,6 +293,7 @@ class AgentService:
         register_hook("sync_to_calendar", _sync_to_calendar_hook)
         register_hook("habit_hook", _habit_hook)
         register_hook("trip_version", _trip_version_hook)
+        register_hook("your_block", _your_block_hook)
         # Register preview functions for destructive tools (idempotent)
         _register_destructive_previews()
         # Instantiate the skill loop orchestrator when skills are enabled.
@@ -1294,7 +1296,7 @@ class AgentService:
                 "handler": self._tool_create_event,
                 "risk": "write",
                 "pre_hooks": ["validate_schema"],
-                "post_hooks": ["habit_hook"],
+                "post_hooks": ["habit_hook", "your_block"],
             },
             "update_event": {
                 "schema": {
@@ -1381,7 +1383,7 @@ class AgentService:
                 "handler": self._tool_update_event,
                 "risk": "write",
                 "pre_hooks": ["validate_schema"],
-                "post_hooks": ["habit_hook", "trip_version"],
+                "post_hooks": ["habit_hook", "trip_version", "your_block"],
             },
             "delete_event": {
                 "schema": {

@@ -35,6 +35,7 @@ from src.services.location.guess import _metres
 from src.services.photo_notes import embed_photos_in_note
 from src.services.location.edits import trip_of
 from src.services.location.model import Stop, Trip
+from src.services.location.names import name_key
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ REKEY_WINDOW_S = 60
 MERGE_WINDOW = dt.timedelta(minutes=15)
 DISAGREE = dt.timedelta(minutes=15)
 MERGE_OVERLAP = 0.5
+STOP_SHARE = 0.25      # a block of yours must cover this much of a stop to be what the stop was
 _MODE_WORDS = {"walk": "Walk", "ride": "Ride", "vehicle": "Drive"}
 _HUMAN = ("manual", "photo")
 GUESSED = ("guess", "stop_answer")      # purpose sources that are not your words about the whole trip
@@ -194,6 +196,40 @@ def _overlap_ratio(a: tuple[dt.datetime, dt.datetime], b: tuple[dt.datetime, dt.
     return max(0.0, overlap) / longest
 
 
+def _inside_ratio(inner: tuple[dt.datetime, dt.datetime], outer: tuple[dt.datetime, dt.datetime]) -> float:
+    """How much of `inner` lies inside `outer`, as a share of `inner`."""
+    overlap = (min(inner[1], outer[1]) - max(inner[0], outer[0])).total_seconds()
+    return max(0.0, overlap) / max((inner[1] - inner[0]).total_seconds(), 1.0)
+
+
+def _trip_fit(ui: tuple[dt.datetime, dt.datetime], si: tuple[dt.datetime, dt.datetime], open_: bool) -> float | None:
+    """How plausibly a block of yours is the same activity as a trip or a leg; None when it is not.
+
+    A block with no end ("Dog walk", said as you leave) is when it starts within
+    15 minutes of it. One with both times is only when the two overlap by half or
+    more: a "Phone call 10:00–10:10" must not swallow a 40-minute walk that began then.
+    """
+    ratio = _overlap_ratio(si, ui)
+    near = open_ and abs(ui[0] - si[0]) <= MERGE_WINDOW
+    if ratio >= MERGE_OVERLAP or near:
+        return ratio + (1.0 if near else 0.0)
+    return None
+
+
+def _stop_fit(ui: tuple[dt.datetime, dt.datetime], si: tuple[dt.datetime, dt.datetime]) -> float | None:
+    """How plausibly a block of yours is what a stop was; None when it is not.
+
+    A stop is where you were, so it runs longer than what you did there: Sauna
+    21:53–22:23 was the 21:37–22:57 stop at the sports club (6 Dec). The block
+    must lie mostly inside the stop and fill a real share of it, so a ten-minute
+    phone call does not name an hour-long stop.
+    """
+    overlap = max(0.0, (min(ui[1], si[1]) - max(ui[0], si[0])).total_seconds())
+    if _inside_ratio(ui, si) < MERGE_OVERLAP or overlap < STOP_SHARE * (si[1] - si[0]).total_seconds():
+        return None
+    return _overlap_ratio(ui, si)
+
+
 def _days(specs: list[BlockSpec], rec: dict, zone: ZoneInfo) -> list[str]:
     days = set()
     for s in specs:
@@ -239,14 +275,14 @@ def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
     return out
 
 
-def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo) -> dict[str, tuple[str, dict]]:
+def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo,
+           claimed: dict[str, str] | None = None) -> dict[str, tuple[str, dict]]:
     """Each user block to the one spec it most plausibly is; each spec gets at most one.
 
-    A block of yours with no end ("Dog walk", said as you leave) is the trip
-    when it starts within 15 minutes of it. A block with both times is the
-    same activity only when the two overlap by half or more: a "Phone call
-    10:00–10:10" must not swallow a 40-minute walk that began then.
+    `_trip_fit` decides, plus `claimed`: a stop that a block of yours named
+    (`name_stops_from_yours`, part -> event id) is that block.
     """
+    claimed = claimed or {}
     pairs = []
     for s in specs:
         si = _interval(s.start, s.end)
@@ -254,11 +290,11 @@ def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo
             ui = _interval(_parse(e.get("start_time"), zone), _parse(e.get("end_time"), zone))
             if ui is None:
                 continue
-            ratio = _overlap_ratio(si, ui)
-            open_ = not e.get("end_time")
-            near = open_ and abs(ui[0] - si[0]) <= MERGE_WINDOW
-            if ratio >= MERGE_OVERLAP or near:
-                pairs.append((ratio + (1.0 if near else 0.0), s.part, day, e))
+            score = _trip_fit(ui, si, not e.get("end_time"))
+            if claimed.get(s.part) == e.get("id"):
+                score = max(score or 0.0, _overlap_ratio(ui, si))
+            if score is not None:
+                pairs.append((score, s.part, day, e))
     pairs.sort(key=lambda p: -p[0])
     taken_specs, taken_users, out = set(), set(), {}
     for _, part, day, e in pairs:
@@ -342,6 +378,58 @@ def _trip_field(rec: dict, part: str) -> dict:
     return {"id": rec["id"], "part": part}
 
 
+def name_stops_from_yours(rec: dict[str, Any], events, tz: str) -> list[str]:
+    """A block of yours that is what a stop was names that stop; the ids of the stops it renamed.
+
+    Every block is an activity, and a stop is where one happened (trip
+    activities spec §3): Sauna logged 21:53–22:23 inside the 21:37–22:57 stop at
+    the sports club is that stop, named Sauna, the place kept as its detail. A
+    block fits the stop it lies mostly inside (`_stop_fit`) unless it fits the
+    whole trip better (`_trip_fit`): a Dog walk the length of the trip is the
+    trip. Each stop takes its best-fitting block. A stop you answered with an
+    activity keeps your answer. `_match` then pairs the stop with that block.
+    """
+    zone = ZoneInfo(tz)
+    trip = trip_of(rec)
+    done = [s for s in trip.stops if s.end is not None]
+    if not done:
+        return []
+    ti = _interval(trip.left_at, trip.back_at)
+    days = sorted({d.astimezone(zone).date().isoformat()
+                   for d in (trip.left_at, trip.back_at or done[-1].end)})
+    owned = {f["event_id"] for ref in (rec.get("blocks") or {}).values() for f in fragments(ref)}
+    best: dict[str, tuple[float, dict]] = {}
+    for _, e in _user_blocks(events, days, rec["id"], owned, zone):
+        if not e.get("name") or not e.get("end_time"):
+            continue
+        ui = _interval(_parse(e.get("start_time"), zone), _parse(e.get("end_time"), zone))
+        if ui is None:
+            continue
+        fits = [(score, s.id) for s in done if (score := _stop_fit(ui, (s.start, s.end))) is not None]
+        if not fits:
+            continue
+        score, sid = max(fits)
+        whole = _trip_fit(ui, ti, False)
+        if whole is not None and whole >= score:
+            continue
+        if sid not in best or score > best[sid][0]:
+            best[sid] = (score, e)
+    infos = rec.setdefault("stops", {})
+    renamed = []
+    for sid, (_, e) in best.items():
+        info = infos.setdefault(sid, {"status": "unnamed", "name": None, "place": None, "options": [],
+                                      "asked_at": None})
+        if info.get("from_block") == e["id"] and info.get("name") == e["name"]:
+            continue
+        name, place = info.get("name"), info.get("place")
+        if (info.get("answered") and not info.get("from_block") and name
+                and name_key(name) != name_key(place or "")):
+            continue                               # you answered with an activity: your answer stands
+        info.update(status="named", name=e["name"], place=place, answered=True, from_block=e["id"])
+        renamed.append(sid)
+    return renamed
+
+
 def _is_plan(e: dict, zone: ZoneInfo) -> bool:
     """A block you wrote before it began: scheduled, not reported."""
     if e.get("intent") == "plan":
@@ -370,7 +458,9 @@ def _merge(rec: dict, spec: BlockSpec, day: str, e: dict, previous: dict | None,
         stated = (current is not None and not _is_plan(e, zone) and field not in pinned
                   and (e.get(key) is None or e.get(key) in STATED)) or (current is not None and field in pinned)
         if stated:
-            if abs(current - value) > DISAGREE:
+            # A stop is where you were, so it runs longer than what you did there:
+            # a stop's times never disagree with yours.
+            if abs(current - value) > DISAGREE and not spec.part.startswith("stop:"):
                 disagree = {"field": field, "location_value": value.astimezone(zone).strftime("%H:%M")}
             continue
         if current is None or current != value:
@@ -489,7 +579,9 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
             blocks[part] = ref
     _rekey_legs({"blocks": blocks}, specs, events, zone)
     owned = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
-    matches = _match(specs, _user_blocks(events, days, rec["id"], owned, zone), zone)
+    claimed = {f"stop:{sid}": info["from_block"] for sid, info in (rec.get("stops") or {}).items()
+               if info.get("from_block")}
+    matches = _match(specs, _user_blocks(events, days, rec["id"], owned, zone), zone, claimed)
     by_event = {m["event_id"]: m for m in previous_merged.values()}
 
     # A pending part that left the plan goes before the new blocks are made; its

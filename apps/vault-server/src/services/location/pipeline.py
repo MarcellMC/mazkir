@@ -43,7 +43,7 @@ from src.services.location.model import TrackerEvent, Trip, safe_error
 from src.services.location.names import canonical, known_names, name_key, title_for
 from src.services.location.records import new_record, next_version
 from src.services.location.visits import earlier_visits
-from src.services.location.writer import apply_blocks, plan_blocks
+from src.services.location.writer import apply_blocks, name_stops_from_yours, plan_blocks
 from src.tracing_setup import get_tracer
 
 logger = logging.getLogger(__name__)
@@ -332,6 +332,10 @@ def _best_guess(guesses: list[Guess], history) -> Option | None:
 
 
 def _apply(rec: dict, deps: TripDeps, places) -> None:
+    # A block of yours that is what a stop was names it (trip activities spec §3):
+    # that stop is answered, so its question is withdrawn.
+    for sid in name_stops_from_yours(rec, deps.events, deps.tz):
+        deps.outbox.withdraw(question_key(rec["id"], sid))
     apply_blocks(rec, plan_blocks(rec, places), run_tool=deps.run_tool, events=deps.events, tz=deps.tz,
                  vault=deps.vault)
 

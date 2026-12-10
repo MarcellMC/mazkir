@@ -66,6 +66,29 @@ def _block_state(deps, ref: dict[str, Any] | None, cache: dict | None = None) ->
     return ("approved" if set(states) == {"approved"} else "pending"), first
 
 
+def _part_state(deps, rec: dict[str, Any], key: str, cache: dict) -> tuple[str | None, dict[str, Any]]:
+    """(state, event) of a part: its own block, or the block of yours it merged with.
+
+    A stop that is a block of yours (trip activities spec §3) has no block of its
+    own: it takes your block's state, pending while location filled something
+    into it that waits for ✓, and dismissed once you said ✕ (your block is put back).
+    """
+    ref = (rec.get("blocks") or {}).get(key)
+    if ref is not None and not ref.get("gone"):
+        return _block_state(deps, ref, cache)
+    m = (rec.get("merged") or {}).get(key)
+    if not m:
+        return _block_state(deps, ref, cache)
+    state, event = _block_state(deps, m, cache)
+    if state is None:
+        return None, {}
+    if m.get("rejected"):
+        return "dismissed", event
+    if state == "approved" and not m.get("confirmed") and (m.get("filled") or m.get("disagree")):
+        return "pending", event
+    return state, event
+
+
 MAP_MIN_POINTS = 2
 MAP_MAX_ACCURACY_M = 30
 
@@ -105,16 +128,17 @@ def _can_undo(rec: dict[str, Any], deps, now: dt.datetime) -> bool:
     return can_undo(rec, deps, now)
 
 
-def _trip_state(deps, blocks: dict[str, Any], cache: dict, name: str | None) -> str:
+def _trip_state(deps, rec: dict[str, Any], cache: dict, name: str | None) -> str:
     """The trip's state over ALL its part blocks (its own, legs, stops): a trip with legs has no block of its own.
 
     Dismissed when every block is (or its own block is); approved when every
     block not dismissed is approved; otherwise pending once it has a name.
     """
-    states = [_block_state(deps, ref, cache)[0] for ref in blocks.values()]
+    keys = {*(rec.get("blocks") or {}), *(rec.get("merged") or {})}
+    states = [_part_state(deps, rec, key, cache)[0] for key in keys]
     states = [s for s in states if s is not None]
     if states and (all(s == "dismissed" for s in states)
-                   or _block_state(deps, blocks.get("trip"), cache)[0] == "dismissed"):
+                   or _part_state(deps, rec, "trip", cache)[0] == "dismissed"):
         return "dismissed"
     live = [s for s in states if s != "dismissed"]
     if live and all(s == "approved" for s in live):
@@ -136,7 +160,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
 
     for stop in trip.stops:
         info = stops_info.get(stop.id) or {}
-        bstate, event = _block_state(deps, blocks.get(f"stop:{stop.id}"), cache)
+        bstate, event = _part_state(deps, rec, f"stop:{stop.id}", cache)
         name = info.get("name") or event.get("name")
         pause = bool(info.get("answered")) and not name and info.get("status") == "unnamed"
         if bstate == "dismissed":
@@ -170,7 +194,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
 
     parts.sort(key=lambda p: p[0])
     name = purpose.get("name")
-    state = _trip_state(deps, blocks, cache, name)
+    state = _trip_state(deps, rec, cache, name)
     distance = trip.distance_m or 0.0
     return {"id": rec["id"], "version": version_of(rec), "name": name, "state": state,
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),
