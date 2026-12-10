@@ -27,6 +27,7 @@ import { api, ApiError, type LocationPoint } from "../api/client.js";
 import type { LocationNotify } from "@mazkir/shared-types";
 import { sendRich } from "../bot-utils/send-rich.js";
 import { buildReceiptRich } from "../formatters/receipt-rich.js";
+import { cardScreen, screenForStop, sendTripScreen } from "../callbacks/trip-card.js";
 import { noteOpenQuestion } from "../state/open-question.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
@@ -71,11 +72,31 @@ async function ingest(ctx: Context, point: LocationPoint): Promise<void> {
   for (const item of notify) await deliver(ctx, item);
 }
 
+/** A question or the home message drawn as the trip card's own screen, with
+ *  its map (trip messages spec §1–2). False (send the receipt instead) with the
+ *  card off, for a notice or an item naming no trip, or when the card cannot be
+ *  had; then nothing was sent. */
+export async function deliverAsCard(ctx: Context, item: LocationNotify): Promise<boolean> {
+  if (!config.tripCard || !item.trip_id || item.kind === "notice") return false;
+  let card;
+  try {
+    card = await api.tripCard(item.trip_id);
+  } catch (err) {
+    logger.warn(
+      { event_type: "location_notify_card_failed", kind: item.kind, err_type: err instanceof Error ? err.name : typeof err },
+      "location_notify_card_failed",
+    );
+    return false;
+  }
+  await sendTripScreen(ctx, card, item.kind === "question" ? screenForStop(card, item.stop) : cardScreen(card));
+  return true;
+}
+
 /** Send one trip message, then acknowledge it. The open question is armed
  *  after the send: every send clears it (bot.ts, dropPerMessageHints). */
 async function deliver(ctx: Context, item: LocationNotify): Promise<void> {
   try {
-    await sendRich(ctx, buildReceiptRich(item.receipt));
+    if (!(await deliverAsCard(ctx, item))) await sendRich(ctx, buildReceiptRich(item.receipt));
   } catch (err) {
     logger.warn({ event_type: "location_notify_failed", kind: item.kind, err: String(err) }, "location_notify_failed");
     return;

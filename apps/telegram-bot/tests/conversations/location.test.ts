@@ -2,11 +2,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Api, Context } from "grammy";
 import type { Update, UserFromGetMe } from "grammy/types";
 
-const cfg = vi.hoisted(() => ({ locationIngest: true, authorizedUserId: 123 }));
+const cfg = vi.hoisted(() => ({ locationIngest: true, authorizedUserId: 123, tripCard: true, vaultTimezone: "Asia/Jerusalem" }));
 vi.mock("../../src/config.js", () => ({ config: cfg }));
 
-const api = vi.hoisted(() => ({ postLocationPoint: vi.fn(), ackLocationOutbox: vi.fn() }));
-const richMocks = vi.hoisted(() => ({ sendRich: vi.fn(), editRich: vi.fn() }));
+const api = vi.hoisted(() => ({
+  postLocationPoint: vi.fn(), ackLocationOutbox: vi.fn(), tripCard: vi.fn(), tripMap: vi.fn(),
+}));
+const richMocks = vi.hoisted(() => ({
+  sendRich: vi.fn(), editRich: vi.fn(), sendRichWithPhoto: vi.fn(), editRichWithPhoto: vi.fn(),
+}));
 vi.mock("../../src/bot-utils/send-rich.js", () => richMocks);
 vi.mock("../../src/api/client.js", () => {
   class ApiError extends Error {
@@ -184,6 +188,84 @@ describe("trip messages riding back on the response", () => {
     api.postLocationPoint.mockResolvedValue({ ok: true });
     await fire(edit(LOC));
     expect(richMocks.sendRich).not.toHaveBeenCalled();
+  });
+});
+
+describe("trip messages drawn as the trip card's screens, with the map", () => {
+  const RECEIPT = { turn_id: "1a2b3c4d", lines: [], undo: null, open_question: null, text: "receipt" };
+  const stop = (over: object = {}) => ({
+    id: "s1", kind: "stop", name: "Cafe", state: "pending", start: "2026-01-05T10:00:00+02:00",
+    end: "2026-01-05T11:00:00+02:00", depth: 1, guesses: ["Bakery"], places: [], open: false, ...over,
+  });
+  const CARD = {
+    id: "1a2b3c4d", version: 3, name: "Errand run", state: "pending", left: "2026-01-05T09:30:00+02:00",
+    back: "2026-01-05T12:00:00+02:00", open: false, km: 3.2, can_undo: false, has_map: true,
+    parts: [stop(), stop({ id: "s2", name: null, state: "asked", start: "2026-01-05T11:10:00+02:00", end: "2026-01-05T11:40:00+02:00" })],
+  };
+  const item = (over: object) => ({ id: "n1", kind: "question", receipt: RECEIPT, trip_id: "1a2b3c4d", stop: "s2", ...over });
+  const sentHtml = () => richMocks.sendRichWithPhoto.mock.calls[0]![1] as string;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetOpenQuestions();
+    cfg.locationIngest = true;
+    cfg.tripCard = true;
+    api.ackLocationOutbox.mockResolvedValue({ ok: true });
+    api.tripCard.mockResolvedValue(CARD);
+    api.tripMap.mockResolvedValue(Buffer.from("png"));
+    richMocks.sendRich.mockResolvedValue({ message_id: 50 });
+    richMocks.sendRichWithPhoto.mockResolvedValue({ message_id: 51 });
+  });
+
+  it("a question opens on its stop's screen, led by the stop map, and arms the typed answer", async () => {
+    const q = { ...RECEIPT, open_question: "📍 What's this? [trip 1a2b3c4d · stop s2]" };
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ receipt: q })] });
+    await fire(edit(LOC));
+    expect(api.tripCard).toHaveBeenCalledWith("1a2b3c4d");
+    expect(richMocks.sendRichWithPhoto).toHaveBeenCalledOnce();
+    expect(sentHtml()).toContain("What's this stop?");
+    expect(sentHtml()).toContain("Errand run ›");                       // the breadcrumbs
+    expect(api.tripMap).toHaveBeenCalledWith("1a2b3c4d", "stop", "s2", "light");
+    expect(richMocks.sendRich).not.toHaveBeenCalled();
+    expect(api.ackLocationOutbox).toHaveBeenCalledWith("n1");
+    expect(takeOpenQuestion(123)).toBe(q.open_question);
+  });
+
+  it("the message when you are home is the trip card", async () => {
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ kind: "arrival", stop: null })] });
+    await fire(edit(LOC));
+    expect(sentHtml()).toContain("✓ All right");
+    expect(api.tripMap).toHaveBeenCalledWith("1a2b3c4d", "trip", null, "light");
+    expect(api.ackLocationOutbox).toHaveBeenCalledWith("n1");
+  });
+
+  it("a question about a stop no longer on the card draws the card", async () => {
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ stop: "s9" })] });
+    await fire(edit(LOC));
+    expect(sentHtml()).toContain("✓ All right");
+    expect(sentHtml()).not.toContain("What's this stop?");
+  });
+
+  it("when the card cannot be had, the receipt goes instead, and the log has no coordinates", async () => {
+    api.tripCard.mockRejectedValue(new ApiError(500, "boom"));
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({})] });
+    await fire(edit(LOC));
+    expect(richMocks.sendRichWithPhoto).not.toHaveBeenCalled();
+    expect(richMocks.sendRich).toHaveBeenCalledOnce();
+    expect(api.ackLocationOutbox).toHaveBeenCalledWith("n1");
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ event_type: "location_notify_card_failed" }), "location_notify_card_failed");
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("32.08");
+  });
+
+  it("a notice, and anything with the trip card off, is the receipt", async () => {
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ kind: "notice", trip_id: null, stop: null })] });
+    await fire(edit(LOC));
+    cfg.tripCard = false;
+    api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ id: "n2" })] });
+    await fire(edit(LOC));
+    expect(api.tripCard).not.toHaveBeenCalled();
+    expect(richMocks.sendRich).toHaveBeenCalledTimes(2);
   });
 });
 

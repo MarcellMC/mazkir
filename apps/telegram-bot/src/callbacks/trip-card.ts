@@ -8,7 +8,7 @@ import {
   prevStopIndex,
 } from "../formatters/trip-screens-rich.js";
 import type { TripScreen } from "../formatters/trip-screens-rich.js";
-import { editRichWithPhoto } from "../bot-utils/send-rich.js";
+import { editRichWithPhoto, sendRichWithPhoto } from "../bot-utils/send-rich.js";
 import type { RichPhoto } from "../bot-utils/send-rich.js";
 import { getMapFileId, mapCacheKey } from "../state/map-file-ids.js";
 import { getMapTheme, setMapTheme } from "../state/map-theme.js";
@@ -240,7 +240,7 @@ interface Outcome {
   question?: string;
 }
 
-const cardScreen = (card: TripCard): TripScreen => ({
+export const cardScreen = (card: TripCard): TripScreen => ({
   html: tripCardRich(card, { hasMap: false }),
   map: card.has_map ? { view: "trip" } : null,
 });
@@ -326,6 +326,20 @@ async function photoFor(chatId: number | undefined, card: TripCard, map: TripScr
     logger.warn({ event_type: "trip_map_failed", err_type: errType(err) }, "trip_map_failed");
     return null;
   }
+}
+
+/** A trip screen sent as a new message, led by its map: the question at a stop
+ *  opens on the stop's screen and the message when you are home on the card
+ *  (trip messages spec §1–2). Taps on it then edit it in place, as on the card. */
+export async function sendTripScreen(ctx: Context, card: TripCard, screen: TripScreen): Promise<void> {
+  const html = screen.html.startsWith(IMG) ? screen.html.slice(IMG.length) : screen.html;
+  const photo = await photoFor(ctx.chat?.id, card, screen.map);
+  await sendRichWithPhoto(ctx, html, photo);
+}
+
+/** The stop screen for a stop id, or the card when that stop is gone (removed or merged meanwhile). */
+export function screenForStop(card: TripCard, stopId: string | null | undefined): TripScreen {
+  return stopById(stopId ?? undefined)(card);
 }
 
 async function draw(ctx: Context, out: Outcome): Promise<void> {

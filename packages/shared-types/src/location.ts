@@ -6,6 +6,10 @@ export interface LocationNotify {
   id: string;
   kind: "question" | "arrival" | "notice";
   receipt: Receipt;
+  /** The trip it is about (null for a notice), and for a question the stop:
+   *  the bot draws that trip card screen instead of the receipt. */
+  trip_id?: string | null;
+  stop?: string | null;
 }
 
 /** `POST /locations/points`. `notify` is present only with LOCATION_AWARENESS=on. */
