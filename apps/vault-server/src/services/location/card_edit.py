@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from src.services.location.card import near_place
 from src.services.location.edits import JOINED_TRIP, trip_of
 from src.services.location.model import safe_text
 from src.services.location.records import version_of
@@ -38,6 +39,7 @@ NO_PART = "That part is gone; here is the trip now"
 FAILED = "That edit could not be made"
 NEEDS_STOP = "That needs a stop"
 NEEDS_TRIP = "That is for the whole trip"
+NO_PLACE = "That place is not on the map here"
 NOTHING = {"ok": "Nothing to ✓ there yet: name it first", "no": "Nothing to ✕ there: remove the stop instead"}
 
 
@@ -124,8 +126,18 @@ def _edit_trip(op: str) -> Callable[[Tap], Done]:
     def run(tap: Tap) -> Done:
         args = dict(tap.args)
         params: dict[str, Any] = {"trip_id": tap.trip_id, "op": op}
+        fast: dict[str, Any] = {"card": True}
         if op in STOP_OPS:
             params["stop_id"] = _stop(tap)
+        if op == "name_stop" and "letter" in args:
+            # A map letter names the stop after that map place and learns it as yours, with its
+            # OSM id, as tapping a map option in the stop's question does (pipeline._answer).
+            stop = trip_of(tap.rec).stop(params["stop_id"])
+            found = near_place(tap.rt.deps, stop, str(args.pop("letter"))) if stop is not None else None
+            if found is None:
+                raise Refused(422, NO_PLACE)
+            args.update(name=found.name, place=found.name)
+            fast["osm"] = found.osm
         elif op == "name_trip":
             if tap.info is not None:
                 raise Refused(422, NEEDS_TRIP)
@@ -146,7 +158,7 @@ def _edit_trip(op: str) -> Callable[[Tap], Done]:
         elif op == "split_trip" and not args.get("at") and tap.info is not None:
             args["at"] = _stop(tap)    # split at this stop
         params.update(args)
-        params.update(_confidence=1.0, _reasoning="trip card", _fast={"card": True})
+        params.update(_confidence=1.0, _reasoning="trip card", _fast=fast)
         result = tap.agent.run_tool("edit_trip", params, source="trip_card")
         if not isinstance(result, dict) or "ok" not in result:
             raise Refused(500, FAILED)  # the handler raised; its text is not shown

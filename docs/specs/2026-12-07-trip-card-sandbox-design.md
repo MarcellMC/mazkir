@@ -92,7 +92,7 @@ Environment variables set by `up` (they override `.env` in both apps):
 | `VAULT_PATH`, `MAZKIR_SKILLS_DIR`, `MEDIA_PATH` | under `~/dev/mazkir-sandbox/memory/` | vault writes land in the copy |
 | `EVENTS_DATA_PATH`, `LOCATION_DATA_PATH`, `TIMELINE_DATA_PATH` | under `~/dev/mazkir-sandbox/data/` | `places.json`, `actions/` and `eval/` follow, since the server finds them from these |
 | `LOCATION_MAP_PATH` | `~/dev/mazkir-sandbox/data/map` | the hard-linked copy |
-| `LOCATION_MAP_MAX_AGE_DAYS` | `100000` | the sandbox never downloads the map; a newer `INDEX_VERSION` than the snapshot's still rebuilds it in the sandbox's own folder |
+| `LOCATION_MAP_MAX_AGE_DAYS` | `100000` | the sandbox downloads the map only when the snapshot has none; a newer `INDEX_VERSION` than the snapshot's still rebuilds it in the sandbox's own folder |
 | `LOGS_DIR`, `MAZKIR_AUDIT_LOG_PATH` | `~/dev/mazkir-sandbox/logs/…` | the live audit log and turn memory stay untouched |
 | `CODING_TASKS_DATA_PATH`, `MAZKIR_VAULT_REPO_PATH`, `AGENT_SESSIONS_ROOT` | under the snapshot | no coding sessions from the sandbox; the server also refuses `propose_coding_session` there |
 | `TELEGRAM_BOT_TOKEN` | the test token (both apps) | server notices and bot replies go to the test chat |

@@ -3662,7 +3662,8 @@ class AgentService:
                 if k not in ("trip_id", "op", "_confidence", "_reasoning", "_fast") and v is not None}
         try:
             result = edits.apply_edit(trip_id, op, args, rt.deps,
-                                      resolve=None if card_call else (lambda h: rt.handles.resolve(chat_id, h)))
+                                      resolve=None if card_call else (lambda h: rt.handles.resolve(chat_id, h)),
+                                      osm=(params.get("_fast") or {}).get("osm") if card_call else None)
         except KeyError as exc:
             msg = "search again" if exc.args and exc.args[0] == "search again" else "No such trip or stop"
             return err(ErrorCode.PATH_NOT_FOUND, msg, details={"trip_id": trip_id, "stop_id": args.get("stop_id")})

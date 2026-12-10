@@ -29,6 +29,46 @@ const all = (c: TripCard) => [
   splitScreen(c, 0), tripMenu(c), notRightScreen(c),
 ];
 
+/** The breadcrumbs at the top of a screen: the buttons' labels, then the bold step. */
+function pathOf(h: string): string[] {
+  const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>") + 8);
+  const steps = [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]!);
+  const here = /<b>([^<]*)<\/b>/.exec(t)?.[1];
+  return here ? [...steps, here] : steps;
+}
+
+describe("trip screen breadcrumbs", () => {
+  it("each screen starts with its path", () => {
+    const c = card();
+    expect(pathOf(stopScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe"]);
+    expect(pathOf(stopScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2"]);
+    expect(pathOf(nameScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2 ›", "Name"]);
+    expect(pathOf(timesScreen(c, 0, 0, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Times"]);
+    expect(pathOf(splitScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Split"]);
+    expect(pathOf(tripMenu(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Edit"]);
+    expect(pathOf(notRightScreen(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Not right"]);
+    expect(pathOf(stopScreen(c, 9).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Gone"]);
+    expect(pathOf(stopScreen(card({ name: null }), 0).html)).toEqual(["Mon 5 Jan ›", "Trip ›", "Cafe"]);
+  });
+  it("the trip step is the card and the stop step its screen, at the card's version", () => {
+    const h = nameScreen(card(), 1).html;
+    const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>"));
+    expect(cbs(t)).toEqual(["day:2026-01-05", "tc:abcdef12:3:bk", "tc:abcdef12:3:ed:s2"]);
+  });
+  it("a stop's screens address it by its id, so a tap still lands after the trip moves on", () => {
+    const c = card();
+    const ops = (h: string) => cbs(h).filter((d) => d.startsWith("tc:"));
+    for (const h of [stopScreen(c, 1).html, nameScreen(c, 1).html, timesScreen(c, 1, 0, 0).html, splitScreen(c, 1).html]) {
+      const scoped = ops(h).filter((d) => d.split(":").length > 4);
+      expect(scoped.length).toBeGreaterThan(0);
+      for (const d of scoped) expect(d.split(":")[4]).toBe("s2");
+    }
+  });
+  it("no screen keeps the old ↑ buttons", () => {
+    for (const s of all(card())) expect(s.html).not.toContain("↑");
+  });
+});
+
 describe("trip screens", () => {
   it("every callback is within 64 bytes and non-empty", () => {
     for (const s of all(card())) for (const d of cbs(s.html)) {
@@ -59,15 +99,15 @@ describe("trip screens", () => {
   });
   it("Just a pause only on the stop screen, with its explanation", () => {
     expect(stopScreen(card(), 0).html).toContain("Just a pause");
-    expect(stopScreen(card(), 0).html).toContain("tc:abcdef12:3:pz:p0");
+    expect(stopScreen(card(), 0).html).toContain("tc:abcdef12:3:pz:s1");
     for (const s of [nameScreen(card(), 0), timesScreen(card(), 0, 0, 0), splitScreen(card(), 0), tripMenu(card()), notRightScreen(card())])
       expect(s.html).not.toContain("Just a pause");
   });
   it("applies the R24 button rules", () => {
     const approved = card({ parts: [part({ state: "approved" }), part({ id: "s2" })] });
-    expect(stopScreen(approved, 0).html).not.toContain(":ok:p0");
+    expect(stopScreen(approved, 0).html).not.toContain(":ok:s1");
     expect(stopScreen(approved, 0).html).not.toContain("Join with previous");
-    expect(stopScreen(approved, 1).html).toContain(":jn:p1");
+    expect(stopScreen(approved, 1).html).toContain(":jn:s2");
     // "🏠 I was home from here" is gone (owner, 2026-12-09): the agent's end_trip_at stays.
     expect(stopScreen(approved, 0).html).not.toContain(":eh:");
     const open = card({ open: true, back: null, parts: [part(), part({ id: "s2", open: true })] });
@@ -75,10 +115,10 @@ describe("trip screens", () => {
   });
   it("offers ✓ Right only on a named pending stop", () => {
     const c = card({ parts: [part(), part({ id: "s2", name: null, state: "asked" }), part({ id: "s3", state: "pause" }), part({ id: "s4", name: null, state: "pending" })] });
-    expect(stopScreen(c, 0).html).toContain(":ok:p0");
-    expect(stopScreen(c, 1).html).not.toContain(":ok:p1");
-    expect(stopScreen(c, 2).html).not.toContain(":ok:p2");
-    expect(stopScreen(c, 3).html).not.toContain(":ok:p3");
+    expect(stopScreen(c, 0).html).toContain(":ok:s1");
+    expect(stopScreen(c, 1).html).not.toContain(":ok:s2");
+    expect(stopScreen(c, 2).html).not.toContain(":ok:s3");
+    expect(stopScreen(c, 3).html).not.toContain(":ok:s4");
   });
   it("the day crumb is DST-safe around the spring change", () => {
     expect(stopScreen(card({ left: "2026-03-27T03:10:00+03:00" }), 0).html).toContain('data="day:2026-03-27"');
@@ -87,22 +127,22 @@ describe("trip screens", () => {
   it("times: no noop buttons, draft clamped, save only when valid", () => {
     expect(timesScreen(card(), 0, 0, 0).html).not.toContain("noop");
     expect(timesScreen(card(), 0, 0, 0).html).not.toContain(":ts:");
-    expect(timesScreen(card(), 0, 178, 0).html).toContain(":tt:p0:180.0");
-    expect(timesScreen(card(), 0, 500, 900).html).toContain(":ts:p0:180.180");
+    expect(timesScreen(card(), 0, 178, 0).html).toContain(":tt:s1:180.0");
+    expect(timesScreen(card(), 0, 500, 900).html).toContain(":ts:s1:180.180");
     expect(timesScreen(card(), 0, 0, -60).html).not.toContain(":ts:");
   });
   it("name screen letters match the part's places in order", () => {
     const h = nameScreen(card(), 0).html;
     const ops = cbs(h).map((d) => d.split(":")[3]).filter((o) => /^p[a-e]$/.test(o!));
     expect(ops).toEqual(["pa", "pb"]);
-    expect(h).toContain(":a0:p0");
-    expect(h).toContain(":ty:p0");
+    expect(h).toContain(":a0:s1");
+    expect(h).toContain(":ty:s1");
   });
   it("times draft accumulates and saves", () => {
     const h = timesScreen(card(), 0, 5, 0).html;
-    expect(h).toContain("tc:abcdef12:3:tt:p0:10.0");
-    expect(h).toContain("tc:abcdef12:3:tt:p0:-10.0");
-    expect(h).toContain("tc:abcdef12:3:ts:p0:5.0");
+    expect(h).toContain("tc:abcdef12:3:tt:s1:10.0");
+    expect(h).toContain("tc:abcdef12:3:tt:s1:-10.0");
+    expect(h).toContain("tc:abcdef12:3:ts:s1:5.0");
     expect(h).not.toContain("💾");
   });
   it("no screen offers the whole trip's times (R25: the server has no op for them)", () => {
@@ -114,9 +154,9 @@ describe("trip screens", () => {
   });
   it("split offers quarter, half, three quarters rounded to 5 min", () => {
     const h = splitScreen(card(), 0).html;
-    expect(h).toContain(":sa:p0:15");
-    expect(h).toContain(":sa:p0:30");
-    expect(h).toContain(":sa:p0:45");
+    expect(h).toContain(":sa:s1:15");
+    expect(h).toContain(":sa:s1:30");
+    expect(h).toContain(":sa:s1:45");
   });
   it("trip menu has rename guesses, type, split, join, theme", () => {
     const h = tripMenu(card(), { hasNextTrip: true }).html;
@@ -151,10 +191,10 @@ describe("trip screens", () => {
     const leg = part({ id: "leg:s1-s2", kind: "leg", name: null });
     const c = card({ parts: [part(), leg, part({ id: "s2" })] });
     expect(prevStopIndex(c, 2)).toBe(0);
-    expect(stopScreen(c, 2).html).toContain(":jn:p2");
+    expect(stopScreen(c, 2).html).toContain(":jn:s2");
     const d = card({ parts: [part(), part({ id: "s2", state: "dismissed" }), part({ id: "s3" })] });
     expect(prevStopIndex(d, 2)).toBe(-1);
-    expect(stopScreen(d, 2).html).not.toContain(":jn:p2");
+    expect(stopScreen(d, 2).html).not.toContain(":jn:s3");
   });
   it("a leg gets no stop-only screen: no stop map, no stop buttons", () => {
     const c = card({ parts: [part(), part({ id: "leg:s1-s2", kind: "leg", name: null, state: "pending" })] });

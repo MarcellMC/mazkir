@@ -30,7 +30,8 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (
   you see come only from the snapshot.
 - **Data stays in the copy.** The vault, events, locations, logs and audit log all point into
   `~/dev/mazkir-sandbox/`. The map's finished files are hard-linked, not copied (never the live
-  updater's lock or its `.part` files), and the map is never downloaded there.
+  updater's lock, its `.part` files or a `partial.*` download). The map is downloaded there only
+  when the snapshot has none.
 - **No coding sessions.** The vault repo and session paths point into the copy, and the server
   refuses `propose_coding_session` in the sandbox: a session would branch from the live repos.
 - **The trip card is on.** The sandbox bot runs with `TRIP_CARD=on`, whatever the live `.env`
@@ -57,6 +58,17 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (
 
 Other commands: `env` prints the sandbox settings (never the token). `check [worktree]` runs the
 guards and exits non-zero if one fails. `--help` lists everything.
+
+## Trip messages without a live location
+
+The sandbox gets no live location, so Mazkir never asks about a stop there. Two sandbox-only
+commands in the test chat send the trip messages as they would arrive, from the copied data:
+
+- `/try_stop [YYYY-MM-DD]`: the question at a stop, for the newest trip with a stop from that day
+  back a week (an unnamed stop if it has one);
+- `/try_home [YYYY-MM-DD]`: the message when you get home, for the same trip.
+
+They exist only when `MAZKIR_SANDBOX=1`, and acknowledge nothing in the outbox.
 
 ## Things that have bitten us
 

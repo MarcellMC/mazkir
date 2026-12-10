@@ -122,11 +122,12 @@ cmd_snapshot() {
   rm -rf "$SB/data/map"
   if [ -d "$LIVE/data/map" ]; then
     # Hard links to the map's finished files only: never the updater's lock or a
-    # half-written *.part, which would tie the live server and the sandbox together.
+    # half-written *.part or partial.* download, which would tie the live server and the sandbox together.
     mkdir -p "$SB/data/map"
     local m
     for m in "$LIVE/data/map"/*.osm.pbf "$LIVE/data/map/index.sqlite" "$LIVE/data/map/ways.sqlite" \
              "$LIVE/data/map/meta.json"; do
+      case "$(basename "$m")" in partial.*) continue;; esac   # the updater's download in progress
       [ -f "$m" ] && ln "$m" "$SB/data/map/"
     done
   fi

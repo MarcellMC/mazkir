@@ -21,10 +21,21 @@ def near_places(deps, stop) -> list[tuple[str, str, float, float]]:
 
     The same list lettered the map's pins and the card's name buttons, so the two agree.
     """
+    return [(LETTERS[i], p.name, p.lat, p.lng) for i, p in enumerate(_named_near(deps, stop))]
+
+
+def _named_near(deps, stop) -> list:
     mapped = map_near(deps.map_index, stop.lat, stop.lng, 20, radius_m=90)
     named = [p for p in mapped if getattr(p, "group", None) == "place" and p.name
              and p.lat is not None and p.lng is not None]
-    return [(LETTERS[i], p.name, p.lat, p.lng) for i, p in enumerate(named[:5])]
+    return named[:5]
+
+
+def near_place(deps, stop, letter: str):
+    """The map place lettered `letter` (A–E, either case) at this stop, as `near_places` letters it; None if there is none."""
+    i = LETTERS.find(letter.upper()) if len(letter) == 1 else -1
+    named = _named_near(deps, stop) if i >= 0 else []
+    return named[i] if i < len(named) else None
 
 
 def _iso(ts: dt.datetime | None, zone: ZoneInfo) -> str | None:
@@ -128,11 +139,13 @@ def _can_undo(rec: dict[str, Any], deps, now: dt.datetime) -> bool:
     return can_undo(rec, deps, now)
 
 
-def _trip_state(deps, rec: dict[str, Any], cache: dict, name: str | None) -> str:
+def _trip_state(deps, rec: dict[str, Any], cache: dict, name: str | None, open_: bool) -> str:
     """The trip's state over ALL its part blocks (its own, legs, stops): a trip with legs has no block of its own.
 
     Dismissed when every block is (or its own block is); approved when every
-    block not dismissed is approved; otherwise pending once it has a name.
+    block not dismissed is approved, and the trip is over; otherwise pending
+    once it has a name. A trip still out is at most pending: what is left of it
+    has no block yet.
     """
     keys = {*(rec.get("blocks") or {}), *(rec.get("merged") or {})}
     states = [_part_state(deps, rec, key, cache)[0] for key in keys]
@@ -141,7 +154,7 @@ def _trip_state(deps, rec: dict[str, Any], cache: dict, name: str | None) -> str
                    or _part_state(deps, rec, "trip", cache)[0] == "dismissed"):
         return "dismissed"
     live = [s for s in states if s != "dismissed"]
-    if live and all(s == "approved" for s in live):
+    if live and all(s == "approved" for s in live) and not open_:
         return "approved"
     return "pending" if name else "asked"
 
@@ -194,7 +207,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
 
     parts.sort(key=lambda p: p[0])
     name = purpose.get("name")
-    state = _trip_state(deps, rec, cache, name)
+    state = _trip_state(deps, rec, cache, name, trip.back_at is None)
     distance = trip.distance_m or 0.0
     return {"id": rec["id"], "version": version_of(rec), "name": name, "state": state,
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),

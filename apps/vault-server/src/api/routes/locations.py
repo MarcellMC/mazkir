@@ -191,6 +191,8 @@ class CardEditArgs(BaseModel):
     name: str | None = Field(None, max_length=120)
     destination: str | None = Field(None, max_length=120)
     place: str | None = Field(None, max_length=120)
+    # A map letter on the stop's screen (name_stop only): the card looks it up and learns the place.
+    letter: str | None = Field(None, pattern=r"^[a-eA-E]$")
     start: str | None = Field(None, max_length=40)
     end: str | None = Field(None, max_length=40)
     at: str | None = Field(None, max_length=40)

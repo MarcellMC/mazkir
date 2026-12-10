@@ -2,6 +2,7 @@ import type { InputFile } from "grammy";
 import type { InputRichMessage } from "@grammyjs/types";
 import type { DailyBlock } from "@mazkir/shared-types";
 import { escapeHtml } from "./telegram.js";
+import { breadcrumbs, longDay } from "./breadcrumbs.js";
 
 /** Step sizes, largest first so the magnitudes align in columns with the
  *  biggest on the outside — chosen from on-device renders (spec §6.1). */
@@ -61,6 +62,7 @@ export function buildBlockEditRich(
   const length = ((toMinutes(end) - toMinutes(start)) + 1440) % 1440;
 
   const parts: string[] = [
+    breadcrumbs([{ label: longDay(date), data: `day:${date}` }, { label: block.title }]),
     `<h2>${escapeHtml(block.title)}</h2>`,
     `<p>${start} – ${end} · ${length}m · ${escapeHtml(block.source)}</p>`,
     "<table>" +
@@ -80,7 +82,6 @@ export function buildBlockEditRich(
         `adjsave:${date}:${block.id}:${startDelta}:${endDelta}`,
         "success",
       ) +
-      button("← back", `day:${date}`) +
     "</tg-button-row>",
     "<h3>this event</h3>",
     // Delete asks first: it removes the Google Calendar entry too, and a

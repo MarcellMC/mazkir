@@ -55,6 +55,14 @@ describe("save and back", () => {
     expect(html).toContain('data="adjsave:2026-09-10:e1:-15:30"');
   });
 
+  it("starts with its breadcrumbs, day / block, and has no ← back button", () => {
+    const html = buildBlockEditRich(block, "2026-09-10", 0, 0).html!;
+    const first = html.slice(0, html.indexOf("</table>"));
+    expect(first).toContain('<tg-button type="callback_data" data="day:2026-09-10">Thu 10 Sep ›</tg-button>');
+    expect(first).toContain("<b>Standup</b>");
+    expect(html).not.toContain("← back");
+  });
+
   it("goes back to the day it came from", () => {
     const html = buildBlockEditRich(block, "2026-09-10", 0, 0).html!;
     expect(html).toContain('data="day:2026-09-10"');

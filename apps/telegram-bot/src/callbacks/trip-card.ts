@@ -8,7 +8,7 @@ import {
   prevStopIndex,
 } from "../formatters/trip-screens-rich.js";
 import type { TripScreen } from "../formatters/trip-screens-rich.js";
-import { editRichWithPhoto } from "../bot-utils/send-rich.js";
+import { editRichWithPhoto, sendRichWithPhoto } from "../bot-utils/send-rich.js";
 import type { RichPhoto } from "../bot-utils/send-rich.js";
 import { getMapFileId, mapCacheKey } from "../state/map-file-ids.js";
 import { getMapTheme, setMapTheme } from "../state/map-theme.js";
@@ -41,6 +41,7 @@ const TYPE_IT = "Type what it was — your next message is the answer.";
 const NO_CHOICE = "That choice is gone; here is the trip now";
 const NO_NEXT = "No later trip to join";
 const NOT_A_STOP = "That is a leg, not a stop";
+const PART_GONE = "That part is gone; here is the trip now";
 const NO_CHANGE = "No change";
 const BACKWARDS = "The end must be after the start";
 const IMG = '<img src="tg://photo?id=map"/>';
@@ -184,7 +185,8 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
   const letter = /^p([a-e])$/.exec(op);
   if (letter) {
     const place = p?.places.find((pl) => pl.letter.toLowerCase() === letter[1]);
-    return place ? send(client, id, { version, op: "name_stop", part: part!, args: { name: place.label } }, p!.id) : missing;
+    // The server looks the letter up, names the stop and learns the place (with its map id).
+    return place ? send(client, id, { version, op: "name_stop", part: part!, args: { letter: letter[1] } }, p!.id) : missing;
   }
 
   if (op === "ts") {
@@ -239,7 +241,7 @@ interface Outcome {
   question?: string;
 }
 
-const cardScreen = (card: TripCard): TripScreen => ({
+export const cardScreen = (card: TripCard): TripScreen => ({
   html: tripCardRich(card, { hasMap: false }),
   map: card.has_map ? { view: "trip" } : null,
 });
@@ -250,7 +252,24 @@ const stopById = (id: string | undefined) => (card: TripCard): TripScreen => {
   return i >= 0 ? stopScreen(card, i) : cardScreen(card);
 };
 
-async function handle(chatId: number | undefined, tap: TripTap): Promise<Outcome> {
+const STOP_ID = /^s\d{1,7}$/;
+
+/** A tap from a stop's own screen names the stop by id (`stopTok`): re-read the
+ *  card and address that stop by its index now, at the current version. Leaving
+ *  the stop bumps the version, and a question answered after walking on must
+ *  still land (owner's main flow; final review). `gone` when the stop is not on
+ *  the card any more (removed, merged, or the trip joined into another). */
+async function rebase(tap: TripTap): Promise<{ tap: TripTap } | { gone: TripCard }> {
+  if (!tap.part || !STOP_ID.test(tap.part)) return { tap };
+  const card = await api.tripCard(tap.id);
+  const i = card.id.slice(0, 8) === tap.id ? card.parts.findIndex((p) => p.id === tap.part && p.kind === "stop") : -1;
+  return i < 0 ? { gone: card } : { tap: { ...tap, version: card.version, part: `p${i}` } };
+}
+
+async function handle(chatId: number | undefined, drawnTap: TripTap): Promise<Outcome> {
+  const based = await rebase(drawnTap);
+  if ("gone" in based) return { card: based.gone, draw: cardScreen, toast: PART_GONE };
+  const tap = based.tap;
   const { op, part: tok, arg } = tap;
   const i = partIndex(tok);
 
@@ -325,6 +344,20 @@ async function photoFor(chatId: number | undefined, card: TripCard, map: TripScr
     logger.warn({ event_type: "trip_map_failed", err_type: errType(err) }, "trip_map_failed");
     return null;
   }
+}
+
+/** A trip screen sent as a new message, led by its map: the question at a stop
+ *  opens on the stop's screen and the message when you are home on the card
+ *  (trip messages spec §1–2). Taps on it then edit it in place, as on the card. */
+export async function sendTripScreen(ctx: Context, card: TripCard, screen: TripScreen): Promise<void> {
+  const html = screen.html.startsWith(IMG) ? screen.html.slice(IMG.length) : screen.html;
+  const photo = await photoFor(ctx.chat?.id, card, screen.map);
+  await sendRichWithPhoto(ctx, html, photo);
+}
+
+/** The stop screen for a stop id, or the card when that stop is gone (removed or merged meanwhile). */
+export function screenForStop(card: TripCard, stopId: string | null | undefined): TripScreen {
+  return stopById(stopId ?? undefined)(card);
 }
 
 async function draw(ctx: Context, out: Outcome): Promise<void> {

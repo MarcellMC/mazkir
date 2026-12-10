@@ -132,6 +132,36 @@ def audit_rows(tmp_path):
 
 # --- edit_trip through the agent's own executor ---------------------------------
 
+def _map_at_s1(monkeypatch, deps, *labels):
+    """The map around s1 holds these named places, lettered A, B… in this order."""
+    from src.services.location.map_lookup import MapPlace
+
+    stop = trip_of(deps.records.get(TRIP)).stop("s1")
+    found = [MapPlace(f"node/{40 + k}", "place", "cafe", label, label, None, 10.0 * (k + 1),
+                      lat=stop.lat, lng=stop.lng) for k, label in enumerate(labels)]
+    monkeypatch.setattr(card_mod, "map_near", lambda *a, **k: found)
+
+
+def test_a_map_letter_names_the_stop_and_learns_the_place(env, monkeypatch):
+    client, deps = env
+    _map_at_s1(monkeypatch, deps, "Corner cafe", "Park kiosk")
+    r = edit(client, version(deps), "name_stop", "s1", letter="b")
+    assert r.status_code == 200, r.text
+    assert part(r.json()["card"], "s1")["name"] == "Park kiosk"
+    learned = [p for p in load_places(deps.places_path) if p.name == "Park kiosk"]
+    assert [p.osm for p in learned] == ["node/41"]          # the map place it came from
+
+
+def test_an_unknown_map_letter_is_refused(env, monkeypatch):
+    client, deps = env
+    _map_at_s1(monkeypatch, deps, "Corner cafe", "Park kiosk")
+    before = version(deps)
+    r = edit(client, before, "name_stop", "s1", letter="e")
+    assert r.status_code == 422 and "not on the map" in r.text
+    assert version(deps) == before
+    assert not [p for p in load_places(deps.places_path) if p.name in ("Corner cafe", "Park kiosk")]
+
+
 def test_name_stop_goes_through_run_tool(env, tmp_path):
     client, deps = env
     asked = len(deps.claude.calls)            # the fixture's own stops asked the location model

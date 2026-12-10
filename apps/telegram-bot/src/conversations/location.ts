@@ -27,6 +27,7 @@ import { api, ApiError, type LocationPoint } from "../api/client.js";
 import type { LocationNotify } from "@mazkir/shared-types";
 import { sendRich } from "../bot-utils/send-rich.js";
 import { buildReceiptRich } from "../formatters/receipt-rich.js";
+import { cardScreen, screenForStop, sendTripScreen } from "../callbacks/trip-card.js";
 import { noteOpenQuestion } from "../state/open-question.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
@@ -71,17 +72,48 @@ async function ingest(ctx: Context, point: LocationPoint): Promise<void> {
   for (const item of notify) await deliver(ctx, item);
 }
 
-/** Send one trip message, then acknowledge it. The open question is armed
- *  after the send: every send clears it (bot.ts, dropPerMessageHints). */
-async function deliver(ctx: Context, item: LocationNotify): Promise<void> {
+/** What `deliverAsCard` drew: nothing (send the receipt instead), or a screen
+ *  that does or does not visibly ask something. */
+type Drawn = { sent: false } | { sent: true; asks: boolean };
+
+/** A question or the home message drawn as the trip card's own screen, with
+ *  its map (trip messages spec §1–2). Not sent (send the receipt instead) with
+ *  the card off, for a notice or an item naming no trip, or when the card
+ *  cannot be had. `asks`: the drawn screen shows a question for the typed
+ *  answer — the stop's "What's this stop?", or an unnamed trip's "What was
+ *  this trip?" — so the receipt's open question may be armed (final review). */
+export async function deliverAsCard(ctx: Context, item: LocationNotify): Promise<Drawn> {
+  if (!config.tripCard || !item.trip_id || item.kind === "notice") return { sent: false };
+  let card;
   try {
-    await sendRich(ctx, buildReceiptRich(item.receipt));
+    card = await api.tripCard(item.trip_id);
+  } catch (err) {
+    logger.warn(
+      { event_type: "location_notify_card_failed", kind: item.kind, err_type: err instanceof Error ? err.name : typeof err },
+      "location_notify_card_failed",
+    );
+    return { sent: false };
+  }
+  const stop = item.kind === "question" ? card.parts.find((p) => p.id === item.stop && p.kind === "stop") : undefined;
+  await sendTripScreen(ctx, card, item.kind === "question" ? screenForStop(card, item.stop) : cardScreen(card));
+  return { sent: true, asks: stop ? stop.state === "asked" : item.kind === "arrival" && card.state === "asked" };
+}
+
+/** Send one trip message, then acknowledge it. The open question is armed
+ *  after the send (every send clears it: bot.ts, dropPerMessageHints), and
+ *  only when what was sent shows the question. */
+async function deliver(ctx: Context, item: LocationNotify): Promise<void> {
+  let drawn: Drawn;
+  try {
+    drawn = await deliverAsCard(ctx, item);
+    if (!drawn.sent) await sendRich(ctx, buildReceiptRich(item.receipt));
   } catch (err) {
     logger.warn({ event_type: "location_notify_failed", kind: item.kind, err: String(err) }, "location_notify_failed");
     return;
   }
   const chatId = ctx.chat?.id;
-  if (item.receipt.open_question && chatId !== undefined) noteOpenQuestion(chatId, item.receipt.open_question);
+  const asks = !drawn.sent || drawn.asks;
+  if (asks && item.receipt.open_question && chatId !== undefined) noteOpenQuestion(chatId, item.receipt.open_question);
   try {
     await api.ackLocationOutbox(item.id);
   } catch (err) {
