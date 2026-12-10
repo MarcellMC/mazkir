@@ -218,3 +218,23 @@ def test_a_block_you_log_after_the_trip_finds_its_stop(tmp_path):              #
     assert version_of(rec) > version
     assert rt.your_block_written(start, end) == []                # nothing new: no rewrite, no bump
     assert rt.your_block_written(t(14, 10, 0), t(14, 11, 0)) == []  # no trip then
+
+
+def test_a_block_looks_only_at_its_days_trips_and_the_night_before(tmp_path, monkeypatch):
+    from src.services.location.model import Leg, Trip
+    from src.services.location.records import new_record
+
+    deps, _ = make_deps(tmp_path)
+    rt = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    for tid, left, back in (("aaaaaaaa", t(11, 10, 0), t(11, 11, 0)),       # two days before: never opened
+                            ("bbbbbbbb", t(12, 23, 0), t(13, 1, 0)),        # the night before, into the 13th
+                            ("cccccccc", t(13, 0, 30), t(13, 0, 50))):      # the 13th
+        rec = new_record(Trip(tid, "home", left, "location", legs=[Leg(left, back)], back_at=back))
+        rec["closed"] = True
+        deps.records.save(rec)
+    opened = []
+    real_get = deps.records.get
+    monkeypatch.setattr(deps.records, "get", lambda tid: opened.append(tid) or real_get(tid))
+    monkeypatch.setattr(deps.records, "all", lambda: (_ for _ in ()).throw(AssertionError("read every trip")))
+    rt.your_block_written(t(13, 0, 20), t(13, 0, 40))
+    assert sorted(opened) == ["bbbbbbbb", "cccccccc"]

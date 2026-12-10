@@ -104,6 +104,8 @@ class TripRecords:
         self.dir = Path(root) / "trips"
         self._lock = threading.RLock()
         self._trip_locks: dict[str, TripLock] = {}
+        # id -> ((mtime_ns, size) of its file when read, when the trip left): `left_on`'s index.
+        self._left: dict[str, tuple[tuple[int, int], dt.datetime | None]] = {}
 
     def held_here(self, trip_id: str) -> bool:
         """Whether the calling thread holds this trip's lock."""
@@ -160,6 +162,39 @@ class TripRecords:
             except (OSError, ValueError):
                 continue
         return out
+
+    def left_on(self, dates: set[dt.date], tz: str) -> list[str]:
+        """The ids of the trips that left on any of `dates` (local calendar days), sorted.
+
+        Lists the folder but re-reads only the files changed since the last call
+        (every file once after a restart), so a block of yours looks at its own
+        day's trips without opening every trip there is.
+        """
+        from src.services.location.edits import trip_of
+
+        zone = ZoneInfo(tz)
+        if not self.dir.exists():
+            return []
+        with self._lock:
+            seen = set()
+            for path in self.dir.glob("*.json"):
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                tid, stamp = path.stem, (st.st_mtime_ns, st.st_size)
+                seen.add(tid)
+                cached = self._left.get(tid)
+                if cached is None or cached[0] != stamp:
+                    try:
+                        left = trip_of(json.loads(path.read_text(encoding="utf-8"))).left_at
+                    except Exception:            # a torn or foreign file: no date, never a match
+                        left = None
+                    self._left[tid] = (stamp, left)
+            for tid in set(self._left) - seen:
+                del self._left[tid]
+            return sorted(tid for tid, (_, left) in self._left.items()
+                          if left is not None and left.astimezone(zone).date() in dates)
 
     def open_ids(self) -> list[str]:
         return [r["id"] for r in self.all() if not r.get("closed")]
