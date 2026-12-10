@@ -355,21 +355,6 @@ describe("trip card taps", () => {
     expect(api.tripEdit).not.toHaveBeenCalled();
   });
 
-  it("jb names the trip after the block of yours drawn at that index", async () => {
-    const yours = [{ name: "Sauna", start: "2026-01-05T09:40:00+02:00", end: "2026-01-05T10:10:00+02:00" }];
-    api.tripCard.mockResolvedValue(card({ your_blocks: yours }));
-    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: null });
-    await fire("tc:abcdef12:3:jb:trip:0");
-    expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", { version: 3, op: "name_trip", part: "trip", args: { name: "Sauna" } });
-  });
-
-  it("jb on a changed trip sends nothing", async () => {
-    const yours = [{ name: "Sauna", start: "2026-01-05T09:40:00+02:00", end: "2026-01-05T10:10:00+02:00" }];
-    api.tripCard.mockResolvedValue(card({ version: 9, your_blocks: yours }));
-    await fire("tc:abcdef12:3:jb:trip:0");
-    expect(api.tripEdit).not.toHaveBeenCalled();
-  });
-
   it("an old part index never opens a screen on a changed trip", async () => {
     api.tripCard.mockResolvedValue(card({ version: 9 }));
     const ctx = await fire("tc:abcdef12:3:ed:p1");

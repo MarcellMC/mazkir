@@ -77,7 +77,7 @@ const DIRECT: Record<string, string> = {
   pz: "pause", un: "undo", st: "split_trip",
 };
 /** Edits whose arguments are read from the card at the tap's version. */
-const FROM_CARD = /^(a\d|p[a-e]|ts|sa|jn|jb)$/;
+const FROM_CARD = /^(a\d|p[a-e]|ts|sa|jn)$/;
 const NAV = new Set(["ed", "nm", "tt", "sp", "tm", "nr", "bk", "th"]);
 
 export function isTripEdit(op: string): boolean {
@@ -205,12 +205,6 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
     if (!p || !Number.isInteger(m) || m <= 0) return missing;
     // The server names the halves `<id>a` and `<id>b`; the first is the one to show.
     return send(client, id, { version, op: "split_stop", part: part!, args: { at: shiftIso(p.start, m) } }, `${p.id}a`);
-  }
-
-  if (op === "jb") {
-    // Naming the trip after a block of yours is what makes the trip take it (writer._match).
-    const b = tok === "trip" ? card.your_blocks?.[Number(arg)] : undefined;
-    return b ? send(client, id, { version, op: "name_trip", part: "trip", args: { name: b.name } }) : missing;
   }
 
   // jn

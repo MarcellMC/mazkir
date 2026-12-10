@@ -143,14 +143,6 @@ describe("trip screens", () => {
     expect(tripMenu(card({ open: true, back: null }), { hasNextTrip: true }).html).not.toContain(":jn:trip");
     expect(tripMenu(card(), { hasNextTrip: true }).html).toContain(":jn:trip");
   });
-  it("offers Join with each block of yours the trip did not take (Sauna, 6 Dec)", () => {
-    const yours = [{ name: "Sauna", start: "2026-01-05T09:40:00+02:00", end: "2026-01-05T10:10:00+02:00" }];
-    const h = tripMenu(card({ your_blocks: yours })).html;
-    expect(h).toContain(">⇄ Join with Sauna<");
-    expect(h).toContain(":jb:trip:0");
-    expect(tripMenu(card({ your_blocks: [] })).html).not.toContain(":jb:");
-    expect(tripMenu(card()).html).not.toContain(":jb:");
-  });
   it("logical day ends at 05:00 and is DST-safe (used to find the next trip)", () => {
     expect(logicalDay("2026-03-27T05:10:00+03:00")).toBe("2026-03-27");
     expect(logicalDay("2026-03-27T04:50:00+03:00")).toBe("2026-03-26");

@@ -16,8 +16,6 @@
  *                 only when that stop is not ✕'d: merge_stops needs neighbours)
  *   jn  trip      join the trip with the next trip (offered only on a closed
  *                 trip with a closed trip after it: tripMenu's hasNextTrip)
- *   jb  trip arg <k>   join with card.your_blocks[k]: name the trip after it,
- *                 so the trip takes that block of yours
  *
  *  Every op on a `p<i>` above except ok/no/rs is stop-only: no screen draws it
  *  for a leg, and a leg has no stop screen or stop map.
@@ -289,8 +287,6 @@ export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): 
     html += "<p><b>Split trip at a stop</b> <i>(the trip ends there; a new one starts after it)</i></p>";
     html += table(live.slice(0, 12).map(({ p, i }) => [btn(card, `${stopNo(card, i).n} · ${hm(p.start)}–${hm(p.end)}`, "st", `p${i}`)]));
   }
-  const yours = (card.your_blocks ?? []).map((b, k) => [btn(card, escapeHtml(`⇄ Join with ${b.name}`.slice(0, 40)), "jb", "trip", String(k))]);
-  if (yours.length) html += table(yours);
   html += table([[
     ...(!card.open && card.back && opts.hasNextTrip ? [btn(card, "⇄ Join with next trip", "jn", "trip")] : []),
     btn(card, "◐", "th", "trip"),
