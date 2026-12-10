@@ -115,6 +115,7 @@ def test_snapshot_copies_and_excludes(world):
         "data/map/meta.json": "{}",
         "data/map/.update.lock": "",
         "data/map/index.sqlite.part": "half",
+        "data/map/partial.region-latest.osm.pbf": "half a download",
         "data/events/e.json": "[]",
         "data/places.json": "{}",
         "data/logs/tool-calls.jsonl": "live log",
