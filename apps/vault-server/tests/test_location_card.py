@@ -137,6 +137,21 @@ def test_dismissed_stop_kept_and_marked(tmp_path):
     assert p["state"] == "dismissed" and p["name"] == "Cafe"
 
 
+def test_an_open_trip_is_never_approved(tmp_path):
+    """While you are out, ✕ on the leg you are on and ✓ on every stop is not the trip approved."""
+    from src.services.location.edits import trip_of
+
+    deps, _ = make_deps(tmp_path)
+    for back in (False, True):
+        rec = build(deps, back=back)
+        rec["purpose"] = {"name": "Errand"}
+        for st in trip_of(rec).stops:
+            rec["stops"][st.id] = {"status": "named", "name": f"Spot {st.id}", "place": None}
+            block(deps, rec, f"stop:{st.id}", f"Spot {st.id}", st.start, st.end, state="approved")
+        block(deps, rec, "leg:s2-home", "Walk", t(13, 10, 40), t(13, 10, 50), state="dismissed")
+        assert card(rec, deps)["state"] == ("approved" if back else "pending")
+
+
 def test_open_trip_has_null_back(tmp_path):
     deps, _ = make_deps(tmp_path)
     out = card(build(deps, back=False), deps)
