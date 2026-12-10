@@ -34,16 +34,16 @@ from src.services.fast_lane.places import (PAUSE_KIND, add_pause_spot, learn_pla
 from src.services.geo import haversine_m
 from src.services.location.context import gather_context
 from src.services.location.decide import Decision, Option, decide
-from src.services.location.edits import _settle_legs, absorb_added, trip_of, window_end
+from src.services.location.edits import _settle_legs, absorb_added, ended_at, trip_of, window_end
 from src.services.location.guess import Guess, describe_trip, guess
 from src.services.location.history import load_confirmed, score_history
 from src.services.location.map_lookup import map_area, map_near, street_named
 from src.services.location.messages import arrival_receipt, question_receipt
 from src.services.location.model import TrackerEvent, Trip, safe_error
 from src.services.location.names import canonical, known_names, name_key, title_for
-from src.services.location.records import new_record
+from src.services.location.records import new_record, next_version
 from src.services.location.visits import earlier_visits
-from src.services.location.writer import apply_blocks, plan_blocks
+from src.services.location.writer import apply_blocks, name_stops_from_yours, plan_blocks
 from src.tracing_setup import get_tracer
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,9 @@ class TripDeps:
     map_index: Path | None = None      # the local map copy (map spec); None: no map, stops asked as before
     raw_dir: Path | None = None        # data/locations/raw: the points an edit's stop centre comes from
     calendar: Any = None               # CalendarService: an edit cancels the Google entry of a block it drops
+    # The runtime's tracker letting its open trip go at a stop (end_trip_at at the stop you are at):
+    # (tracker trip id, tracker stop id, record id) -> done. None: no tracker.
+    end_trip_in_stay: Callable[[str, str, str], bool] | None = None
 
 
 def _places(deps: TripDeps):
@@ -329,6 +332,10 @@ def _best_guess(guesses: list[Guess], history) -> Option | None:
 
 
 def _apply(rec: dict, deps: TripDeps, places) -> None:
+    # A block of yours that is what a stop was names it (trip activities spec §3):
+    # that stop is answered, so its question is withdrawn.
+    for sid in name_stops_from_yours(rec, deps.events, deps.tz):
+        deps.outbox.withdraw(question_key(rec["id"], sid))
     apply_blocks(rec, plan_blocks(rec, places), run_tool=deps.run_tool, events=deps.events, tz=deps.tz,
                  vault=deps.vault)
 
@@ -371,6 +378,18 @@ def _handle(ev: TrackerEvent, deps: TripDeps) -> None:
             rec["trip"] = ev.trip.to_dict()
             deps.records.save(rec)
             _log(deps, ev.kind, rec, ev.stop_id, extra={"skipped": "joined into another trip"})
+            return
+        end = ended_at(rec) if rec is not None else None
+        if end is not None and ev.ts >= end:
+            # You ended the trip at a stop (end_trip_at): what the tracker saw from
+            # there on is a stay, not this trip. Its trip is kept current; the
+            # overlay keeps the record to its part, and nothing is asked or written.
+            last = rec.get("last_event_ts")
+            if not last or ev.ts >= dt.datetime.fromisoformat(last):
+                rec["trip"] = ev.trip.to_dict()
+                rec["last_event_ts"] = ev.ts.isoformat()
+                deps.records.save(rec)
+            _log(deps, ev.kind, rec, ev.stop_id, extra={"skipped": "after the trip's end"})
             return
         _handle_on(rec, ev, deps)
 
@@ -428,6 +447,9 @@ def _handle_on(rec: dict | None, ev: TrackerEvent, deps: TripDeps) -> None:
     if ev.kind != "BACK_HOME":
         _name_from_your_block(rec, deps)
     _refresh_arrival(rec, deps)
+    # A stop begun or ended, the trip home: its parts (and their order) changed,
+    # so a card drawn before must not address them by index (ruling R17).
+    next_version(rec)
     deps.records.save(rec)
 
 
@@ -533,6 +555,7 @@ def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str |
     _settle_legs(rec, deps, places)
     _apply(rec, deps, places)
     _refresh_arrival(rec, deps)
+    next_version(rec)                  # a name, a pause: the trip card changed
     deps.records.save(rec)
     _log(deps, "ANSWER", rec, stop_id, extra={"answer": purpose, "pause": pause, "place": place})
     out = {"record": rec, "conflict": conflict}

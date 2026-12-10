@@ -343,3 +343,21 @@ def test_the_span_never_carries_an_error_message(tmp_path, monkeypatch):   # pro
         handle_event(events_for(loop_with_a_stop())[0], deps)
     text = repr([(s.status.description, [e.attributes for e in s.events]) for s in exporter.get_finished_spans()])
     assert "32.08" not in text and "RuntimeError" in text
+
+
+def test_your_block_at_a_stop_names_it_and_it_is_not_asked_again(tmp_path):   # 6 Dec Sauna
+    import datetime as dt
+    from src.services.location.edits import trip_of
+    from tests.location_fixtures import ZONE
+
+    deps, clock = make_deps(tmp_path)
+    evs = events_for(loop_with_a_stop())
+    rec = run(deps, clock, evs[:2])                       # LEFT, STOPPED: the stop is asked about
+    s = trip_of(rec).stops[0]
+    local = lambda ts: ts.astimezone(ZONE).strftime("%Y-%m-%dT%H:%M:%S")
+    deps.events.create_event(date="2026-11-13", name="Coffee", start_time=local(s.start + dt.timedelta(minutes=1)),
+                             end_time=local(s.start + dt.timedelta(minutes=5)))
+    rec = run(deps, clock, evs[2:])                       # left the stop, then home
+    info = rec["stops"]["s1"]
+    assert (info["name"], info["status"]) == ("Coffee", "named") and "stop:s1" in rec["merged"]
+    assert "stop:s1" not in rec["blocks"]

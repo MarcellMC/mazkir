@@ -5,6 +5,7 @@ describe("config", () => {
   const originalUserId = process.env.AUTHORIZED_USER_ID;
   const originalTimezone = process.env.VAULT_TIMEZONE;
   const originalStream = process.env.STREAM_RESPONSES;
+  const originalTripCard = process.env.TRIP_CARD;
 
   beforeEach(() => {
     vi.resetModules();
@@ -24,6 +25,7 @@ describe("config", () => {
     restore("AUTHORIZED_USER_ID", originalUserId);
     restore("VAULT_TIMEZONE", originalTimezone);
     restore("STREAM_RESPONSES", originalStream);
+    restore("TRIP_CARD", originalTripCard);
   });
 
   it("falls back to Asia/Jerusalem when VAULT_TIMEZONE is unset", async () => {
@@ -53,5 +55,19 @@ describe("config", () => {
     process.env.STREAM_RESPONSES = "false";
     const { config } = await import("../src/config.js");
     expect(config.streamResponses).toBe(false);
+  });
+
+  it("draws the trip card by default when TRIP_CARD is unset (owner, 2026-12-10)", async () => {
+    delete process.env.TRIP_CARD;
+    const { config } = await import("../src/config.js");
+    expect(config.tripCard).toBe(true);
+  });
+
+  it("turns the trip card off only for an explicit TRIP_CARD=off", async () => {
+    process.env.TRIP_CARD = "off";
+    expect((await import("../src/config.js")).config.tripCard).toBe(false);
+    vi.resetModules();
+    process.env.TRIP_CARD = "on";
+    expect((await import("../src/config.js")).config.tripCard).toBe(true);
   });
 });

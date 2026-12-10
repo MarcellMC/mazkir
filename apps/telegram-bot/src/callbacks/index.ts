@@ -6,7 +6,7 @@ import { buildHabitsRich } from "../formatters/habits-rich.js";
 import { buildGoalsRich, buildGoalDetailRich } from "../formatters/goals-rich.js";
 import { markActiveSpanError } from "../tracing-utils.js";
 import { sendRich, editRich } from "../bot-utils/send-rich.js";
-import { buildDayRich } from "../formatters/day-rich.js";
+import { renderDay } from "../bot-utils/day-view.js";
 import { buildNavKeyboard } from "../keyboards/nav.js";
 import { logger } from "../logger.js";
 import {
@@ -18,6 +18,9 @@ import { stripSuppressedProposals } from "../state/dismissed-proposals.js";
 import { dayActionHandlers } from "./day-actions.js";
 import { receiptHandlers } from "./receipt.js";
 import { tripHandlers } from "./trip.js";
+import { tripCardHandlers } from "./trip-card.js";
+import { tripDayHandlers } from "./trip-day.js";
+import { config } from "../config.js";
 
 export const callbackHandlers = new Composer();
 
@@ -29,6 +32,11 @@ callbackHandlers.use(dayActionHandlers);
 callbackHandlers.use(receiptHandlers);
 // Location trip taps (`trip:…`); a trip line's ✎ is `block:edit:…`, above.
 callbackHandlers.use(tripHandlers);
+// Trip card taps (`tc:…`), only behind TRIP_CARD (spec 2026-12-07 §6.2);
+// with it off they fall through to the catch-all below, as on master.
+if (config.tripCard) callbackHandlers.use(tripCardHandlers);
+// ✓/✕/↶ drawn in the tree /day (`td:…`), same switch.
+if (config.tripCard) callbackHandlers.use(tripDayHandlers);
 
 // Confirmation choice buttons. The action id comes from the callback data
 // rather than module state, so a button on an older message cannot answer
@@ -143,7 +151,7 @@ callbackHandlers.callbackQuery(/^day:(.+)$/, async (ctx) => {
     // back within the same sitting.
     const data = stripSuppressedProposals(ctx.chat!.id, fresh);
     setSelectedDate(ctx.chat!.id, data.date);
-    await editRich(ctx, buildDayRich(data), { reply_markup: buildNavKeyboard("day") });
+    await editRich(ctx, await renderDay(data), { reply_markup: buildNavKeyboard("day") });
     noteDayView(ctx.chat!.id);
   } catch (err) {
     markActiveSpanError(err);
@@ -197,7 +205,7 @@ callbackHandlers.callbackQuery(/^nav:(.+)$/, async (ctx) => {
       }
       case "day": {
         const data = await api.getDaily();
-        await editRich(ctx, buildDayRich(data), { reply_markup: buildNavKeyboard("day") });
+        await editRich(ctx, await renderDay(data), { reply_markup: buildNavKeyboard("day") });
         break;
       }
     }

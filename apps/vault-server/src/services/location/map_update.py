@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from src.services.location.map_index import INDEX_VERSION, build_index
+from src.services.location.mapimg.roads import build_roads, roads_path
 from src.services.location.model import safe_error
 from src.tracing_setup import get_tracer
 
@@ -62,7 +63,7 @@ def needs_update(meta: dict | None, now: dt.datetime, max_age_days: int, map_dir
         return "download"
     folder = Path(map_dir) if map_dir is not None else Path(meta.get("dir") or ".")
     pbf = folder / _pbf_name(meta.get("url") or "")
-    if not index_path(folder).exists():
+    if not index_path(folder).exists() or not roads_path(folder).exists():
         return "download" if not pbf.exists() else "rebuild"
     if int(meta.get("index_version") or 0) < INDEX_VERSION:
         return "rebuild" if pbf.exists() else "download"
@@ -125,7 +126,9 @@ def _update(map_dir: Path, url: str, *, now: dt.datetime, force: bool, fetch: Fe
 
     pbf = map_dir / _pbf_name(url)
     index = index_path(map_dir)
+    roads = roads_path(map_dir)
     pbf_part, md5_part, index_part = _partial(pbf), map_dir / "partial.md5", index.with_name("index.sqlite.part")
+    roads_part = roads.with_name("ways.sqlite.part")
     started = time.monotonic()
     with get_tracer().start_as_current_span("location.map.update", record_exception=False,
                                             set_status_on_exception=False) as span:
@@ -143,16 +146,18 @@ def _update(map_dir: Path, url: str, *, now: dt.datetime, force: bool, fetch: Fe
                 last_modified, digest = (meta or {}).get("last_modified"), (meta or {}).get("md5")
                 source = pbf
             counts = build_index(source, index_part)
+            build_roads(source, roads_part)
             if action == "download":
                 os.replace(pbf_part, pbf)
             os.replace(index_part, index)
+            os.replace(roads_part, roads)
             new_meta = {"url": url, "dir": str(map_dir), "last_modified": last_modified, "md5": digest, "built_at": now.isoformat(),
                         "index_version": INDEX_VERSION, "counts": counts}
             tmp = _meta_path(map_dir).with_name("meta.json.part")
             tmp.write_text(json.dumps(new_meta, indent=1), encoding="utf-8")
             os.replace(tmp, _meta_path(map_dir))
         finally:
-            for leftover in (pbf_part, md5_part, index_part, _meta_path(map_dir).with_name("meta.json.part")):
+            for leftover in (pbf_part, md5_part, index_part, roads_part, _meta_path(map_dir).with_name("meta.json.part")):
                 leftover.unlink(missing_ok=True)
         span.set_attribute("duration_s", round(time.monotonic() - started, 1))
         for group, n in counts.items():

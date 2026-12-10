@@ -28,6 +28,9 @@ The rules, in the order the plan (Task 3) numbers them:
 10. No fix for 30 minutes means the share ended (SHARE_ENDED, once).
 11. Midnight is not special.
 12. Without a known home a trip never closes; the runtime handles that.
+13. `end_trip_in_stay`: you said the open trip ended at the stop you are at
+    (that very stop's stay, open or ended by the share). The trip is let go and that stop is a plain
+    stay, so leaving it starts a new trip, as leaving home does.
 """
 
 from __future__ import annotations
@@ -145,6 +148,7 @@ class Tracker:
         self._trip: Trip | None = None
         self._speeds: list[float] = []         # current leg's segment speeds (km/h)
         self._ended = False                    # rule 10: SHARE_ENDED sent for this silence
+        self._handed_over: list[str] | None = None   # rule 13: [trip id, stop id] last let go
 
     # --- public --------------------------------------------------------------
 
@@ -155,6 +159,36 @@ class Tracker:
     @property
     def last_fix_ts(self) -> dt.datetime | None:
         return self._last_seen
+
+    def end_trip_in_stay(self, trip_id: str, stop_id: str) -> bool:
+        """You said the open trip ended at the stop you are at: from its start on, that place is a stay.
+
+        The trip is let go and its stop becomes a plain confirmed stay, the
+        state a trip ends in at home, but elsewhere: leaving it starts a new
+        trip (LEFT, a new id) from here. Only for the trip being written, and
+        only while you are in that very stop's stay and it is the trip's last:
+        open, or ended by a share that stopped there (SHARE_ENDED stamps its
+        end but keeps the stay; leaving it replaces the stay). Else nothing
+        changes and it returns False. Asked again for the stop it already let
+        go, it says True: a caller that failed after the handover can finish
+        what it recorded.
+        """
+        if self._handed_over == [trip_id, stop_id]:
+            return True
+        stay = self._stay
+        if (self._trip is None or self._trip.id != trip_id or stay is None or not stay.confirmed
+                or stay.stop_id != stop_id or not self._trip.stops or self._trip.stops[-1].id != stop_id):
+            return False
+        self._stay.stop_id = None
+        self._trip, self._speeds, self._home_run = None, [], []
+        self._handed_over = [trip_id, stop_id]
+        return True
+
+    @property
+    def handed_over(self) -> list[str] | None:
+        """The last trip let go and its stop, `[trip id, stop id]`, once this tracker no longer carries it."""
+        h = self._handed_over
+        return list(h) if h and (self._trip is None or self._trip.id != h[0]) else None
 
     def set_home(self, home: tuple[float, float]) -> None:
         self.home = home
@@ -398,6 +432,7 @@ class Tracker:
             "trip": self._trip.to_dict() if self._trip else None,
             "speeds": list(self._speeds),
             "ended": self._ended,
+            "handed_over": self._handed_over,
         }
 
     @classmethod
@@ -416,4 +451,5 @@ class Tracker:
         tr._trip = Trip.from_dict(d["trip"]) if d.get("trip") else None
         tr._speeds = list(d.get("speeds") or [])
         tr._ended = bool(d.get("ended"))
+        tr._handed_over = list(d["handed_over"]) if d.get("handed_over") else None
         return tr

@@ -12,7 +12,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from src.services.tool_response import ok
+from src.services.tool_response import ErrorCode, err, ok
 
 # Offered at the confirmation gate. Autonomous exits when done and is
 # polled, notified, and auto-cleaned; every hand-off variant stays alive as
@@ -42,6 +42,10 @@ def preview_coding_session(params: dict, ctx: Any) -> str:
 
 
 def propose_coding_session(coding_tasks: Any, params: dict, chat_id: int) -> dict:
+    from src import sandbox_guard
+
+    if sandbox_guard.active():
+        return err(ErrorCode.STATE_CONFLICT, sandbox_guard.NO_CODING_SESSIONS)
     task_id = f"ct_{uuid.uuid4().hex[:8]}"
     branch = f"coding-agent/{task_id}"
     reported_at = dt.datetime.now(dt.timezone.utc)

@@ -42,3 +42,32 @@ def test_safe_error_never_carries_the_message():
     except ValueError as exc:
         text = safe_error(exc)
     assert text.startswith("ValueError at ") and "32.08" not in text
+
+
+def test_left_on_lists_only_the_trips_that_left_on_those_dates(tmp_path):
+    recs = TripRecords(tmp_path)
+    for tid, day in (("aaaaaaaa", 11), ("bbbbbbbb", 12), ("cccccccc", 13)):
+        recs.save(new_record(trip(tid, t(day, 22, 0))))
+    assert recs.left_on({dt.date(2026, 11, 12), dt.date(2026, 11, 13)}, TZ) == ["bbbbbbbb", "cccccccc"]
+    assert recs.left_on({dt.date(2026, 11, 20)}, TZ) == []
+
+
+def test_left_on_reads_only_files_that_changed(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    recs = TripRecords(tmp_path)
+    for tid, day in (("aaaaaaaa", 11), ("bbbbbbbb", 12)):
+        recs.save(new_record(trip(tid, t(day, 9, 0))))
+    recs.left_on({dt.date(2026, 11, 12)}, TZ)
+    read, real = [], Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: read.append(self.name) or real(self, *a, **k))
+    assert recs.left_on({dt.date(2026, 11, 12)}, TZ) == ["bbbbbbbb"]
+    assert read == []                                         # nothing changed: nothing read
+    moved = recs.get("aaaaaaaa")
+    moved["trip"]["left_at"] = t(12, 8, 0).isoformat()        # an edit moves the trip to the 12th
+    recs.save(moved)
+    read.clear()
+    assert recs.left_on({dt.date(2026, 11, 12)}, TZ) == ["aaaaaaaa", "bbbbbbbb"]
+    assert read == ["aaaaaaaa.json"]
+    recs.delete("aaaaaaaa")
+    assert recs.left_on({dt.date(2026, 11, 12)}, TZ) == ["bbbbbbbb"]

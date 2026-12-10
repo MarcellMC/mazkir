@@ -195,3 +195,46 @@ def test_runtime_has_a_handle_table_under_its_root(tmp_path):
     assert isinstance(rt.handles, Handles)
     rt.handles.anchor(1, "photo:a.jpg", 32.0, 34.0)
     assert (tmp_path / "loc" / "handles.json").exists()
+
+
+def test_a_block_you_log_after_the_trip_finds_its_stop(tmp_path):              # 6 Dec Sauna, logged later
+    from src.services.location.edits import trip_of
+    from src.services.location.records import version_of
+    from tests.location_fixtures import ZONE
+
+    deps, _ = make_deps(tmp_path)
+    rt = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    for p in points(Track(t(13, 10, 0)).stay(10).walk_to(700).stay(6).walk_to(0).stay(5)):
+        rt.feed(p)
+    [rec] = deps.records.all()
+    assert rec["closed"] and rec["stops"]["s1"]["name"] is None
+    s1, version = trip_of(rec).stops[0], version_of(rec)
+    local = lambda ts: ts.astimezone(ZONE).strftime("%Y-%m-%dT%H:%M:%S")
+    start, end = s1.start + dt.timedelta(minutes=1), s1.start + dt.timedelta(minutes=5)
+    deps.events.create_event(date="2026-11-13", name="Coffee", start_time=local(start), end_time=local(end))
+    assert rt.your_block_written(start, end) == [rec["id"]]
+    rec = deps.records.get(rec["id"])
+    assert rec["stops"]["s1"]["name"] == "Coffee" and "stop:s1" in rec["merged"]
+    assert version_of(rec) > version
+    assert rt.your_block_written(start, end) == []                # nothing new: no rewrite, no bump
+    assert rt.your_block_written(t(14, 10, 0), t(14, 11, 0)) == []  # no trip then
+
+
+def test_a_block_looks_only_at_its_days_trips_and_the_night_before(tmp_path, monkeypatch):
+    from src.services.location.model import Leg, Trip
+    from src.services.location.records import new_record
+
+    deps, _ = make_deps(tmp_path)
+    rt = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    for tid, left, back in (("aaaaaaaa", t(11, 10, 0), t(11, 11, 0)),       # two days before: never opened
+                            ("bbbbbbbb", t(12, 23, 0), t(13, 1, 0)),        # the night before, into the 13th
+                            ("cccccccc", t(13, 0, 30), t(13, 0, 50))):      # the 13th
+        rec = new_record(Trip(tid, "home", left, "location", legs=[Leg(left, back)], back_at=back))
+        rec["closed"] = True
+        deps.records.save(rec)
+    opened = []
+    real_get = deps.records.get
+    monkeypatch.setattr(deps.records, "get", lambda tid: opened.append(tid) or real_get(tid))
+    monkeypatch.setattr(deps.records, "all", lambda: (_ for _ in ()).throw(AssertionError("read every trip")))
+    rt.your_block_written(t(13, 0, 20), t(13, 0, 40))
+    assert sorted(opened) == ["bbbbbbbb", "cccccccc"]

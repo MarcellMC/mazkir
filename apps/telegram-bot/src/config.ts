@@ -10,6 +10,7 @@ interface Config {
   streamResponses: boolean;
   vaultTimezone: string;
   locationIngest: boolean;
+  tripCard: boolean;
 }
 
 function loadConfig(): Config {
@@ -38,6 +39,9 @@ function loadConfig(): Config {
     // Same switch, same name, as the server's (location spec §4.1): off
     // leaves every location message on its old path to the agent.
     locationIngest: process.env.LOCATION_INGEST === "log",
+    // The trip card screens (spec 2026-12-07). On by default (owner, 2026-12-10);
+    // TRIP_CARD=off puts /day and every callback back as they were.
+    tripCard: process.env.TRIP_CARD !== "off",
   };
 }
 

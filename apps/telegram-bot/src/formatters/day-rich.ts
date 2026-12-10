@@ -3,6 +3,9 @@ import type { InputRichMessage } from "@grammyjs/types";
 import type { DailyResponse, DailyBlock, DailyGap, DailyIncomplete } from "@mazkir/shared-types";
 import { config } from "../config.js";
 import { escapeHtml } from "./telegram.js";
+import { button, cellButtons } from "./rich-buttons.js";
+import type { TripCard } from "@mazkir/shared-types";
+import { tgTime, treeRows, treeDepth, treeRow } from "./trip-tree.js";
 
 /** Rich messages are authored as HTML here rather than markdown because
  *  button syntax (`<tg-button>`) has no markdown equivalent. That also means
@@ -87,19 +90,6 @@ function facetLabel(b: DailyBlock): string {
   if (b.activity) return escapeHtml(b.activity);
   if (b.category) return escapeHtml(b.category);
   return "";
-}
-
-function button(label: string, data: string, style?: string): string {
-  const s = style ? ` style="${style}"` : "";
-  return `<tg-button type="callback_data" data="${data}"${s}>${label}</tg-button>`;
-}
-
-/** A `<tg-button-row>` wrapped in the `<td>` it must live in. Buttons only
- *  render as compact pills inside a cell — at top level the row stretches to
- *  full width, and inside an `<li>` Telegram hoists it out of the list and
- *  stretches it anyway. Verified on device 2026-09-10. */
-function cellButtons(...buttons: string[]): string {
-  return `<td><tg-button-row>${buttons.join("")}</tg-button-row></td>`;
 }
 
 /** A trip's stop or leg is drawn indented under the trip's own block
@@ -280,6 +270,67 @@ function todayInVaultTimezone(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: config.vaultTimezone }).format(new Date());
 }
 
+/** Everything under the timeline that /day and its tree version share: the
+ *  approve-all button, todos, blocks that need a time, and notes. */
+function appendTail(parts: string[], data: DailyResponse, elapsedMinutes: number): void {
+  // The count is in the label deliberately: approve-all includes gap
+  // proposals (spec §5.6), so the number tells you how many things it will
+  // actually act on rather than hiding them behind the word "all". Only
+  // elapsed pending blocks count — a still-ahead one has no buttons and
+  // approve-all skips it server-side too.
+  const pendingCount =
+    data.blocks.filter(
+      (b) => b.state === "pending" && !b.ongoing && toMinutes(b.start) < elapsedMinutes,
+    ).length +
+    data.gaps.filter((g) => g.proposal !== null).length;
+  if (pendingCount > 0) {
+    parts.push(
+      `<p>&nbsp;</p><tg-button-row align="center">` +
+      button(
+        `${GLYPH_CONFIRMED} approve all ${pendingCount}`,
+        `day:approveall:${data.date}`,
+        "primary",
+      ) +
+      "</tg-button-row>",
+    );
+  }
+
+  // Timed todos already appear above as blocks; showing them again here
+  // would render the same commitment twice.
+  const untimed = (data.todos ?? []).filter((t) => !t.scheduled_at);
+  if (untimed.length > 0) {
+    const items = untimed.map((t) => {
+      const box = t.done ? '<input type="checkbox" checked>' : '<input type="checkbox">';
+      const dur = t.duration_minutes != null ? ` (${t.duration_minutes}m)` : "";
+      return `<li>${box}${escapeHtml(t.text)}${escapeHtml(dur)}</li>`;
+    });
+    parts.push(`<h3>☑️ Todos</h3>`);
+    parts.push(`<ul>${items.join("")}</ul>`);
+  }
+
+  // Read-only text, no buttons: a block is completed by talking, and a
+  // button that opens a conversation is machinery this view does not need.
+  const incomplete = data.incomplete ?? [];
+  if (incomplete.length > 0) {
+    const items = incomplete.map((b: DailyIncomplete) => {
+      const known = b.start ? `started ${b.start}` : b.end ? `ended ${b.end}` : "no times";
+      const want = b.missing.includes("start_time") ? "no start time" : "no end time";
+      return `<li>⁇ <b>${escapeHtml(b.title)}</b> — ${escapeHtml(known)}, ${escapeHtml(want)}</li>`;
+    });
+    parts.push(`<h3>⁇ Needs a time</h3>`);
+    parts.push(`<ul>${items.join("")}</ul>`);
+  }
+
+  if (data.notes && data.notes.length > 0) {
+    const items = data.notes.map((n) => {
+      const text = n.text ?? (n.caption ? `📷 ${n.caption}` : "📷");
+      return `<li>${escapeHtml(text)}</li>`;
+    });
+    parts.push(`<h3>📝 Notes</h3>`);
+    parts.push(`<ul>${items.join("")}</ul>`);
+  }
+}
+
 export function buildDayRich(data: DailyResponse): InputRichMessage<InputFile> {
   const today = todayInVaultTimezone();
   const parts: string[] = [];
@@ -344,62 +395,7 @@ export function buildDayRich(data: DailyResponse): InputRichMessage<InputFile> {
     }
   }
 
-  // The count is in the label deliberately: approve-all includes gap
-  // proposals (spec §5.6), so the number tells you how many things it will
-  // actually act on rather than hiding them behind the word "all". Only
-  // elapsed pending blocks count — a still-ahead one has no buttons and
-  // approve-all skips it server-side too.
-  const pendingCount =
-    data.blocks.filter(
-      (b) => b.state === "pending" && !b.ongoing && toMinutes(b.start) < elapsedMinutes,
-    ).length +
-    data.gaps.filter((g) => g.proposal !== null).length;
-  if (pendingCount > 0) {
-    parts.push(
-      `<p>&nbsp;</p><tg-button-row align="center">` +
-      button(
-        `${GLYPH_CONFIRMED} approve all ${pendingCount}`,
-        `day:approveall:${data.date}`,
-        "primary",
-      ) +
-      "</tg-button-row>",
-    );
-  }
-
-  // Timed todos already appear above as blocks; showing them again here
-  // would render the same commitment twice.
-  const untimed = (data.todos ?? []).filter((t) => !t.scheduled_at);
-  if (untimed.length > 0) {
-    const items = untimed.map((t) => {
-      const box = t.done ? '<input type="checkbox" checked>' : '<input type="checkbox">';
-      const dur = t.duration_minutes != null ? ` (${t.duration_minutes}m)` : "";
-      return `<li>${box}${escapeHtml(t.text)}${escapeHtml(dur)}</li>`;
-    });
-    parts.push(`<h3>☑️ Todos</h3>`);
-    parts.push(`<ul>${items.join("")}</ul>`);
-  }
-
-  // Read-only text, no buttons: a block is completed by talking, and a
-  // button that opens a conversation is machinery this view does not need.
-  const incomplete = data.incomplete ?? [];
-  if (incomplete.length > 0) {
-    const items = incomplete.map((b: DailyIncomplete) => {
-      const known = b.start ? `started ${b.start}` : b.end ? `ended ${b.end}` : "no times";
-      const want = b.missing.includes("start_time") ? "no start time" : "no end time";
-      return `<li>⁇ <b>${escapeHtml(b.title)}</b> — ${escapeHtml(known)}, ${escapeHtml(want)}</li>`;
-    });
-    parts.push(`<h3>⁇ Needs a time</h3>`);
-    parts.push(`<ul>${items.join("")}</ul>`);
-  }
-
-  if (data.notes && data.notes.length > 0) {
-    const items = data.notes.map((n) => {
-      const text = n.text ?? (n.caption ? `📷 ${n.caption}` : "📷");
-      return `<li>${escapeHtml(text)}</li>`;
-    });
-    parts.push(`<h3>📝 Notes</h3>`);
-    parts.push(`<ul>${items.join("")}</ul>`);
-  }
+  appendTail(parts, data, elapsedMinutes);
 
   // One rule for all navigation, week bar and nav grouped beneath it. This
   // removes an `<hr>` rather than adding one: with two rules in the message
@@ -410,5 +406,167 @@ export function buildDayRich(data: DailyResponse): InputRichMessage<InputFile> {
   parts.push("<p>&nbsp;</p>");
   parts.push(navBar(data.date));
 
+  return { html: parts.join("\n") };
+}
+
+// ---------------------------------------------------------------------------
+// The tree /day (trip card sandbox, spec 2026-12-07 §6.3), behind TRIP_CARD.
+// ---------------------------------------------------------------------------
+
+function offsetMinutes(ms: number): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: config.vaultTimezone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(ms));
+  const g = (t: string) => Number(parts.find((x) => x.type === t)?.value);
+  return Math.round((Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second")) - ms) / 60000);
+}
+
+/** An ISO moment (with the vault zone's offset) for a wall-clock `HH:MM` on
+ *  `date`; "24:00" is the next midnight. DST-safe: the offset is the zone's at
+ *  that very instant. */
+function isoAt(date: string, hhmm: string): string {
+  const wall = Date.parse(`${date}T00:00:00Z`) + toMinutes(hhmm) * 60_000;
+  let off = offsetMinutes(wall);
+  off = offsetMinutes(wall - off * 60_000);
+  const sign = off < 0 ? "-" : "+";
+  const abs = Math.abs(off);
+  const stamp = new Date(wall).toISOString().slice(0, 16);
+  return `${stamp}:00${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+}
+
+/** The local date and clock time of an ISO moment, in the vault zone. */
+function localOf(iso: string): { date: string; hhmm: string } {
+  const ms = Date.parse(iso);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: config.vaultTimezone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(ms));
+  const g = (t: string) => parts.find((x) => x.type === t)?.value ?? "00";
+  return { date: `${g("year")}-${g("month")}-${g("day")}`, hhmm: `${g("hour")}:${g("minute")}` };
+}
+
+function treeBlockRow(b: DailyBlock, ahead: boolean, date: string, rails: number, cols: number): string {
+  const glyph = ahead ? GLYPH_AHEAD : b.state === "approved" ? GLYPH_CONFIRMED : GLYPH_PENDING;
+  const sub = b.habit_progress ? ` <sub>${escapeHtml(b.habit_progress)}</sub>` : "";
+  const t = (hhmm: string) => tgTime(isoAt(date, hhmm));
+  const end = b.ongoing ? (b.end === "24:00" ? "…" : "now") : t(b.end);
+  const text = `${glyph} ${t(b.start)}–${end}  ${escapeHtml(b.title)}${sub}`;
+  const edit = button("✎", `block:edit:${date}:${b.id}`);
+  const proposal = b.state === "pending" && SELF_AUTHORED.has(b.source);
+  let bs: string[] = [];
+  if (b.ongoing || (ahead && !proposal)) bs = [];
+  else if (b.state === "pending") {
+    bs = [
+      button(GLYPH_CONFIRMED, `block:approve:${date}:${b.id}`, "success"),
+      button("✕", `block:dismiss:${date}:${b.id}`, "danger"),
+      edit,
+    ];
+  } else if (SELF_AUTHORED.has(b.source)) bs = [edit];
+  return treeRow(rails, cols, text, bs);
+}
+
+function treeGapRow(g: DailyGap, date: string, cols: number): string {
+  const start = toMinutes(g.start);
+  const end = toMinutes(g.end);
+  const span = `${tgTime(isoAt(date, g.start))}–${tgTime(isoAt(date, g.end))}`;
+  if (g.proposal) {
+    const seen = g.proposal.days_seen > 0 ? `${g.proposal.days_seen}/14` : "a guess";
+    return treeRow(0, cols, `${GLYPH_PENDING} ${span}  <mark><i>${escapeHtml(g.proposal.name)}</i></mark> <sub>${seen}</sub>`, [
+      button(GLYPH_CONFIRMED, `prop:approve:${date}:${start}:${end}`, "success"),
+      button("✕", `prop:dismiss:${date}:${start}:${end}`, "danger"),
+      button("✎", `prop:edit:${date}:${start}:${end}`),
+    ]);
+  }
+  return treeRow(0, cols, `${GLYPH_GAP} ${span}  <sub>${hours(g.minutes)}</sub>`, [
+    button("+", `gap:fill:${date}:${start}:${end}`),
+  ]);
+}
+
+/** « -7 days, ‹ -1, today, › +1, » +7 around the selected date. */
+function weekNav(selected: string): string {
+  const b = (label: string, to: string) => `<tg-button type="callback_data" data="day:${to}">${label}</tg-button>`;
+  return (
+    `<tg-button-row align="center">` +
+    b("«", shiftDate(selected, -7)) + b("‹", shiftDate(selected, -1)) +
+    b("today", "today") +
+    b("›", shiftDate(selected, 1)) + b("»", shiftDate(selected, 7)) +
+    `</tg-button-row>`
+  );
+}
+
+/** /day with each trip drawn as its full tree, behind TRIP_CARD. Blocks that
+ *  belong to a drawn trip are not drawn again; one whose trip is not among
+ *  `trips` (the list failed, or it was joined away) is drawn as a plain block. */
+export function buildDayTreeRich(data: DailyResponse, trips: TripCard[]): InputRichMessage<InputFile> {
+  const today = todayInVaultTimezone();
+  const parts: string[] = [];
+  parts.push(`<h2>${escapeHtml(headerLabel(data.date, today))}</h2>`);
+  parts.push(
+    "<table><tr>" +
+    `<td><sub>${hours(data.coverage.confirmed_minutes)} confirmed · ` +
+    `${hours(data.coverage.pending_minutes)} pending · ` +
+    `${hours(data.coverage.unaccounted_minutes)} unaccounted</sub></td>` +
+    `<td align="right"><tg-button-row>` + button("⟲", `day:refresh:${data.date}`) + "</tg-button-row></td>" +
+    "</tr></table>",
+  );
+
+  const elapsed = data.coverage.elapsed_minutes;
+  // /day D is a calendar day, while the server's trip lists are logical days
+  // (05:00 boundary): draw the trips D's blocks name, plus those that left on
+  // calendar date D (ruling R30). A trip that began the day before sits at 00:00.
+  const named = new Set(data.blocks.flatMap((b) => (b.trip ? [b.trip.id] : [])));
+  const seen = new Set<string>();
+  const shown = trips.filter((t) => {
+    if (seen.has(t.id)) return false;
+    seen.add(t.id);
+    return named.has(t.id) || localOf(t.left).date === data.date;
+  });
+  const drawn = new Set(shown.map((t) => t.id));
+  const depth = shown.reduce((d, t) => Math.max(d, treeDepth(t)), 0);
+  const cols = depth + 1;
+
+  const rows: { at: number; ahead: boolean; html: string }[] = [];
+  for (const t of shown) {
+    const l = localOf(t.left);
+    const at = l.date === data.date ? toMinutes(l.hhmm) : 0;
+    rows.push({
+      at, ahead: !t.open && at >= elapsed,
+      html: treeRows(t, { withButtons: true, tripButtons: true, day: data.date, depth }).join(""),
+    });
+  }
+  for (const b of data.blocks) {
+    if (b.trip && drawn.has(b.trip.id)) continue;
+    const at = toMinutes(b.start);
+    const ahead = at >= elapsed;
+    rows.push({ at, ahead, html: treeBlockRow(b, ahead, data.date, 0, cols) });
+  }
+  for (const g of data.gaps) {
+    const at = toMinutes(g.start);
+    rows.push({ at, ahead: at >= elapsed, html: treeGapRow(g, data.date, cols) });
+  }
+  rows.sort((a, b) => a.at - b.at);
+
+  if (rows.length === 0) {
+    parts.push("<p>no blocks</p>");
+  } else {
+    const isToday = elapsed > 0 && elapsed < MINUTES_PER_DAY;
+    const past = rows.filter((r) => !r.ahead);
+    const ahead = rows.filter((r) => r.ahead);
+    if (isToday && past.length > 0 && ahead.length > 0) {
+      parts.push(`<table compact>${past.map((r) => r.html).join("")}</table>`);
+      parts.push(NOW_DIVIDER);
+      parts.push(`<table compact>${ahead.map((r) => r.html).join("")}</table>`);
+    } else {
+      parts.push(`<table compact>${rows.map((r) => r.html).join("")}</table>`);
+    }
+  }
+
+  appendTail(parts, data, elapsed);
+
+  parts.push("<p>&nbsp;</p><hr>");
+  parts.push(weekBar(data.date));
+  parts.push("<p>&nbsp;</p>");
+  parts.push(weekNav(data.date));
   return { html: parts.join("\n") };
 }

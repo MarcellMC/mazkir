@@ -23,6 +23,8 @@ from src.services.hooks.validate_schema import validate_schema as _validate_sche
 from src.services.hooks.audit_log import audit_log as _audit_log_hook
 from src.services.hooks.sync_to_calendar import sync_to_calendar as _sync_to_calendar_hook
 from src.services.hooks.habit_hook import habit_hook as _habit_hook
+from src.services.hooks.trip_version import trip_version_hook as _trip_version_hook
+from src.services.hooks.your_block import your_block_hook as _your_block_hook
 from src.services.memory_service import MemoryService
 from src.services.preview import register_preview_fn, render_preview
 from src.services.skill_executor import LoopOutcome, SkillExecutor
@@ -290,6 +292,8 @@ class AgentService:
         register_hook("audit_log", _audit_log_hook)
         register_hook("sync_to_calendar", _sync_to_calendar_hook)
         register_hook("habit_hook", _habit_hook)
+        register_hook("trip_version", _trip_version_hook)
+        register_hook("your_block", _your_block_hook)
         # Register preview functions for destructive tools (idempotent)
         _register_destructive_previews()
         # Instantiate the skill loop orchestrator when skills are enabled.
@@ -577,7 +581,8 @@ class AgentService:
                         "set_stop_times(stop_id, start?, end?) a time the user stated · "
                         "remove_stop(stop_id) · split_trip(at: a stop id, its start or end, or a time; "
                         "stop_side?, purpose_to?: first|second) · join_trips(other_trip_id) two adjacent "
-                        "closed trips · restore_block(part) a dismissed block back as a proposal. "
+                        "closed trips · restore_block(part) a dismissed block back as a proposal · "
+                        "end_trip_at(stop_id) the trip ended on reaching that stop. "
                         "Times are ISO with offset, or HH:MM on the trip's own day. An approved block is updated in "
                         "place. A result `cancelled` lists approved blocks the edit removed: tell the "
                         "user. Read get_trip first."
@@ -588,7 +593,8 @@ class AgentService:
                             "trip_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
                             "op": {"type": "string", "enum": [
                                 "name_trip", "name_stop", "add_stop", "split_stop", "merge_stops",
-                                "set_stop_times", "remove_stop", "split_trip", "join_trips", "restore_block"]},
+                                "set_stop_times", "remove_stop", "split_trip", "join_trips", "restore_block",
+                                "end_trip_at"]},
                             "name": {"type": "string"},
                             "destination": {"type": "string", "description": "name_trip: where the trip went"},
                             "stop_id": {"type": "string"},
@@ -601,7 +607,7 @@ class AgentService:
                             "stop_side": {"type": "string", "enum": ["first", "second"]},
                             "purpose_to": {"type": "string", "enum": ["first", "second"]},
                             "other_trip_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
-                            "part": {"type": "string", "description": "restore_block: stop:s2, leg:s1-s2, trip"},
+                            "part": {"type": "string", "description": "restore_block: stop:s2, leg:s1-s2, trip (a trip with legs: every dismissed part)"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
                         },
@@ -1290,7 +1296,7 @@ class AgentService:
                 "handler": self._tool_create_event,
                 "risk": "write",
                 "pre_hooks": ["validate_schema"],
-                "post_hooks": ["habit_hook"],
+                "post_hooks": ["habit_hook", "your_block"],
             },
             "update_event": {
                 "schema": {
@@ -1377,7 +1383,7 @@ class AgentService:
                 "handler": self._tool_update_event,
                 "risk": "write",
                 "pre_hooks": ["validate_schema"],
-                "post_hooks": ["habit_hook"],
+                "post_hooks": ["habit_hook", "trip_version", "your_block"],
             },
             "delete_event": {
                 "schema": {
@@ -1417,6 +1423,7 @@ class AgentService:
                 "handler": self._tool_delete_event,
                 "risk": "destructive",
                 "pre_hooks": ["validate_schema"],
+                "post_hooks": ["trip_version"],
             },
         }
         from src.services.tool_registry import stamp_tool_registry
@@ -3643,18 +3650,33 @@ class AgentService:
         rt = location_runtime.get_runtime()
         if rt is None:
             return err(ErrorCode.STATE_CONFLICT, self._TRIPS_OFF)
-        chat_id = self._current_chat_id or 0
+        from src.services.location.model import safe_error, safe_text
+
+        # `_fast.card`: the trip card's own call (run_tool only). It has no chat
+        # and no turn: no handles, nothing drawn, and no read-back of the trip,
+        # which would be read for whichever chat a concurrent turn has set.
+        card_call = bool((params.get("_fast") or {}).get("card"))
+        chat_id = 0 if card_call else (self._current_chat_id or 0)
         trip_id, op = params["trip_id"], params["op"]
         args = {k: v for k, v in params.items()
                 if k not in ("trip_id", "op", "_confidence", "_reasoning", "_fast") and v is not None}
         try:
             result = edits.apply_edit(trip_id, op, args, rt.deps,
-                                      resolve=lambda h: rt.handles.resolve(chat_id, h))
+                                      resolve=None if card_call else (lambda h: rt.handles.resolve(chat_id, h)))
         except KeyError as exc:
             msg = "search again" if exc.args and exc.args[0] == "search again" else "No such trip or stop"
             return err(ErrorCode.PATH_NOT_FOUND, msg, details={"trip_id": trip_id, "stop_id": args.get("stop_id")})
         except ValueError as exc:
-            return err(ErrorCode.STATE_CONFLICT, str(exc))
+            # The message is shown and logged: never one that quotes a position.
+            return err(ErrorCode.STATE_CONFLICT, safe_text(str(exc), "That edit cannot be made"))
+        except Exception as exc:
+            # Caught here rather than by the executor, which logs the message and its traceback.
+            logger.error("edit_trip failed: %s", safe_error(exc))
+            return err(ErrorCode.EXTERNAL_FAILURE, "The edit failed")
+
+        if card_call:
+            return ok({"shown_to_user": False, **({"conflict": result["conflict"]} if result.get("conflict") else {}),
+                       **({"cancelled": list(result["cancelled"])} if result.get("cancelled") else {})})
 
         # The edit is saved from here on: nothing below may report it as failed.
         kept = result.get("trip_id") or trip_id
@@ -4272,6 +4294,9 @@ class AgentService:
             return err(ErrorCode.PATH_NOT_FOUND, result["error"], details={"event_id": event_id})
 
         result["calendar_sync"] = calendar_sync
+        if isinstance(event.get("trip"), dict) and event["trip"].get("id"):
+            # Which trip lost a part: the trip_version hook bumps its card's version.
+            result["trip"] = {"id": event["trip"]["id"], "part": event["trip"].get("part")}
         # An event derived from a daily-note checkbox or a scheduled habit is
         # regenerated by MergerService on every read, so deleting the row only
         # clears it until the next one. The agent must not promise otherwise;

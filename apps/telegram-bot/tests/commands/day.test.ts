@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../../src/config.js", () => ({
   config: {
@@ -12,7 +12,7 @@ vi.mock("../../src/config.js", () => ({
   },
 }));
 
-vi.mock("../../src/api/client.js", () => ({ api: { getDaily: vi.fn() } }));
+vi.mock("../../src/api/client.js", () => ({ api: { getDaily: vi.fn(), tripsOn: vi.fn() } }));
 vi.mock("../../src/bot-utils/send-rich.js", () => ({
   sendRich: vi.fn(),
   editRich: vi.fn(),
@@ -23,6 +23,7 @@ const { Context, Api } = await import("grammy");
 const { dayCommand } = await import("../../src/commands/day.js");
 const { api } = await import("../../src/api/client.js");
 const { sendRich } = await import("../../src/bot-utils/send-rich.js");
+const { config } = await import("../../src/config.js");
 
 const DAY = {
   date: "2026-08-30", tokens_today: 0, tokens_total: 0,
@@ -88,3 +89,60 @@ describe("/day", () => {
     expect(ctx.reply).toHaveBeenCalledWith("❌ Failed to render the day.");
   });
 });
+
+describe("/day behind TRIP_CARD", () => {
+  const html = () => ((vi.mocked(sendRich).mock.calls[0]![1] as { html: string }).html);
+  const TRIP = {
+    id: "abcdef1234567890", version: 2, name: "Errand run", state: "pending",
+    left: "2026-08-30T09:30:00+03:00", back: "2026-08-30T11:00:00+03:00", open: false, km: 1,
+    can_undo: false, has_map: false, parts: [],
+  };
+
+  beforeEach(() => {
+    vi.mocked(api.getDaily).mockReset().mockResolvedValue(DAY as never);
+    vi.mocked(api.tripsOn).mockReset();
+    vi.mocked(sendRich).mockReset();
+  });
+  afterEach(() => {
+    (config as { tripCard?: boolean }).tripCard = false;
+  });
+
+  it("off: never asks for trips and draws the classic week bar", async () => {
+    (config as { tripCard?: boolean }).tripCard = false;
+    await dispatch(ctxForCommand());
+    expect(api.tripsOn).not.toHaveBeenCalled();
+    expect(html()).not.toContain("«");
+  });
+
+  it("on: fetches the day's trips and draws their trees", async () => {
+    (config as { tripCard?: boolean }).tripCard = true;
+    vi.mocked(api.tripsOn).mockResolvedValue({ date: "2026-08-30", trips: [TRIP] } as never);
+    await dispatch(ctxForCommand());
+    expect(api.tripsOn).toHaveBeenCalledWith("2026-08-30");
+    expect(api.tripsOn).toHaveBeenCalledWith("2026-08-29");
+    expect(html()).toContain("┌");
+    expect(html()).toContain("»");
+  });
+
+  it("on: one failed list costs only its trips", async () => {
+    (config as { tripCard?: boolean }).tripCard = true;
+    vi.mocked(api.tripsOn).mockImplementation(((d: string) =>
+      d === "2026-08-29" ? Promise.reject(new Error("boom")) : Promise.resolve({ date: d, trips: [TRIP] })) as never);
+    const ctx = ctxForCommand();
+    await dispatch(ctx);
+    expect(ctx.reply).not.toHaveBeenCalled();
+    expect(html()).toContain("┌");
+  });
+
+  it("on: a failed trip list still renders, with no error shown", async () => {
+    (config as { tripCard?: boolean }).tripCard = true;
+    vi.mocked(api.tripsOn).mockRejectedValue(new Error("404 Location awareness is off"));
+    const ctx = ctxForCommand();
+    await dispatch(ctx);
+    expect(ctx.reply).not.toHaveBeenCalled();
+    expect(sendRich).toHaveBeenCalledOnce();
+    expect(html()).toContain("»");
+    expect(html()).not.toContain("┌");
+  });
+});
+

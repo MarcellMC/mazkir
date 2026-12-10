@@ -154,4 +154,61 @@ describe("ApiClient", () => {
     await api.ackLocationOutbox("n1");
     expect((fetch as any).mock.calls[0][0]).toBe("http://localhost:8000/locations/outbox/n1/ack");
   });
+
+  describe("trip card", () => {
+    const card = { id: "t1", version: 2, parts: [] };
+    it("tripCard and tripsOn hit the right paths", async () => {
+      const f = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ trips: [] })));
+      await api.tripCard("t 1");
+      expect(f.mock.calls[0]![0]).toBe("http://localhost:8000/locations/trips/t%201/card");
+      await api.tripsOn("2026-01-02");
+      expect(f.mock.calls[1]![0]).toBe("http://localhost:8000/locations/trips?date=2026-01-02");
+    });
+    it("tripEdit posts the body and returns ok", async () => {
+      const f = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "done" })));
+      const r = await api.tripEdit("t1", { version: 2, op: "approve", part: "trip" });
+      expect(f.mock.calls[0]![0]).toBe("http://localhost:8000/locations/trips/t1/edit");
+      expect(JSON.parse((f.mock.calls[0]![1] as RequestInit).body as string)).toEqual({ version: 2, op: "approve", part: "trip" });
+      expect(r).toEqual({ ok: true, card, toast: "done" });
+    });
+    it("tripEdit returns a 409 body instead of throwing", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "stale" }), { status: 409 }));
+      expect(await api.tripEdit("t1", { version: 1, op: "dismiss" })).toEqual({ ok: false, status: 409, card, toast: "stale" });
+    });
+    it("tripEdit returns a 409 with a null card", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card: null, toast: "gone" }), { status: 409 }));
+      expect(await api.tripEdit("t1", { version: 1, op: "undo" })).toEqual({ ok: false, status: 409, card: null, toast: "gone" });
+    });
+    it("tripEdit keeps the toast of a 404 refusal", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ card, toast: "no such part" }), { status: 404 }));
+      expect(await api.tripEdit("t1", { version: 1, op: "undo" })).toEqual({ ok: false, status: 404, card, toast: "no such part" });
+    });
+    it("tripEdit throws ApiError when the body has no toast or is not JSON", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("boom", { status: 500 }));
+      await expect(api.tripEdit("t1", { version: 1, op: "undo" })).rejects.toMatchObject({ status: 500 });
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 503 }));
+      await expect(api.tripEdit("t1", { version: 1, op: "undo" })).rejects.toMatchObject({ status: 503 });
+    });
+    it("tripMap returns bytes, null on 404, and builds the query", async () => {
+      const f = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new Uint8Array([9, 8])));
+      const b = await api.tripMap("t1", "stop", "s1", "dark");
+      expect(Array.from(b!)).toEqual([9, 8]);
+      expect(f.mock.calls[0]![0]).toBe("http://localhost:8000/locations/trips/t1/map.png?view=stop&theme=dark&stop=s1");
+      f.mockResolvedValue(new Response("", { status: 404 }));
+      expect(await api.tripMap("t1", "trip", null, "light")).toBeNull();
+    });
+  });
+
+  it("config.tripCard is true unless TRIP_CARD=off (on by default since 2026-12-10)", async () => {
+    const saved = { t: process.env.TELEGRAM_BOT_TOKEN, u: process.env.AUTHORIZED_USER_ID, c: process.env.TRIP_CARD };
+    vi.resetModules(); vi.doUnmock("../../src/config.js");
+    process.env.TELEGRAM_BOT_TOKEN = "x"; process.env.AUTHORIZED_USER_ID = "1";
+    delete process.env.TRIP_CARD;
+    expect((await import("../../src/config.js")).config.tripCard).toBe(true);
+    vi.resetModules(); process.env.TRIP_CARD = "off";
+    expect((await import("../../src/config.js")).config.tripCard).toBe(false);
+    for (const [k, v] of [["TELEGRAM_BOT_TOKEN", saved.t], ["AUTHORIZED_USER_ID", saved.u], ["TRIP_CARD", saved.c]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
 });

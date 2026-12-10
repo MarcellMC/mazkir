@@ -84,6 +84,8 @@ class LocationRuntime:
         state = _read(self._state_path, {})
         self.chat_id: int | None = state.get("chat_id")
         deps.chat_id = lambda: self.chat_id
+        deps.end_trip_in_stay = self.end_trip_in_stay
+        self._ending: set[str] = set()         # records an end_trip_at was recorded for, not yet finished
         home, others = self._places()
         self.tracker = (Tracker.from_dict(state["tracker"], home, others, params) if state.get("tracker")
                         else Tracker(home, others, params))
@@ -95,6 +97,9 @@ class LocationRuntime:
             self._thread.start()
         for item in _read(self._inbox_path, {"events": []}).get("events", []):
             self._dispatch(item["seq"], TrackerEvent.from_dict(item["event"]))
+        # An end_trip_at the last run did not finish is looked for at the first tick, not here:
+        # finishing closes a trip (a model call), and the server's start must not wait for it.
+        self._recover_ends = True
 
     # --- places --------------------------------------------------------------
 
@@ -165,6 +170,56 @@ class LocationRuntime:
             self._dispatch(seq, ev)
         return self.deps.outbox.serve()
 
+    def end_trip_in_stay(self, trip_id: str, stop_id: str, record_id: str | None = None) -> bool:
+        """The tracker lets the open trip go at that stop: you are staying where it ended (`end_trip_at`).
+
+        Called under the trip's lock; this lock is never held while waiting for
+        a trip's, so the order cannot deadlock. Persisted at once, so a restart
+        does not bring the trip back. The record is remembered until its end is
+        finished: should finishing fail, the clock finishes it.
+        """
+        with self._lock:
+            if not self.tracker.end_trip_in_stay(trip_id, stop_id):
+                return False
+            self._persist()
+            self._ending.add(record_id or trip_id)
+            return True
+
+    def _finish_ends(self) -> None:
+        """Finish any `end_trip_at` not finished: a failure, or a stop, after the tracker let the trip go.
+
+        The first call after a start looks through every record once: one
+        marked `ending`, or an open one of the trip the tracker last let go
+        (`state.json` has the handover; the record may never have heard).
+        """
+        from src.services.location.edits import finish_end, handed_over_to
+
+        with self._lock:
+            handed = self.tracker.handed_over
+            scan, self._recover_ends = self._recover_ends, False
+        if scan:
+            try:
+                found = {r["id"] for r in self.deps.records.all()
+                         if r.get("ending") or handed_over_to(r, handed) is not None}
+            except Exception as exc:
+                logger.error("location trips: looking for unfinished ends failed: %s", safe_error(exc))
+                with self._lock:
+                    self._recover_ends = True
+                found = set()
+            with self._lock:
+                self._ending |= found
+        with self._lock:
+            ids = sorted(self._ending)
+        for trip_id in ids:
+            try:
+                done = finish_end(trip_id, self.deps, handed)
+            except Exception as exc:
+                logger.error("location trips: finishing an ended trip failed: %s", safe_error(exc))
+                continue
+            if done:
+                with self._lock:
+                    self._ending.discard(trip_id)
+
     def ack(self, item_id: str) -> bool:
         return self.deps.outbox.ack(item_id)
 
@@ -183,6 +238,8 @@ class LocationRuntime:
             queued = [(self._inbox_add(ev), ev) for ev in events]
         for seq, ev in queued:
             self._dispatch(seq, ev)
+        if self._ending or self._recover_ends:
+            self._finish_ends()
         # A share that stops still closes the open stay (SHARE_ENDED), but
         # says nothing: the owner did not want "Location sharing stopped"
         # (2026-11-15). The list stays so the clock can push a notice again.
@@ -223,6 +280,44 @@ class LocationRuntime:
                 self.deps.outbox.update(rec["arrival_item"], receipt)
             self.deps.records.save(rec)
             return receipt
+
+    def your_block_written(self, start: dt.datetime, end: dt.datetime) -> list[str]:
+        """A block of yours was written over start–end: each trip it overlaps looks again; the ids of those it changed.
+
+        Sauna logged at home after the trip is what one of its stops was
+        (trip activities spec §3), but nothing about the trip moves any more, so
+        no tracker event would re-plan it. Only trips that left on the block's
+        days or the calendar day before are opened (`TripRecords.left_on`), and
+        only a trip whose stops, blocks or merges actually change is saved and
+        its card version bumped.
+        """
+        from src.services.location import pipeline
+        from src.services.location.records import next_version
+
+        zone = ZoneInfo(self.deps.tz)
+        first = start.astimezone(zone).date() - dt.timedelta(days=1)       # a trip from the night before
+        last = end.astimezone(zone).date()
+        dates = {first + dt.timedelta(days=i) for i in range((last - first).days + 1)}
+        now = self.deps.now()
+        changed = []
+        for trip_id in self.deps.records.left_on(dates, self.deps.tz):
+            with self.deps.records.lock_for(trip_id):
+                rec = self.deps.records.get(trip_id)
+                if rec is None or rec.get("joined_into"):
+                    continue
+                trip = trip_of(rec)
+                if not (trip.left_at < end and (trip.back_at or now) > start):
+                    continue
+                before = json.dumps([rec.get(k) for k in ("stops", "blocks", "merged")], sort_keys=True, default=str)
+                pipeline._apply(rec, self.deps, pipeline._places(self.deps))
+                after = json.dumps([rec.get(k) for k in ("stops", "blocks", "merged")], sort_keys=True, default=str)
+                if before == after:
+                    continue
+                pipeline._refresh_arrival(rec, self.deps)
+                next_version(rec)
+                self.deps.records.save(rec)
+                changed.append(trip_id)
+        return changed
 
     def tap(self, trip_id: str, line: str, action: str) -> dict[str, Any]:
         """A button on a trip message. Raises KeyError when the trip is gone.
@@ -302,12 +397,43 @@ class LocationRuntime:
         else:
             out["toast"] = "That line is gone — refresh /day."
             return out
+        # ✓ confirms the trip's purpose only when it covers the block that
+        # carries it (spec §5.2): ✓ All, or ✓ on the trip's own block.
+        return self._settle_parts(rec, parts, action, out, keep_approved=line == "all" and action == "no",
+                                  confirm=line == "all" or "trip" in parts)
+
+    def settle_parts(self, trip_id: str, parts: list[str], action: str,
+                     confirm: bool | None = None) -> dict[str, Any]:
+        """✓ (`ok`) or ✕ (`no`) on a trip's parts, by block key (`trip`, `stop:s1`, `leg:s1-s2`).
+
+        The trip card's path to what a tap on the arrival message does: the
+        same `approvals` and `syncs` for the route to run, and the same
+        settling of a block of yours the trip merged with. `confirm` says the
+        tap was on the whole trip (✓ All), which confirms its purpose even
+        when the trip has no block of its own (legs); by default, whether
+        `trip` is among the parts. Raises KeyError when the trip is gone.
+        """
+        with self.deps.records.lock_for(trip_id):
+            rec = self.deps.records.get(trip_id)
+            if rec is None:
+                raise KeyError(trip_id)
+            out: dict[str, Any] = {"receipt": None, "toast": None, "open_question": None, "approvals": [],
+                                   "syncs": [], "rerender": False}
+            if rec.get("joined_into"):
+                out["toast"] = JOINED_TRIP
+                return out
+            if confirm is None:
+                confirm = "trip" in parts
+            return self._settle_parts(rec, parts, action, out, keep_approved=False, confirm=confirm)
+
+    def _settle_parts(self, rec: dict, parts: list[str], action: str, out: dict[str, Any], *,
+                      keep_approved: bool, confirm: bool) -> dict[str, Any]:
         state = "approved" if action == "ok" else "dismissed"
         kept = 0
         for part in parts:
             ref = (rec.get("blocks") or {}).get(part)
             if ref and not ref.get("gone"):
-                if line == "all" and action == "no" and self._all_approved(ref):
+                if keep_approved and self._all_approved(ref):
                     kept += 1               # ✕ Not right keeps what you ✓'d
                     continue
                 # Every piece of a block split at midnight, not only the first.
@@ -318,9 +444,7 @@ class LocationRuntime:
             if merged and not merged.get("confirmed"):
                 if self._settle_merged(merged, action):
                     out["syncs"].append((merged["date"], merged["event_id"]))
-        # ✓ confirms the trip's purpose only when it covers the block that
-        # carries it (spec §5.2): ✓ All, or ✓ on the trip's own block.
-        if action == "ok" and (line == "all" or "trip" in parts):
+        if action == "ok" and confirm:
             rec["confirmed"] = True
         self.deps.records.save(rec)
         out["rerender"] = True

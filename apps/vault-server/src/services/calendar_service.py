@@ -710,6 +710,28 @@ class CalendarService:
             logger.error(f"Failed to cancel event: {e}")
             return False
 
+    async def uncancel_event(self, event_id: str) -> bool:
+        """Put back an entry `cancel_event` cancelled in Mazkir's own calendar (`status: "confirmed"`).
+
+        The trip card's ↶ uses it when it takes back an edit that cancelled a
+        block you had approved. Same guards as `cancel_event`; never raises.
+        """
+        if not self._initialized or not self._calendar_id:
+            logger.error("Calendar service not properly initialized")
+            return False
+
+        try:
+            self._service.events().patch(
+                calendarId=self._calendar_id,
+                eventId=event_id,
+                body={"status": "confirmed"},
+            ).execute()
+            logger.info(f"Restored cancelled event: {event_id}")
+            return True
+        except HttpError as e:
+            logger.error(f"Failed to restore cancelled event: {e}")
+            return False
+
     async def mark_event_complete(self, event_id: str, instance_date: Optional[str] = None) -> bool:
         """Mark a calendar event as complete.
 
