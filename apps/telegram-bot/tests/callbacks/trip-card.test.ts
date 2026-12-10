@@ -153,8 +153,9 @@ describe("trip card taps", () => {
     api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "Named" });
     await fire("tc:abcdef12:3:a1:p0");
     expect(api.tripEdit).toHaveBeenLastCalledWith("abcdef12", { version: 3, op: "name_stop", part: "#0", args: { name: "Market" } });
+    // A map letter: the server looks the letter up, names the stop and learns the place.
     await fire("tc:abcdef12:3:pb:p1");
-    expect(api.tripEdit).toHaveBeenLastCalledWith("abcdef12", { version: 3, op: "name_stop", part: "#1", args: { name: "Park" } });
+    expect(api.tripEdit).toHaveBeenLastCalledWith("abcdef12", { version: 3, op: "name_stop", part: "#1", args: { letter: "b" } });
   });
 
   it("names the trip from tripNameGuesses", async () => {

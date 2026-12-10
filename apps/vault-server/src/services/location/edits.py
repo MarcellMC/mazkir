@@ -295,7 +295,8 @@ def stop_changed(rec: dict[str, Any], stop_id: str) -> bool:
 
 # --- applying an edit ---------------------------------------------------------
 
-def apply_edit(trip_id: str, op: str, args: dict[str, Any], deps, *, resolve: Resolve | None = None) -> dict[str, Any]:
+def apply_edit(trip_id: str, op: str, args: dict[str, Any], deps, *, resolve: Resolve | None = None,
+               osm: str | None = None) -> dict[str, Any]:
     """One edit, made under the trip's lock: validate, record, re-plan, redraw.
 
     Returns `{"record", "receipt", "conflict", "cancelled", "calendar_failed"}`,
@@ -338,7 +339,8 @@ def apply_edit(trip_id: str, op: str, args: dict[str, Any], deps, *, resolve: Re
             _street(out, extra)
         elif op == "name_stop":
             sid = _stop(trip, args, rec)
-            place, osm = args.get("place"), None
+            # `osm`: the trip card's map letter (run_tool's `_fast` only, never the model's words).
+            place = args.get("place")
             if args.get("ref"):
                 place, osm = _place_of(_resolve(args["ref"], deps, resolve), place)
             out = pipeline.apply_answer(trip_id, sid, _required(args, "name"), place, deps, osm=osm)

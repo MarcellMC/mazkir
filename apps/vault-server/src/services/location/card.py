@@ -21,10 +21,21 @@ def near_places(deps, stop) -> list[tuple[str, str, float, float]]:
 
     The same list lettered the map's pins and the card's name buttons, so the two agree.
     """
+    return [(LETTERS[i], p.name, p.lat, p.lng) for i, p in enumerate(_named_near(deps, stop))]
+
+
+def _named_near(deps, stop) -> list:
     mapped = map_near(deps.map_index, stop.lat, stop.lng, 20, radius_m=90)
     named = [p for p in mapped if getattr(p, "group", None) == "place" and p.name
              and p.lat is not None and p.lng is not None]
-    return [(LETTERS[i], p.name, p.lat, p.lng) for i, p in enumerate(named[:5])]
+    return named[:5]
+
+
+def near_place(deps, stop, letter: str):
+    """The map place lettered `letter` (A–E, either case) at this stop, as `near_places` letters it; None if there is none."""
+    i = LETTERS.find(letter.upper()) if len(letter) == 1 else -1
+    named = _named_near(deps, stop) if i >= 0 else []
+    return named[i] if i < len(named) else None
 
 
 def _iso(ts: dt.datetime | None, zone: ZoneInfo) -> str | None:

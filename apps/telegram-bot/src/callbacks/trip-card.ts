@@ -184,7 +184,8 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
   const letter = /^p([a-e])$/.exec(op);
   if (letter) {
     const place = p?.places.find((pl) => pl.letter.toLowerCase() === letter[1]);
-    return place ? send(client, id, { version, op: "name_stop", part: part!, args: { name: place.label } }, p!.id) : missing;
+    // The server looks the letter up, names the stop and learns the place (with its map id).
+    return place ? send(client, id, { version, op: "name_stop", part: part!, args: { letter: letter[1] } }, p!.id) : missing;
   }
 
   if (op === "ts") {
