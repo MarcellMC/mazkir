@@ -29,6 +29,37 @@ const all = (c: TripCard) => [
   splitScreen(c, 0), tripMenu(c), notRightScreen(c),
 ];
 
+/** The breadcrumbs at the top of a screen: the buttons' labels, then the bold step. */
+function pathOf(h: string): string[] {
+  const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>") + 8);
+  const steps = [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]!);
+  const here = /<b>([^<]*)<\/b>/.exec(t)?.[1];
+  return here ? [...steps, here] : steps;
+}
+
+describe("trip screen breadcrumbs", () => {
+  it("each screen starts with its path", () => {
+    const c = card();
+    expect(pathOf(stopScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe"]);
+    expect(pathOf(stopScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2"]);
+    expect(pathOf(nameScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2 ›", "Name"]);
+    expect(pathOf(timesScreen(c, 0, 0, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Times"]);
+    expect(pathOf(splitScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Split"]);
+    expect(pathOf(tripMenu(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Edit"]);
+    expect(pathOf(notRightScreen(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Not right"]);
+    expect(pathOf(stopScreen(c, 9).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Gone"]);
+    expect(pathOf(stopScreen(card({ name: null }), 0).html)).toEqual(["Mon 5 Jan ›", "Trip ›", "Cafe"]);
+  });
+  it("the trip step is the card and the stop step its screen, at the card's version", () => {
+    const h = nameScreen(card(), 1).html;
+    const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>"));
+    expect(cbs(t)).toEqual(["day:2026-01-05", "tc:abcdef12:3:bk", "tc:abcdef12:3:ed:p1"]);
+  });
+  it("no screen keeps the old ↑ buttons", () => {
+    for (const s of all(card())) expect(s.html).not.toContain("↑");
+  });
+});
+
 describe("trip screens", () => {
   it("every callback is within 64 bytes and non-empty", () => {
     for (const s of all(card())) for (const d of cbs(s.html)) {

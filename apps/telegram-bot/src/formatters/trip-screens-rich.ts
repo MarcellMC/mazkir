@@ -30,13 +30,15 @@
  *   no  trip      dismiss the trip (not a trip at all)
  *   nr  trip      open the "what's not right" screen
  *   th  trip      toggle the map theme (◐)
- *   day:<date>    (not tc:) the day view: every screen's crumbs, the card's too
+ *   day:<date>    (not tc:) the day view: the first step of every screen's breadcrumbs
  */
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import { config } from "../config.js";
 import { escapeHtml } from "./telegram.js";
 import { cellButtons } from "./rich-buttons.js";
-import { btn, tgTime } from "./trip-tree.js";
+import { btn, cb, tgTime } from "./trip-tree.js";
+import { breadcrumbs, longDay } from "./breadcrumbs.js";
+import type { Crumb } from "./breadcrumbs.js";
 
 export interface TripScreen {
   html: string;
@@ -69,11 +71,6 @@ export function calendarDay(iso: string): string {
   }).format(new Date(Date.parse(iso)));
 }
 
-function dayLabel(day: string): string {
-  const d = new Date(`${day}T12:00:00Z`);
-  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", day: "numeric" }).format(d);
-}
-
 /** Wall-clock HH:MM of an ISO moment shifted by `deltaMin`, in the ISO's own offset. */
 function hm(iso: string, deltaMin = 0): string {
   const m = /([+-])(\d\d):(\d\d)$/.exec(iso);
@@ -95,19 +92,21 @@ function table(rows: string[][]): string {
   return rs.length ? `<table>${rs.map((r) => `<tr>${cellButtons(...r)}</tr>`).join("")}</table>` : "";
 }
 
-/** Back to the /day this trip is drawn on, in the same message. */
-export function dayCrumb(card: TripCard): string {
+/** The breadcrumbs `Sun 6 Dec / <trip> / <stop> / <leaf>`: the calendar day
+ *  the trip left (the /day it is drawn on, R30), the trip, a stop and the screen
+ *  under it, each step a tap that redraws it in the same message. */
+export function tripPath(card: TripCard, opts: { stop?: number; leaf?: string } = {}): string {
   const day = calendarDay(card.left);
-  return `<tg-button type="callback_data" data="day:${day}">↑ ${dayLabel(day)}</tg-button>`;
-}
-
-function crumbs(card: TripCard, stop?: number): string {
-  const row = [
-    btn(card, "↑ Trip", "bk"),
-    ...(stop !== undefined ? [btn(card, `↑ Stop ${stopNo(card, stop).n}`, "ed", `p${stop}`)] : []),
-    dayCrumb(card),
+  const path: Crumb[] = [
+    { label: longDay(day), data: `day:${day}` },
+    { label: card.name ?? "Trip", data: cb(card, "bk") },
   ];
-  return table([row]);
+  if (opts.stop !== undefined) {
+    const p = card.parts[opts.stop];
+    path.push({ label: p?.name ?? `Stop ${stopNo(card, opts.stop).n}`, data: cb(card, "ed", `p${opts.stop}`) });
+  }
+  if (opts.leaf) path.push({ label: opts.leaf });
+  return breadcrumbs(path);
 }
 
 function stopNo(card: TripCard, i: number): { n: number; total: number } {
@@ -132,7 +131,7 @@ function pick(card: TripCard, part: number | string): { i: number; p: TripCardPa
 
 function empty(card: TripCard, part?: number | string): TripScreen {
   const leg = part !== undefined && card.parts[partIndex(card, part)]?.kind === "leg";
-  return { html: `${crumbs(card)}<p><i>${leg ? "That is a leg, not a stop." : "That part is gone."}</i></p>`, map: null };
+  return { html: `${tripPath(card, { leaf: leg ? "Leg" : "Gone" })}<p><i>${leg ? "That is a leg, not a stop." : "That part is gone."}</i></p>`, map: null };
 }
 
 /** The stop just before stop `i` (legs between are skipped), or -1 when there
@@ -170,7 +169,7 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
   const { n, total } = stopNo(card, i);
   const end = p.open && card.open ? "now" : tgTime(p.end);
   const glyph = { approved: "✓", pending: "●", asked: "○", pause: "·", dismissed: "✕" }[p.state] ?? "●";
-  let html = head(card, map) + crumbs(card);
+  let html = head(card, map) + tripPath(card, { stop: i });
   html += `<p><b>Stop ${n} of ${total} · ${title(p)}</b>  ${glyph}<br/>${tgTime(p.start)}–${end} · ${dur(minutes(p.start, p.end))}</p>`;
   if (p.places.length) {
     html += `<p>Nearby: ${p.places.slice(0, 4).map((pl) => `<b>${escapeHtml(pl.letter.toUpperCase())}</b> ${escapeHtml(pl.label)} (${pl.distance_m} m)`).join(" · ")}</p>`;
@@ -207,7 +206,7 @@ export function nameScreen(card: TripCard, part: number | string): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
   const rows = nameButtons(card, p, i);
   rows.push([btn(card, "✎ Type it", "ty", `p${i}`)]);
-  const html = head(card, map) + crumbs(card, i)
+  const html = head(card, map) + tripPath(card, { stop: i, leaf: "Name" })
     + `<p><b>What was stop ${stopNo(card, i).n}?</b><br/>Now: ${p.name ? escapeHtml(p.name) : "<i>unnamed</i>"}. Pick a place, or type it.</p>`
     + table(rows);
   return { html, map };
@@ -229,7 +228,7 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
   const label = `stop ${stopNo(card, hit.i).n} · ${hit.p.name ? escapeHtml(hit.p.name) : "unnamed"}`;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: stopIdx } : null;
   const length = minutes(a, b) + de - ds;
-  let html = head(card, map) + crumbs(card, stopIdx)
+  let html = head(card, map) + tripPath(card, { stop: stopIdx, leaf: "Times" })
     + `<p><b>Times · ${label}</b><br/>Start  <b>${hm(a, ds)}</b>${signed(ds)}<br/>End  <b>${hm(b, de)}</b>${signed(de)}  · ${length} min</p>`;
   if (length <= 0) html += "<p><i>The end is before the start.</i></p>";
   const pad = (which: "s" | "e") =>
@@ -255,7 +254,7 @@ export function splitScreen(card: TripCard, part: number | string): TripScreen {
     const m = Math.round((span * f) / 5) * 5;
     if (m > 0 && m < span && !at.includes(m)) at.push(m);
   }
-  let html = head(card, map) + crumbs(card, i)
+  let html = head(card, map) + tripPath(card, { stop: i, leaf: "Split" })
     + `<p><b>Split stop ${stopNo(card, i).n} · ${title(p)}</b><br/>${tgTime(p.start)}–${tgTime(p.end)}</p>`
     + "<p>Two things happened here? Where does the second begin?</p>";
   if (!at.length) html += "<p><i>Too short to split.</i></p>";
@@ -282,7 +281,7 @@ export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): 
   const html0 = `<p><b>Edit the whole trip · ${escapeHtml(card.name ?? "Unnamed trip")}</b><br/>`
     + `${tgTime(card.left)} → ${card.back && !card.open ? tgTime(card.back) : "now"} · ${live.length} stops</p>`
     + "<p><b>Rename</b></p>";
-  let html = head(card, map) + crumbs(card) + html0 + table(rows);
+  let html = head(card, map) + tripPath(card, { leaf: "Edit" }) + html0 + table(rows);
   if (live.length > 1) {
     html += "<p><b>Split trip at a stop</b> <i>(the trip ends there; a new one starts after it)</i></p>";
     html += table(live.slice(0, 12).map(({ p, i }) => [btn(card, `${stopNo(card, i).n} · ${hm(p.start)}–${hm(p.end)}`, "st", `p${i}`)]));
@@ -297,7 +296,7 @@ export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): 
 export function notRightScreen(card: TripCard): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
   const first = card.parts.findIndex((p) => p.kind === "stop" && p.state !== "dismissed");
-  const html = head(card, map) + crumbs(card)
+  const html = head(card, map) + tripPath(card, { leaf: "Not right" })
     + `<p><b>What's not right about ${escapeHtml(card.name ?? "this trip")}?</b></p>`
     + table([
       [first >= 0 ? btn(card, "A stop is wrong", "ed", `p${first}`) : "", btn(card, "The name is wrong", "tm", "trip")],
