@@ -59,6 +59,17 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (
 Other commands: `env` prints the sandbox settings (never the token). `check [worktree]` runs the
 guards and exits non-zero if one fails. `--help` lists everything.
 
+## Trip messages without a live location
+
+The sandbox gets no live location, so Mazkir never asks about a stop there. Two sandbox-only
+commands in the test chat send the trip messages as they would arrive, from the copied data:
+
+- `/try_stop [YYYY-MM-DD]`: the question at a stop, for the newest trip with a stop from that day
+  back a week (an unnamed stop if it has one);
+- `/try_home [YYYY-MM-DD]`: the message when you get home, for the same trip.
+
+They exist only when `MAZKIR_SANDBOX=1`, and acknowledge nothing in the outbox.
+
 ## Things that have bitten us
 
 - **One poller per bot token.** Telegram allows only one process reading a token at a time. Do not
