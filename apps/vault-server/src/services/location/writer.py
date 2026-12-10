@@ -35,7 +35,6 @@ from src.services.location.guess import _metres
 from src.services.photo_notes import embed_photos_in_note
 from src.services.location.edits import trip_of
 from src.services.location.model import Stop, Trip
-from src.services.location.names import name_key
 
 logger = logging.getLogger(__name__)
 
@@ -195,12 +194,6 @@ def _overlap_ratio(a: tuple[dt.datetime, dt.datetime], b: tuple[dt.datetime, dt.
     return max(0.0, overlap) / longest
 
 
-def _inside_ratio(inner: tuple[dt.datetime, dt.datetime], outer: tuple[dt.datetime, dt.datetime]) -> float:
-    """How much of `inner` lies inside `outer`, as a share of `inner`."""
-    overlap = (min(inner[1], outer[1]) - max(inner[0], outer[0])).total_seconds()
-    return max(0.0, overlap) / max((inner[1] - inner[0]).total_seconds(), 1.0)
-
-
 def _days(specs: list[BlockSpec], rec: dict, zone: ZoneInfo) -> list[str]:
     days = set()
     for s in specs:
@@ -230,23 +223,6 @@ def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: Z
     return out
 
 
-def yours_inside(events, rec: dict[str, Any], start: dt.datetime, end: dt.datetime, zone: ZoneInfo) -> list[dict]:
-    """Blocks of yours the trip did not take, at least half of which lies inside start–end:
-    what the card offers to join (naming the trip after one makes `_match` take it). Earliest first."""
-    days = sorted({start.astimezone(zone).date().isoformat(), end.astimezone(zone).date().isoformat()})
-    taken = {f["event_id"] for ref in [*(rec.get("blocks") or {}).values(), *(rec.get("merged") or {}).values()]
-             for f in fragments(ref)}
-    out = []
-    for _, e in _user_blocks(events, days, rec["id"], taken, zone):
-        if not e.get("name") or not e.get("end_time"):
-            continue
-        ui = _interval(_parse(e.get("start_time"), zone), _parse(e.get("end_time"), zone))
-        if ui is not None and _inside_ratio(ui, (start, end)) >= MERGE_OVERLAP:
-            out.append((ui[0], e))
-    out.sort(key=lambda item: item[0])
-    return [e for _, e in out]
-
-
 def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
     """This trip's own blocks as the store has them, by part — so a write the record missed is adopted."""
     found: dict[str, list[tuple[str, dict]]] = {}
@@ -269,10 +245,7 @@ def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo
     A block of yours with no end ("Dog walk", said as you leave) is the trip
     when it starts within 15 minutes of it. A block with both times is the
     same activity only when the two overlap by half or more: a "Phone call
-    10:00–10:10" must not swallow a 40-minute walk that began then. One with
-    the spec's own name is the same activity when at least half of it lies
-    inside the spec, however short it is: "Sauna 21:53–22:23" is the trip
-    named Sauna that ran 21:27–23:09 (6 Dec), and a name match outranks time alone.
+    10:00–10:10" must not swallow a 40-minute walk that began then.
     """
     pairs = []
     for s in specs:
@@ -284,10 +257,8 @@ def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo
             ratio = _overlap_ratio(si, ui)
             open_ = not e.get("end_time")
             near = open_ and abs(ui[0] - si[0]) <= MERGE_WINDOW
-            named = (not open_ and name_key(e.get("name") or "") == name_key(s.name)
-                     and _inside_ratio(ui, si) >= MERGE_OVERLAP)
-            if ratio >= MERGE_OVERLAP or near or named:
-                pairs.append((ratio + (1.0 if near or named else 0.0), s.part, day, e))
+            if ratio >= MERGE_OVERLAP or near:
+                pairs.append((ratio + (1.0 if near else 0.0), s.part, day, e))
     pairs.sort(key=lambda p: -p[0])
     taken_specs, taken_users, out = set(), set(), {}
     for _, part, day, e in pairs:

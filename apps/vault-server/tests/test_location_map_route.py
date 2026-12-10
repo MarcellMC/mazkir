@@ -48,8 +48,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(route.settings, "location_awareness", "on")
     monkeypatch.setattr(route.settings, "vault_timezone", TZ)
     records = seed(tmp_path)
-    deps = SimpleNamespace(records=records, raw_dir=tmp_path / "raw", map_index=None, tz=TZ,
-                           events=SimpleNamespace(get_events=lambda day: []))
+    deps = SimpleNamespace(records=records, raw_dir=tmp_path / "raw", map_index=None, tz=TZ)
     monkeypatch.setattr(route, "_runtime", lambda: SimpleNamespace(deps=deps))
     app = FastAPI()
     app.include_router(route.router)

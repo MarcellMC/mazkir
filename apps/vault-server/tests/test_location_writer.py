@@ -469,24 +469,3 @@ def test_photo_with_no_replacement_goes_to_the_note(store):
     events_, run_tool = store
     apply_blocks(rec, plan_blocks(rec, []), run_tool=run_tool, events=events_, tz=TZ, vault=vault)
     assert "![[a.jpg]]" in vault.append_to_daily_section.call_args.kwargs["content"]
-
-
-def test_your_shorter_block_with_the_trips_name_is_the_trip(store):          # Sauna, 6 Dec
-    # The trip ran 21:27–23:09 and you logged "Sauna 21:53–22:23" as it went: under a third of the
-    # trip, but the same activity by name, so the trip completes your block rather than adding another.
-    events, _ = store
-    events.create_event(date="2026-11-06", name="Sauna", start_time="2026-11-06T21:53:00",
-                        end_time="2026-11-06T22:23:00")
-    rec = apply(record(t(6, 21, 27), t(6, 23, 9), purpose={"name": "sauna", "destination": None,
-                                                          "source": "guess"}), store)
-    assert "trip" in rec["merged"] and "trip" not in rec["blocks"]
-    assert [e["name"] for e in events.get_events("2026-11-06")] == ["Sauna"]
-
-
-def test_a_same_named_block_mostly_outside_the_trip_stays_yours(store):
-    events, _ = store
-    events.create_event(date="2026-11-06", name="Sauna", start_time="2026-11-06T20:00:00",
-                        end_time="2026-11-06T21:40:00")
-    rec = apply(record(t(6, 21, 27), t(6, 23, 9), purpose={"name": "Sauna", "destination": None,
-                                                          "source": "guess"}), store)
-    assert rec["merged"] == {} and len(events.get_events("2026-11-06")) == 2

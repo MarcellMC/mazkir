@@ -1081,32 +1081,3 @@ def test_undo_join_tapped_on_the_later_trip(tmp_path, monkeypatch):
     assert undo(client, deps).status_code == 200
     assert not deps.records.get(TRIP2).get("joined_into")
     assert len(stop_parts(card_of(client))) == 1 and len(stop_parts(card_of(client, TRIP2))) == 1
-
-
-# --- joining a block of yours (Sauna, 6 Dec) -------------------------------------
-
-def test_join_with_your_block_names_the_trip_and_takes_it_and_undo_gives_it_back(env):
-    import datetime as dt
-
-    client, deps = env
-    card = client.get(f"/locations/trips/{TRIP}/card").json()
-    left = dt.datetime.fromisoformat(card["left"])
-    day = left.date().isoformat()
-    start, end = left + dt.timedelta(minutes=5), left + dt.timedelta(minutes=15)
-    mine = deps.events.create_event(date=day, name="Sauna", start_time=start.strftime("%Y-%m-%dT%H:%M:%S"),
-                                    end_time=end.strftime("%Y-%m-%dT%H:%M:%S"))
-    card = client.get(f"/locations/trips/{TRIP}/card").json()
-    assert [b["name"] for b in card["your_blocks"]] == ["Sauna"]
-
-    r = edit(client, card["version"], "name_trip", "trip", name="Sauna")
-    assert r.status_code == 200, r.text
-    rec = deps.records.get(TRIP)
-    assert rec["merged"]["trip"]["event_id"] == mine["id"] and "trip" not in rec["blocks"]
-    assert r.json()["card"]["your_blocks"] == []
-    assert [e["name"] for e in deps.events.get_events(day) if e["name"] == "Sauna"] == ["Sauna"]
-
-    r = edit(client, r.json()["card"]["version"], "undo", "trip")
-    assert r.status_code == 200, r.text
-    assert [b["name"] for b in r.json()["card"]["your_blocks"]] == ["Sauna"]
-    still = next(e for e in deps.events.get_events(day) if e["id"] == mine["id"])
-    assert (still.get("trip") or {}).get("id") != TRIP

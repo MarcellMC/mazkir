@@ -58,16 +58,6 @@ export interface TripCard {
   parts: TripCardPart[];
   can_undo: boolean;
   has_map: boolean;
-  /** Blocks of yours, at least half inside the trip, that the trip did not take:
-   *  the trip menu offers "⇄ Join with <name>", which names the trip after one
-   *  so the trip takes it. Earliest first, at most 3. */
-  your_blocks?: TripYourBlock[];
-}
-
-export interface TripYourBlock {
-  name: string;
-  start: string; // ISO with offset
-  end: string;
 }
 
 /** `GET /locations/trips?date=YYYY-MM-DD`. */
