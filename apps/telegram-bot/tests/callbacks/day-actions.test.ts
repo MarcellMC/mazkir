@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const api = vi.hoisted(() => ({
   getDaily: vi.fn(), setBlockState: vi.fn(), approveAll: vi.fn(),
   fillGap: vi.fn(), patchEvent: vi.fn(), deleteEvent: vi.fn(), cancelEvent: vi.fn(),
+  // The trip card is on by default (2026-12-10), so /day also lists the day's trips.
+  tripsOn: vi.fn(async () => ({ trips: [] })),
 }));
 vi.mock("../../src/api/client.js", () => ({ api }));
 
@@ -354,10 +356,11 @@ describe("dismissing a proposal makes it go away", () => {
     // Asserted on the rendered markup, not on the store: the bug was that
     // the row came back on screen, so the screen is what has to be checked.
     // Before the fix this still contained "Sleep?".
-    expect(renderedHtml()).not.toContain("Sleep?");
+    // The tree /day (on by default) draws a guess as a marked name, the classic one as "Name?".
+    expect(renderedHtml()).not.toContain("Sleep");
     // The untouched gap still offers its own guess — otherwise this would
     // also pass if proposals had simply stopped rendering altogether.
-    expect(renderedHtml()).toContain("Gym?");
+    expect(renderedHtml()).toContain("Gym");
   });
 
   it("leaves a different chat's view alone", async () => {

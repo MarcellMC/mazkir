@@ -248,8 +248,9 @@ did. `send-rich.ts` gains that path, including the edit that keeps or swaps the 
 
 ### 6.2 The switch
 
-`TRIP_CARD=on` in the bot's environment turns on the new `/day` and opens the trip card from it.
-It is off by default, so merging changes nothing live. The sandbox runs with it on. Trip messages
+`TRIP_CARD` in the bot's environment turns on the new `/day` and opens the trip card from it.
+It was planned off by default; on 2026-12-10 the owner made it **on by default**, so merging
+switches the live bot to it, and `TRIP_CARD=off` puts the old `/day` back. The sandbox runs with it on. Trip messages
 sent by the server (questions at a stop, the arrival message) are unchanged in this design.
 
 ### 6.3 What they look like

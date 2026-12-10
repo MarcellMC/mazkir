@@ -199,14 +199,14 @@ describe("ApiClient", () => {
     });
   });
 
-  it("config.tripCard is false unless TRIP_CARD=on", async () => {
+  it("config.tripCard is true unless TRIP_CARD=off (on by default since 2026-12-10)", async () => {
     const saved = { t: process.env.TELEGRAM_BOT_TOKEN, u: process.env.AUTHORIZED_USER_ID, c: process.env.TRIP_CARD };
     vi.resetModules(); vi.doUnmock("../../src/config.js");
     process.env.TELEGRAM_BOT_TOKEN = "x"; process.env.AUTHORIZED_USER_ID = "1";
     delete process.env.TRIP_CARD;
-    expect((await import("../../src/config.js")).config.tripCard).toBe(false);
-    vi.resetModules(); process.env.TRIP_CARD = "on";
     expect((await import("../../src/config.js")).config.tripCard).toBe(true);
+    vi.resetModules(); process.env.TRIP_CARD = "off";
+    expect((await import("../../src/config.js")).config.tripCard).toBe(false);
     for (const [k, v] of [["TELEGRAM_BOT_TOKEN", saved.t], ["AUTHORIZED_USER_ID", saved.u], ["TRIP_CARD", saved.c]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }

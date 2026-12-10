@@ -34,7 +34,7 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (
 - **No coding sessions.** The vault repo and session paths point into the copy, and the server
   refuses `propose_coding_session` in the sandbox: a session would branch from the live repos.
 - **The trip card is on.** The sandbox bot runs with `TRIP_CARD=on`, whatever the live `.env`
-  says. To try the old `/day`, run `TRIP_CARD=off infra/sandbox/sandbox.sh up`.
+  says (it is on by default everywhere since 2026-12-10). To try the old `/day`, run `TRIP_CARD=off infra/sandbox/sandbox.sh up`.
 - **A separate bot.** It uses the test token, so replies and server notices go to the test chat.
 - **Guards.** `up` refuses to start, and says why, if the calendar switch is on, the token is the
   live one, any path points into the live data or vault, the worktree is the main checkout, or the port (8001, or `MAZKIR_SANDBOX_PORT`) is busy. `check` runs the same tests. The port check matters when you try two worktrees at once. The
