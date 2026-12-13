@@ -160,6 +160,11 @@ class Tracker:
     def last_fix_ts(self) -> dt.datetime | None:
         return self._last_seen
 
+    @property
+    def last_fix(self) -> Fix | None:
+        """The newest good fix: where the user was last seen (never leaves the server)."""
+        return self._pending or self._prev
+
     def end_trip_in_stay(self, trip_id: str, stop_id: str) -> bool:
         """You said the open trip ended at the stop you are at: from its start on, that place is a stay.
 

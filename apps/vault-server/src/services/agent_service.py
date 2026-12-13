@@ -510,7 +510,11 @@ class AgentService:
                         "distances, which blocks they became, and whether it is still open. Call it "
                         "before answering anything about a trip, and never ask the user for a time "
                         "the trip has. With neither argument, the latest trip. Places are short "
-                        "handles (m1, place:x) for find_visit / edit_trip."
+                        "handles (m1, place:x) for find_visit / edit_trip. It also returns `now`, "
+                        "where the user is right now from their live location: at home unless a "
+                        "trip is in progress, else the stop they are at or where they were last "
+                        "seen moving. Call it when asked where they are; never say you cannot see "
+                        "their location."
                     ),
                     "input_schema": {
                         "type": "object",
@@ -2582,6 +2586,16 @@ class AgentService:
         except Exception as e:
             logger.debug(f"Could not list incomplete blocks: {e}")
 
+        # Where the user is now (2026-12-13): home unless a trip is in progress. Without
+        # this line the agent told the owner it could not see a live share it was getting.
+        try:
+            from src.services.location import now as location_now, runtime as location_runtime
+            rt = location_runtime.get_runtime()
+            if rt is not None:
+                parts.extend(["", location_now.context_line(rt, self._current_chat_id or 0)])
+        except Exception as e:
+            logger.debug(f"Could not describe where the user is: {type(e).__name__}")
+
         selected = getattr(self, "_selected_date", None)
         if selected and selected != now.strftime("%Y-%m-%d"):
             parts.extend(["", f"The user is currently viewing {selected}."])
@@ -3607,9 +3621,16 @@ class AgentService:
         rt = location_runtime.get_runtime()
         if rt is None:
             return err(ErrorCode.STATE_CONFLICT, self._TRIPS_OFF)
+        from src.services.location import now as location_now
+        chat = self._current_chat_id or 0
         try:
-            return ok(view.get_trip(rt.deps, rt.handles, self._current_chat_id or 0,
-                                    trip_id=params.get("trip_id"), date=params.get("date")))
+            where = location_now.where_now(rt, chat)
+        except Exception as exc:
+            logger.debug(f"Could not describe where the user is: {type(exc).__name__}")
+            where = None
+        try:
+            return ok(view.get_trip(rt.deps, rt.handles, chat,
+                                    trip_id=params.get("trip_id"), date=params.get("date"), now=where))
         except KeyError:
             return err(ErrorCode.PATH_NOT_FOUND, "No such trip", details={"trip_id": params.get("trip_id")})
         except ValueError as exc:
