@@ -115,9 +115,13 @@ def _trip_view(rec: dict[str, Any], deps, handles, chat_id: int) -> dict[str, An
     }
 
 
-def get_trip(deps, handles, chat_id: int, *, trip_id: str | None = None, date: str | None = None) -> dict[str, Any]:
-    """One trip, or the trips of a logical day (the latest trip with neither)."""
-    return {"trips": [_trip_view(r, deps, handles, chat_id) for r in _chosen(deps, trip_id, date)]}
+def get_trip(deps, handles, chat_id: int, *, trip_id: str | None = None, date: str | None = None,
+             now: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One trip, or the trips of a logical day (the latest trip with neither), and where the user is now."""
+    out: dict[str, Any] = {"trips": [_trip_view(r, deps, handles, chat_id) for r in _chosen(deps, trip_id, date)]}
+    if now is not None:
+        out["now"] = now
+    return out
 
 
 # --- find_place -----------------------------------------------------------------

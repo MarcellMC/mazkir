@@ -3433,6 +3433,37 @@ class TestIncompleteBlocksInContext:
         assert "Incomplete blocks" not in prompt
 
 
+class TestLocationInPromptTail:
+    """2026-12-12: the live share fed an open trip and the agent said it could not see the
+    user's location, because nothing in its prompt said so. Home unless a trip is open."""
+
+    def _ctx(self, mock_services):
+        from types import SimpleNamespace
+        import pytz
+        mock_services[1].tz = pytz.timezone("Asia/Jerusalem")
+        mock_services[4].get_events.return_value = []
+        return SimpleNamespace(vault_snapshot="1 task", knowledge=None)
+
+    def test_the_line_is_in_the_prompt_when_location_is_on(self, agent, mock_services, monkeypatch):
+        monkeypatch.setattr("src.services.location.runtime._runtime", object())
+        monkeypatch.setattr("src.services.location.now.context_line",
+                            lambda rt, chat: "Location (live share): the user is at home.")
+        assert "Location (live share): the user is at home." in agent._build_system_prompt(self._ctx(mock_services))
+
+    def test_no_line_when_location_is_off(self, agent, mock_services, monkeypatch):
+        monkeypatch.setattr("src.services.location.runtime._runtime", None)
+        assert "Location (live share)" not in agent._build_system_prompt(self._ctx(mock_services))
+
+    def test_a_failing_read_costs_the_line_not_the_turn(self, agent, mock_services, monkeypatch):
+        monkeypatch.setattr("src.services.location.runtime._runtime", object())
+
+        def boom(rt, chat):
+            raise OSError("disk gone")
+        monkeypatch.setattr("src.services.location.now.context_line", boom)
+        prompt = agent._build_system_prompt(self._ctx(mock_services))
+        assert "Current date/time" in prompt and "Location (live share)" not in prompt
+
+
 class TestSelectedDateInPromptTail:
     """The hint is almost always redundant with 'Current date/time' — a
     plain /day with no argument returns today, so it must be suppressed
@@ -3646,8 +3677,9 @@ def test_get_trip_find_place_find_visit_call_the_view(agent, monkeypatch):
     monkeypatch.setattr("src.services.location.view.get_trip", gt)
     monkeypatch.setattr("src.services.location.view.find_place", fp)
     monkeypatch.setattr("src.services.location.view.find_visit", fv)
+    monkeypatch.setattr("src.services.location.now.where_now", lambda rt, chat: {"where": "home"})
     assert agent.run_tool("get_trip", {"date": "2026-11-20"})["ok"]
-    assert gt.call_args.kwargs == {"trip_id": None, "date": "2026-11-20"}
+    assert gt.call_args.kwargs == {"trip_id": None, "date": "2026-11-20", "now": {"where": "home"}}
     assert agent.run_tool("find_place", {"query": "cafe", "near": "m1"})["ok"]
     assert fp.call_args.args[3:] == ("cafe", "m1")
     assert agent.run_tool("find_visit", {"ref": "m2", "trip_id": "1a2b3c4d"})["ok"]

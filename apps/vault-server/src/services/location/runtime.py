@@ -220,6 +220,12 @@ class LocationRuntime:
                 with self._lock:
                     self._ending.discard(trip_id)
 
+    def position(self) -> tuple[str | None, "Fix | None", dt.datetime | None]:
+        """(open trip id, newest good fix, last point time), read under the tracker's lock."""
+        with self._lock:
+            trip = self.tracker.trip
+            return (trip.id if trip else None), self.tracker.last_fix, self.tracker.last_fix_ts
+
     def ack(self, item_id: str) -> bool:
         return self.deps.outbox.ack(item_id)
 
