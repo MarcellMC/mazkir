@@ -20,6 +20,7 @@ usage: sandbox.sh <command>
   check [worktree]       run every guard, exit non-zero if any fails
   up [--no-bot] [worktree]  check, then start the server (port 8001) and the bot
   down                   stop what up started
+  refresh                copy the live data again and restart the server on it (the bot keeps running)
   status                 show whether the server and bot are running
   logs [server|bot]      show the last lines of a log
   help, --help           this text
@@ -131,7 +132,13 @@ cmd_snapshot() {
       [ -f "$m" ] && ln "$m" "$SB/data/map/"
     done
   fi
-  rm -rf "$SB/logs"; mkdir -p "$SB/logs"
+  if [ "${1:-}" = keep-bot-log ]; then
+    # a refresh restarts only the server: the running bot keeps writing its own log
+    find "$SB/logs" -mindepth 1 -maxdepth 1 ! -name telegram-bot.jsonl -exec rm -rf {} + 2>/dev/null || true
+    mkdir -p "$SB/logs"
+  else
+    rm -rf "$SB/logs"; mkdir -p "$SB/logs"
+  fi
   echo "snapshot done: $SB"
 }
 
@@ -236,6 +243,7 @@ start_bg() { # name, worktree
   mkdir -p "$RUN"
   setsid "$SELF" _child "$1" "$2" > "$RUN/$1.log" 2>&1 < /dev/null &
   echo $! > "$RUN/$1.pid"
+  printf '%s\n' "$2" > "$RUN/$1.wt"
 }
 
 cmd_up() {
@@ -256,16 +264,35 @@ cmd_up() {
   fi
 }
 
+stop_one() { # server|bot
+  local pid
+  if [ -f "$RUN/$1.pid" ]; then
+    pid="$(cat "$RUN/$1.pid")"
+    kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+    rm -f "$RUN/$1.pid"
+    echo "$1 stopped"
+  fi
+}
+
 cmd_down() {
-  local n pid
-  for n in bot server; do
-    if [ -f "$RUN/$n.pid" ]; then
-      pid="$(cat "$RUN/$n.pid")"
-      kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
-      rm -f "$RUN/$n.pid"
-      echo "$n stopped"
-    fi
-  done
+  stop_one bot
+  stop_one server
+}
+
+# The test bot's refresh button runs this: stop the server, copy the live data again, and start
+# the server on it in the worktree `up` used. The bot is left alone, so the chat stays open.
+cmd_refresh() {
+  local wt i
+  wt="$(cat "$RUN/server.wt" 2>/dev/null || true)"
+  # a server started before `up` recorded its worktree: the one this script lives in
+  [ -n "$wt" ] || wt="$(realpath -m "$(dirname "$SELF")/../..")"
+  stop_one server
+  for i in $(seq 1 50); do port_busy || break; sleep 0.2; done
+  cmd_snapshot keep-bot-log
+  cmd_check "$wt"
+  mkdir -p "$RUN" "$SB/logs"
+  start_bg server "$wt"
+  echo "server restarted on the fresh copy (log: $RUN/server.log)"
 }
 
 cmd_status() {
@@ -290,6 +317,7 @@ case "${1:-help}" in
   check) shift; cmd_check "$@";;
   up) shift; cmd_up "$@";;
   down) cmd_down;;
+  refresh) cmd_refresh;;
   status) cmd_status;;
   logs) shift; cmd_logs "$@";;
   _child) shift; cmd_child "$@";;

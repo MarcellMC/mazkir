@@ -13,6 +13,7 @@ import {
 } from "../state/dismissed-proposals.js";
 import { noteOpenQuestion } from "../state/open-question.js";
 import { clearNudgeDraft, noteNudgeDraft } from "../state/nudge-draft.js";
+import { inSandbox, refreshSandboxData, sandboxRefreshBusy } from "../bot-utils/sandbox-refresh.js";
 
 export const dayActionHandlers = new Composer();
 
@@ -67,6 +68,7 @@ async function toastFailure(ctx: any, err: unknown, what: string): Promise<void>
 // "refresh:2026-09-10" is parsed as a date.
 dayActionHandlers.callbackQuery(/^day:refresh:(.+)$/, async (ctx) => {
   const date = ctx.match[1]!;
+  if (inSandbox()) return refreshSandbox(ctx, date);
   try {
     await rerender(ctx, date);
     // After, not before: this used to report "Refreshed" and then fail, which
@@ -76,6 +78,22 @@ dayActionHandlers.callbackQuery(/^day:refresh:(.+)$/, async (ctx) => {
     await toastFailure(ctx, err, "Refresh");
   }
 });
+
+/** Sandbox only: ⟲ first copies the live data in again and restarts the sandbox
+ *  server (seconds), then redraws. The query is answered up front, so a failure
+ *  after that is a message rather than a toast. */
+async function refreshSandbox(ctx: any, date: string): Promise<void> {
+  if (sandboxRefreshBusy()) return void (await ctx.answerCallbackQuery({ text: "Already refreshing…" }));
+  await ctx.answerCallbackQuery({ text: "⏳ Copying live data into the sandbox…" });
+  const r = await refreshSandboxData();
+  if (!r.ok) return void (await ctx.reply(`✕ Sandbox refresh failed: ${r.why}`));
+  try {
+    await rerender(ctx, date);
+  } catch (err) {
+    markActiveSpanError(err);
+    await ctx.reply("✕ The data was copied, but redrawing the day failed. Send /day.");
+  }
+}
 
 dayActionHandlers.callbackQuery(/^day:approveall:(.+)$/, async (ctx) => {
   const date = ctx.match[1]!;
