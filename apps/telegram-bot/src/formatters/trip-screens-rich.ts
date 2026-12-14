@@ -34,7 +34,8 @@
  */
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import { config } from "../config.js";
-import { escapeHtml } from "./telegram.js";
+import { escapeHtml, userText } from "./telegram.js";
+import { stopLabelHtml } from "./stop-label.js";
 import { cellButtons } from "./rich-buttons.js";
 import { btn, cb, tgTime } from "./trip-tree.js";
 import { breadcrumbs, longDay } from "./breadcrumbs.js";
@@ -115,7 +116,7 @@ function stopNo(card: TripCard, i: number): { n: number; total: number } {
 }
 
 function title(p: TripCardPart): string {
-  return p.name ? escapeHtml(p.name) : "<mark><i>unnamed</i></mark>";
+  return stopLabelHtml(p);
 }
 
 function head(card: TripCard, map: TripScreen["map"]): string {
@@ -158,11 +159,11 @@ function nameButtons(card: TripCard, p: TripCardPart, i: number): string[][] {
   const tok = stopTok(card, i);
   const have = new Set(p.guesses.map((g) => g.toLowerCase()));
   const opts = [
-    ...p.guesses.slice(0, 4).map((g, k) => btn(card, escapeHtml(g.slice(0, 38)), `a${k}`, tok)),
+    ...p.guesses.slice(0, 4).map((g, k) => btn(card, userText(g.slice(0, 38)), `a${k}`, tok)),
     ...p.places
       .filter((pl) => !have.has(pl.label.toLowerCase()))
       .slice(0, 5)
-      .map((pl) => btn(card, escapeHtml(`${pl.letter.toUpperCase()} · ${pl.label}`.slice(0, 38)), `p${pl.letter.toLowerCase()}`, tok)),
+      .map((pl) => btn(card, `${escapeHtml(pl.letter.toUpperCase())} · ${userText(pl.label.slice(0, 34))}`, `p${pl.letter.toLowerCase()}`, tok)),
   ];
   const rows: string[][] = [];
   for (let k = 0; k < opts.length; k += 2) rows.push(opts.slice(k, k + 2));
@@ -181,7 +182,7 @@ export function stopScreen(card: TripCard, part: number | string): TripScreen {
   let html = head(card, map) + tripPath(card, { stop: i });
   html += `<p><b>Stop ${n} of ${total} · ${title(p)}</b>  ${glyph}<br/>${tgTime(p.start)}–${end} · ${dur(minutes(p.start, p.end))}</p>`;
   if (p.places.length) {
-    html += `<p>Nearby: ${p.places.slice(0, 4).map((pl) => `<b>${escapeHtml(pl.letter.toUpperCase())}</b> ${escapeHtml(pl.label)} (${pl.distance_m} m)`).join(" · ")}</p>`;
+    html += `<p>Nearby: ${p.places.slice(0, 4).map((pl) => `<b>${escapeHtml(pl.letter.toUpperCase())}</b> ${userText(pl.label)} (${pl.distance_m} m)`).join(" · ")}</p>`;
   }
   if (p.state === "dismissed") {
     html += "<p><i>Not counted: it was marked ✕.</i></p>";
@@ -216,7 +217,7 @@ export function nameScreen(card: TripCard, part: number | string): TripScreen {
   const rows = nameButtons(card, p, i);
   rows.push([btn(card, "✎ Type it", "ty", stopTok(card, i))]);
   const html = head(card, map) + tripPath(card, { stop: i, leaf: "Name" })
-    + `<p><b>What was stop ${stopNo(card, i).n}?</b><br/>Now: ${p.name ? escapeHtml(p.name) : "<i>unnamed</i>"}. Pick a place, or type it.</p>`
+    + `<p><b>What was stop ${stopNo(card, i).n}?</b><br/>Now: ${stopLabelHtml(p)}. Pick a place, or type it.</p>`
     + table(rows);
   return { html, map };
 }
@@ -234,7 +235,7 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
   const hit = part === "trip" ? null : pick(card, part);
   if (!hit) return empty(card, part);
   const a = hit.p.start, b = hit.p.end, stopIdx = hit.i, tok = stopTok(card, hit.i);
-  const label = `stop ${stopNo(card, hit.i).n} · ${hit.p.name ? escapeHtml(hit.p.name) : "unnamed"}`;
+  const label = `stop ${stopNo(card, hit.i).n} · ${stopLabelHtml(hit.p)}`;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: stopIdx } : null;
   const length = minutes(a, b) + de - ds;
   let html = head(card, map) + tripPath(card, { stop: stopIdx, leaf: "Times" })
@@ -285,9 +286,9 @@ export function tripNameGuesses(card: TripCard): string[] {
 export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
   const live = card.parts.map((p, i) => ({ p, i })).filter((x) => x.p.kind === "stop" && x.p.state !== "dismissed");
-  const rows: string[][] = tripNameGuesses(card).map((g, k) => [btn(card, escapeHtml(g.slice(0, 40)), `a${k}`, "trip")]);
+  const rows: string[][] = tripNameGuesses(card).map((g, k) => [btn(card, userText(g.slice(0, 40)), `a${k}`, "trip")]);
   rows.push([btn(card, "✎ Type it", "ty", "trip")]);
-  const html0 = `<p><b>Edit the whole trip · ${escapeHtml(card.name ?? "Unnamed trip")}</b><br/>`
+  const html0 = `<p><b>Edit the whole trip · ${card.name ? userText(card.name) : "Unnamed trip"}</b><br/>`
     + `${tgTime(card.left)} → ${card.back && !card.open ? tgTime(card.back) : "now"} · ${live.length} stops</p>`
     + "<p><b>Rename</b></p>";
   let html = head(card, map) + tripPath(card, { leaf: "Edit" }) + html0 + table(rows);
@@ -306,7 +307,7 @@ export function notRightScreen(card: TripCard): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
   const first = card.parts.findIndex((p) => p.kind === "stop" && p.state !== "dismissed");
   const html = head(card, map) + tripPath(card, { leaf: "Not right" })
-    + `<p><b>What's not right about ${escapeHtml(card.name ?? "this trip")}?</b></p>`
+    + `<p><b>What's not right about ${card.name ? userText(card.name) : "this trip"}?</b></p>`
     + table([
       [first >= 0 ? btn(card, "A stop is wrong", "ed", `p${first}`) : "", btn(card, "The name is wrong", "tm", "trip")],
       [btn(card, "It's two trips", "tm", "trip")],

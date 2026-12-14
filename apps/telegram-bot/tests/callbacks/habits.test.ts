@@ -98,6 +98,24 @@ describe("the habit:complete: callback", () => {
     expect(msg.html).toContain("Habit Tracker");
   });
 
+  it("a long name's key finds the habit by its name, then completes it", async () => {
+    const { habitKey } = await import("../../src/formatters/habits-rich.js");
+    const long = "לטייל עם הכלב בפארק הירקון לפני העבודה";
+    vi.mocked(api.listHabits).mockResolvedValue([...HABITS, { name: long, frequency: "daily", streak: 0, completed_today: false }] as never);
+
+    await dispatch(ctxFor(`habit:ch:${habitKey(long)}`));
+
+    expect(api.completeHabit).toHaveBeenCalledWith(long);
+    expect(editRich).toHaveBeenCalledOnce();
+  });
+
+  it("a key that matches no habit completes nothing", async () => {
+    const ctx = ctxFor("habit:ch:000000000000");
+    await dispatch(ctx);
+    expect(api.completeHabit).not.toHaveBeenCalled();
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "That habit is gone." });
+  });
+
   it("reports a failure without touching the message", async () => {
     vi.mocked(api.completeHabit).mockRejectedValueOnce(new Error("nope"));
     const ctx = ctxFor("habit:complete:Workout");

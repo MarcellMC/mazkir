@@ -1,6 +1,7 @@
 import type { DailyResponse, DailyBlock, DailyGap, TripCard, TripCardPart } from "@mazkir/shared-types";
 import { describe, it, expect } from "vitest";
 import { buildDayTreeRich } from "../../src/formatters/day-rich.js";
+import { plain } from "../helpers/plain.js";
 
 const base: DailyResponse = {
   date: "2026-08-29", tokens_today: 0, tokens_total: 0, blocks: [], gaps: [],
@@ -88,7 +89,7 @@ describe("buildDayTreeRich", () => {
 
   it("draws the sleep proposal in <mark><i>", () => {
     const out = html(day({ gaps: [gap({ start: "00:00", end: "06:30", minutes: 390, proposal: { name: "Sleep", days_seen: 0 } as never })] }));
-    expect(out).toContain("<mark><i>Sleep</i></mark>");
+    expect(plain(out)).toContain("<mark><i>Sleep</i></mark>");
     expect(out).toContain("a guess");
     expect(out).toContain("prop:approve:2026-08-29:0:390");
   });

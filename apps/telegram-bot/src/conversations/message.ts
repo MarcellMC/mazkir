@@ -17,6 +17,7 @@ import {
 } from "../tracing-utils.js";
 import { sendRich, isNotModifiedError } from "../bot-utils/send-rich.js";
 import { buildReceiptRich } from "../formatters/receipt-rich.js";
+import { showTripAfterTypedAnswer } from "../callbacks/trip-card.js";
 import { logger } from "../logger.js";
 import { repliedToBlock, repliedToText } from "../bot-utils/rich-text.js";
 import { buildConfirmationKeyboard } from "../keyboards/confirmation.js";
@@ -245,6 +246,8 @@ export async function sendFinal(
   // trip notify messages are; taps route through callbacks/trip.ts.
   let tripQuestion: string | null = null;
   for (const tripReceipt of response.trip_receipts ?? []) {
+    // With the card on, the screen that asked is redrawn instead (owner, 2026-12-14).
+    if (config.tripCard && (await showTripAfterTypedAnswer(ctx, chatId, tripReceipt.turn_id))) continue;
     await sendRich(ctx, buildReceiptRich(tripReceipt));
     if (tripReceipt.open_question) tripQuestion = tripReceipt.open_question;
   }

@@ -27,6 +27,7 @@ vi.mock("../../src/logger.js", () => ({ logger: log }));
 import { locationHandler, toLocationPoint } from "../../src/conversations/location.js";
 import { ApiError } from "../../src/api/client.js";
 import { resetOpenQuestions, takeOpenQuestion } from "../../src/state/open-question.js";
+import { plain } from "../helpers/plain.js";
 
 const me = { id: 1, is_bot: true, first_name: "Mazkir", username: "mazkir_bot" } as UserFromGetMe;
 const chat = { id: 123, type: "private", first_name: "M" } as const;
@@ -224,7 +225,7 @@ describe("trip messages drawn as the trip card's screens, with the map", () => {
     expect(api.tripCard).toHaveBeenCalledWith("1a2b3c4d");
     expect(richMocks.sendRichWithPhoto).toHaveBeenCalledOnce();
     expect(sentHtml()).toContain("What's this stop?");
-    expect(sentHtml()).toContain("Errand run ›");                       // the breadcrumbs
+    expect(plain(sentHtml())).toContain("Errand run ›");                       // the breadcrumbs
     expect(api.tripMap).toHaveBeenCalledWith("1a2b3c4d", "stop", "s2", "light");
     expect(richMocks.sendRich).not.toHaveBeenCalled();
     expect(api.ackLocationOutbox).toHaveBeenCalledWith("n1");

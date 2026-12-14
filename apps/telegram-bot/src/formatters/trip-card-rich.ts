@@ -1,5 +1,5 @@
 import type { TripCard } from "@mazkir/shared-types";
-import { escapeHtml } from "./telegram.js";
+import { escapeHtml, userText } from "./telegram.js";
 import { btn, tgTime, treeRows } from "./trip-tree.js";
 import { tripPath } from "./trip-screens-rich.js";
 
@@ -16,7 +16,7 @@ function duration(card: TripCard): string {
  *  tag `sendRichWithPhoto` looks for. */
 export function tripCardRich(card: TripCard, opts: { hasMap: boolean; note?: string }): string {
   let html = opts.hasMap ? '<img src="tg://photo?id=map"/>' : "";
-  const name = escapeHtml(card.name ?? "Unnamed trip");
+  const name = card.name ? userText(card.name) : "Unnamed trip";
   const facts: string[] = [];
   const dur = duration(card);
   if (dur) facts.push(dur);

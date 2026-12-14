@@ -13,6 +13,9 @@ import type { RichPhoto } from "../bot-utils/send-rich.js";
 import { getMapFileId, mapCacheKey } from "../state/map-file-ids.js";
 import { getMapTheme, setMapTheme } from "../state/map-theme.js";
 import { takeOpenQuestion, noteOpenQuestion } from "../state/open-question.js";
+import { noteTripScreen, originOf, screenFor } from "../state/trip-screens.js";
+import type { Origin } from "../state/trip-screens.js";
+import { rerender } from "./day-actions.js";
 import { markActiveSpanError } from "../tracing-utils.js";
 import { logger } from "../logger.js";
 
@@ -233,13 +236,19 @@ export async function applyTripTap(client: TripApi, tap: TripTap): Promise<TripT
   }
 }
 
-/** What a tap leads to: a card to draw (and how), or only a toast. */
+/** What a tap leads to: a card to draw (and how), /day to redraw, or only a toast. */
 interface Outcome {
   toast?: string | null;
   card?: TripCard;
   draw?: (card: TripCard) => TripScreen;
+  /** Redraw /day for this date instead of a trip screen: where the answer goes back to. */
+  day?: string;
   question?: string;
 }
+
+/** Answers to "what was this stop": a guess, a map letter, a pause or a removal.
+ *  Each goes back to where the stop was opened from (owner, 2026-12-14). */
+const ANSWER = /^(a\d|p[a-e]|pz|rm)$/;
 
 export const cardScreen = (card: TripCard): TripScreen => ({
   html: tripCardRich(card, { hasMap: false }),
@@ -266,7 +275,7 @@ async function rebase(tap: TripTap): Promise<{ tap: TripTap } | { gone: TripCard
   return i < 0 ? { gone: card } : { tap: { ...tap, version: card.version, part: `p${i}` } };
 }
 
-async function handle(chatId: number | undefined, drawnTap: TripTap): Promise<Outcome> {
+async function handle(chatId: number | undefined, drawnTap: TripTap, messageId?: number): Promise<Outcome> {
   const based = await rebase(drawnTap);
   if ("gone" in based) return { card: based.gone, draw: cardScreen, toast: PART_GONE };
   const tap = based.tap;
@@ -276,6 +285,10 @@ async function handle(chatId: number | undefined, drawnTap: TripTap): Promise<Ou
   if (isTripEdit(op)) {
     const r = await applyTripTap(api, tap);
     if (!r.card) return { toast: r.toast };
+    const from = r.applied && ANSWER.test(op) && tok !== "trip" && chatId !== undefined && messageId !== undefined
+      ? originOf(chatId, messageId) : undefined;
+    if (from?.kind === "day") return { card: r.card, toast: r.toast, day: from.date };
+    if (from?.kind === "card") return { card: r.card, toast: r.toast, draw: cardScreen };
     // A named, retimed or split stop stays on its own screen; anything else,
     // and every refusal, shows the whole card.
     return { card: r.card, toast: r.toast, draw: r.applied && r.partId ? stopById(r.partId) : cardScreen };
@@ -349,10 +362,49 @@ async function photoFor(chatId: number | undefined, card: TripCard, map: TripScr
 /** A trip screen sent as a new message, led by its map: the question at a stop
  *  opens on the stop's screen and the message when you are home on the card
  *  (trip messages spec §1–2). Taps on it then edit it in place, as on the card. */
-export async function sendTripScreen(ctx: Context, card: TripCard, screen: TripScreen): Promise<void> {
+export async function sendTripScreen(ctx: Context, card: TripCard, screen: TripScreen, origin?: Origin): Promise<void> {
   const html = screen.html.startsWith(IMG) ? screen.html.slice(IMG.length) : screen.html;
   const photo = await photoFor(ctx.chat?.id, card, screen.map);
-  await sendRichWithPhoto(ctx, html, photo);
+  const sent = await sendRichWithPhoto(ctx, html, photo);
+  const chatId = ctx.chat?.id;
+  if (chatId !== undefined && sent?.message_id !== undefined) noteTripScreen(chatId, sent.message_id, card.id.slice(0, 8), origin);
+}
+
+/** `ctx`, but editing the message `messageId` rather than the one it came with:
+ *  a typed answer arrives as a new message, and the screen to redraw is the
+ *  one that asked. */
+function atMessage(ctx: Context, chatId: number, messageId: number): Context {
+  const at = Object.create(ctx) as Context;
+  (at as unknown as { editMessageText: unknown }).editMessageText = (text: unknown, other?: unknown) =>
+    ctx.api.editMessageText(chatId, messageId, text as never, other as never);
+  return at;
+}
+
+/** After a typed answer changed a trip (the agent's `edit_trip`), show the trip
+ *  where the question was asked: the message that shows it goes back to where
+ *  it was opened from (its /day, else the card), in place; with no such
+ *  message, the card is sent. False when the card cannot be had, so the
+ *  caller sends the old-style receipt instead (owner, 2026-12-14). */
+export async function showTripAfterTypedAnswer(ctx: Context, chatId: number, tripId: string): Promise<boolean> {
+  try {
+    const shown = screenFor(chatId, tripId);
+    if (shown?.origin?.kind === "day") {
+      await rerender(atMessage(ctx, chatId, shown.messageId), shown.origin.date);
+      return true;
+    }
+    const card = await api.tripCard(tripId);
+    if (shown) {
+      await draw(atMessage(ctx, chatId, shown.messageId), { card, draw: cardScreen });
+      noteTripScreen(chatId, shown.messageId, card.id.slice(0, 8));
+      return true;
+    }
+    await sendTripScreen(ctx, card, cardScreen(card), { kind: "card" });
+    return true;
+  } catch (err) {
+    markActiveSpanError(err);
+    logger.warn({ event_type: "trip_typed_redraw_failed", err_type: errType(err) }, "trip_typed_redraw_failed");
+    return false;
+  }
 }
 
 /** The stop screen for a stop id, or the card when that stop is gone (removed or merged meanwhile). */
@@ -376,7 +428,8 @@ async function drawKeepingQuestion(ctx: Context, out: Outcome): Promise<void> {
   const chatId = ctx.chat?.id;
   const pending = chatId !== undefined ? takeOpenQuestion(chatId) : undefined;
   try {
-    if (out.card) await draw(ctx, out);
+    if (out.day) await rerender(ctx, out.day);
+    else if (out.card) await draw(ctx, out);
   } finally {
     if (chatId !== undefined) {
       const question = out.question ?? pending;
@@ -400,11 +453,14 @@ async function answer(ctx: Context, toast: string | null | undefined): Promise<v
  *  The tap is answered once, after the draw: with the error toast when the
  *  draw fails. A failed fetch throws before anything is answered, so the
  *  caller answers it. */
-export async function openScreen(ctx: Context, tap: TripTap): Promise<void> {
-  const out = await handle(ctx.chat?.id, tap);
+export async function openScreen(ctx: Context, tap: TripTap, origin?: Origin): Promise<void> {
+  const chatId = ctx.chat?.id;
+  const messageId = ctx.callbackQuery?.message?.message_id;
+  const out = await handle(chatId, tap, messageId);
   let toast = out.toast;
   try {
     await drawKeepingQuestion(ctx, out);
+    if (chatId !== undefined && messageId !== undefined) noteTripScreen(chatId, messageId, tap.id, origin);
   } catch (err) {
     markActiveSpanError(err);
     logger.warn({ event_type: "trip_day_open_failed", op: tap.op, err_type: errType(err) }, "trip_day_open_failed");
@@ -419,9 +475,10 @@ tripCardHandlers.callbackQuery(TRIP_CARD_TAP, async (ctx) => {
   const tap = parseTripTap(ctx.callbackQuery.data)!;
   const op = tap.op;
   const chatId = ctx.chat?.id;
+  const messageId = ctx.callbackQuery.message?.message_id;
   let out: Outcome;
   try {
-    out = await handle(chatId, tap);
+    out = await handle(chatId, tap, messageId);
   } catch (err) {
     markActiveSpanError(err);
     const gone = err instanceof ApiError && err.status === 404;
@@ -438,6 +495,12 @@ tripCardHandlers.callbackQuery(TRIP_CARD_TAP, async (ctx) => {
 
   try {
     await drawKeepingQuestion(ctx, out);
+    // The card's ✎ on a part (`p<i>`) or its crumb back to the card makes the
+    // card where you came from; a stop's own crumb (`s<n>`) keeps what was held.
+    const fromCard = (op === "ed" && /^p\d+$/.test(tap.part ?? "")) || op === "bk";
+    if (chatId !== undefined && messageId !== undefined) {
+      noteTripScreen(chatId, messageId, tap.id, fromCard ? { kind: "card" } : undefined);
+    }
   } catch (err) {
     markActiveSpanError(err);
     logger.warn({ event_type: "trip_card_redraw_failed", op, err_type: errType(err) }, "trip_card_redraw_failed");

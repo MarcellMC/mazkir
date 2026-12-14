@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { breadcrumbs, longDay } from "../../src/formatters/breadcrumbs.js";
+import { breadcrumbs as drawCrumbs, longDay } from "../../src/formatters/breadcrumbs.js";
+import { plain } from "../helpers/plain.js";
+
+const breadcrumbs = (...a: Parameters<typeof drawCrumbs>) => plain(drawCrumbs(...a));
 
 const buttons = (h: string) =>
   [...h.matchAll(/<tg-button type="callback_data" data="([^"]*)"([^>]*)>([^<]*)<\/tg-button>/g)]

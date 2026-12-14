@@ -2,7 +2,7 @@ import { Composer } from "grammy";
 import { api } from "../api/client.js";
 import { formatCalendar } from "../formatters/telegram.js";
 import { buildTasksRich, buildTaskDetailRich } from "../formatters/tasks-rich.js";
-import { buildHabitsRich } from "../formatters/habits-rich.js";
+import { buildHabitsRich, habitKey } from "../formatters/habits-rich.js";
 import { buildGoalsRich, buildGoalDetailRich } from "../formatters/goals-rich.js";
 import { markActiveSpanError } from "../tracing-utils.js";
 import { sendRich, editRich } from "../bot-utils/send-rich.js";
@@ -68,10 +68,16 @@ callbackHandlers.callbackQuery(/^confirm:([^:]+):(.+)$/, async (ctx) => {
   }
 });
 
-// Habit completion
-callbackHandlers.callbackQuery(/^habit:complete:(.+)$/, async (ctx) => {
-  const name = ctx.match[1]!;
+// Habit completion. `habit:ch:<key>` is a name too long for the 64-byte
+// callback data, found again by its key among the current habits.
+callbackHandlers.callbackQuery(/^habit:(complete|ch):(.+)$/, async (ctx) => {
+  let name = ctx.match[2]!;
   try {
+    if (ctx.match[1] === "ch") {
+      const hit = (await api.listHabits()).find((h) => habitKey(h.name) === name);
+      if (!hit) return void (await ctx.answerCallbackQuery({ text: "That habit is gone." }));
+      name = hit.name;
+    }
     await api.completeHabit(name);
     await ctx.answerCallbackQuery({ text: `✅ ${name} completed!` });
     // Refresh the habits list in-place. The re-render MUST carry

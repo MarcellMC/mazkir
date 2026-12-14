@@ -101,7 +101,7 @@ def test_stop_already_left_is_not_asked(tmp_path):
     assert rec["stops"]["s1"]["asked_at"] is None
     served = deps.outbox.serve()
     assert [i["kind"] for i in served] == ["arrival"]
-    asks = [line for line in served[0]["receipt"]["lines"] if line["glyph"] == "?"
+    asks = [line for line in served[0]["receipt"]["lines"] if line["glyph"] == "○"
             and any(":s1:" in json.dumps(b) for b in line["buttons"])]
     assert len(asks) == 1
 
@@ -130,7 +130,7 @@ def test_unanswered_stop_becomes_later_on_leaving(tmp_path):
     rec = deps.records.get("1a2b3c4d")
     assert rec["stops"]["s1"]["status"] == "later"
     arrival = next(i for i in deps.outbox.serve() if i["kind"] == "arrival")
-    assert "?" in json.dumps(arrival["receipt"])
+    assert any(line["glyph"] == "○" for line in arrival["receipt"]["lines"])
 
 
 def test_open_stop_at_back_home_becomes_later(tmp_path):

@@ -27,7 +27,7 @@ tripDayHandlers.callbackQuery(TRIP_DAY_TAP, async (ctx) => {
 
   if (tap.op === "ed" || tap.op === "nm") {
     try {
-      await openScreen(ctx, tap);
+      await openScreen(ctx, tap, date ? { kind: "day", date } : undefined);
     } catch (err) {
       markActiveSpanError(err);
       const gone = err instanceof ApiError && err.status === 404;

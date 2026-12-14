@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildHabitsRich } from "../../src/formatters/habits-rich.js";
+import { buildHabitsRich, habitKey } from "../../src/formatters/habits-rich.js";
 
 const habit = (o: object) => ({
   name: "Dog walk", frequency: "daily", streak: 3,
@@ -15,6 +15,17 @@ describe("buildHabitsRich", () => {
     ]);
     expect(out).toContain('data="habit:complete:Dog walk"');
     expect(out).not.toContain('data="habit:complete:Workout"');
+  });
+
+  it("a name too long for Telegram's 64 bytes is sent as a short key, so the buttons survive", () => {
+    // A long Hebrew name passed the limit, Telegram rejected the whole rich
+    // message, and it fell back to plain text with no buttons at all.
+    const long = "לטייל עם הכלב בפארק הירקון לפני העבודה";
+    const out = html([habit({ name: long })]);
+    const [data] = [...out.matchAll(/data="([^"]*)"/g)].map((m) => m[1]!);
+    expect(data).toBe(`habit:ch:${habitKey(long)}`);
+    expect(data).toMatch(/^habit:ch:[0-9a-f]{12}$/);
+    expect(Buffer.byteLength(data!, "utf8")).toBeLessThanOrEqual(64);
   });
 
   it("keeps the streak from the old formatter", () => {

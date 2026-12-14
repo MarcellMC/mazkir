@@ -10,7 +10,7 @@ vi.mock("../../src/config.js", () => ({
 }));
 
 const api = vi.hoisted(() => ({
-  tripCard: vi.fn(), tripsOn: vi.fn(), tripEdit: vi.fn(), tripMap: vi.fn(), tripTap: vi.fn(),
+  tripCard: vi.fn(), tripsOn: vi.fn(), tripEdit: vi.fn(), tripMap: vi.fn(), tripTap: vi.fn(), getDaily: vi.fn(),
 }));
 vi.mock("../../src/api/client.js", () => {
   class ApiError extends Error {
@@ -32,6 +32,7 @@ import { ApiError } from "../../src/api/client.js";
 import { noteOpenQuestion, takeOpenQuestion, resetOpenQuestions } from "../../src/state/open-question.js";
 import { getMapTheme, resetMapThemes } from "../../src/state/map-theme.js";
 import { resetMapFileIds, setMapFileId } from "../../src/state/map-file-ids.js";
+import { noteTripScreen, originOf, resetTripScreens } from "../../src/state/trip-screens.js";
 
 function part(over: Partial<TripCardPart> = {}): TripCardPart {
   return {
@@ -462,5 +463,66 @@ describe("registration", () => {
     expect(api.tripCard).toHaveBeenCalledWith("abcdef12");
     expect(rich.editRichWithPhoto).toHaveBeenCalledOnce();
     vi.doUnmock("../../src/config.js");
+  });
+});
+
+
+describe("an answer goes back to the screen you were in (owner, 2026-12-14)", () => {
+  const DAY = {
+    date: "2026-01-05", tokens_today: 0, tokens_total: 0, blocks: [], gaps: [], incomplete: [], todos: [], notes: [],
+    coverage: { covered_minutes: 0, unaccounted_minutes: 0, elapsed_minutes: 1440, confirmed_minutes: 0, pending_minutes: 0 },
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetOpenQuestions();
+    resetTripScreens();
+    resetMapFileIds();
+    api.tripMap.mockResolvedValue(PNG);
+    api.tripCard.mockResolvedValue(card());
+    api.getDaily.mockResolvedValue(DAY);
+    api.tripsOn.mockResolvedValue({ date: "2026-01-05", trips: [card({ version: 4 })] });
+    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "Named" });
+  });
+
+  it("a stop opened over /day goes back to that /day once it is named", async () => {
+    noteTripScreen(1, 7, "abcdef12", { kind: "day", date: "2026-01-05" });
+    const ctx = await fire("tc:abcdef12:3:a0:s2");
+    expect(api.tripEdit).toHaveBeenCalledOnce();
+    expect(api.getDaily).toHaveBeenCalledWith("2026-01-05");
+    expect(rich.editRich).toHaveBeenCalledOnce();
+    expect(rich.editRichWithPhoto).not.toHaveBeenCalled();
+    expect(toastOf(ctx)).toBe("Named");
+  });
+
+  it("a stop opened from the card goes back to the card", async () => {
+    noteTripScreen(1, 7, "abcdef12", { kind: "card" });
+    await fire("tc:abcdef12:3:pb:s2");
+    expect(drawn()[1]).not.toContain("Stop 2 of 2");
+    expect(drawn()[1]).toContain("Errand run");
+    expect(api.getDaily).not.toHaveBeenCalled();
+  });
+
+  it("a pause or a removal goes back the same way", async () => {
+    noteTripScreen(1, 7, "abcdef12", { kind: "day", date: "2026-01-05" });
+    api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "A pause" });
+    await fire("tc:abcdef12:3:pz:p1");
+    expect(api.getDaily).toHaveBeenCalledWith("2026-01-05");
+  });
+
+  it("with nowhere known to go back to, a named stop stays on its screen, as before", async () => {
+    await fire("tc:abcdef12:3:a0:s2");
+    expect(drawn()[1]).toContain("Stop 2 of 2");
+    expect(api.getDaily).not.toHaveBeenCalled();
+  });
+
+  it("✎ on a stop of the card remembers the card as where you came from", async () => {
+    await fire("tc:abcdef12:3:ed:p1");
+    expect(originOf(1, 7)).toEqual({ kind: "card" });
+  });
+
+  it("a crumb back to the stop keeps where you came from", async () => {
+    noteTripScreen(1, 7, "abcdef12", { kind: "day", date: "2026-01-05" });
+    await fire("tc:abcdef12:3:ed:s2");
+    expect(originOf(1, 7)).toEqual({ kind: "day", date: "2026-01-05" });
   });
 });

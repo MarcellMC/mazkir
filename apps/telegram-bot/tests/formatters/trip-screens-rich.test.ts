@@ -4,6 +4,7 @@ import {
   stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, prevStopIndex,
   logicalDay,
 } from "../../src/formatters/trip-screens-rich.js";
+import { plain } from "../helpers/plain.js";
 
 function part(over: Partial<TripCardPart> = {}): TripCardPart {
   return {
@@ -30,7 +31,8 @@ const all = (c: TripCard) => [
 ];
 
 /** The breadcrumbs at the top of a screen: the buttons' labels, then the bold step. */
-function pathOf(h: string): string[] {
+function pathOf(raw: string): string[] {
+  const h = plain(raw);
   const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>") + 8);
   const steps = [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]!);
   const here = /<b>([^<]*)<\/b>/.exec(t)?.[1];
@@ -94,8 +96,9 @@ describe("trip screens", () => {
     expect(n.map).toBeNull();
     expect(n.html).not.toContain("<img");
   });
-  it("unnamed stop shows the mark", () => {
-    expect(stopScreen(card(), 1).html).toContain("<mark><i>unnamed</i></mark>");
+  it("a stop nobody named is simply a stop, with its length (owner 2026-12-14)", () => {
+    expect(stopScreen(card(), 1).html).toContain("<i>30 min stop</i>");
+    expect(stopScreen(card(), 1).html).not.toMatch(/unnamed|<i>\?/);   // "What's this stop?" is a question and keeps its mark
   });
   it("Just a pause only on the stop screen, with its explanation", () => {
     expect(stopScreen(card(), 0).html).toContain("Just a pause");

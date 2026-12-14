@@ -26,6 +26,7 @@ vi.mock("../../src/bot-utils/send-rich.js", () => rich);
 import { tripDayHandlers } from "../../src/callbacks/trip-day.js";
 import { ApiError } from "../../src/api/client.js";
 import { noteOpenQuestion, takeOpenQuestion, resetOpenQuestions } from "../../src/state/open-question.js";
+import { originOf, resetTripScreens } from "../../src/state/trip-screens.js";
 
 const CARD: TripCard = {
   id: "abcdef12", version: 5, name: "Errand run", state: "approved",
@@ -153,5 +154,27 @@ describe("td: taps in /day", () => {
   it("does not take tc: taps", async () => {
     const ctx = await fire("tc:abcdef12:4:ok:trip");
     expect(ctx.answerCallbackQuery).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("a stop opened over /day", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetTripScreens();
+    api.tripCard.mockResolvedValue({ ...CARD, parts: [{
+      id: "s1", kind: "stop", name: null, state: "asked", start: "2026-01-05T10:00:00+02:00",
+      end: "2026-01-05T10:20:00+02:00", depth: 1, guesses: [], places: [], open: false,
+    }] });
+  });
+
+  it("remembers that /day as where to go back to", async () => {
+    const ctx: any = {
+      callbackQuery: { data: "td:abcdef12:5:ed:p0:2026-01-05", message: { message_id: 7, chat: { id: 1 } } },
+      chat: { id: 1 }, update: { callback_query: { data: "td:abcdef12:5:ed:p0:2026-01-05" } },
+      answerCallbackQuery: vi.fn(), editMessageText: vi.fn(),
+    };
+    await tripDayHandlers.middleware()(ctx, vi.fn(async () => {}));
+    expect(originOf(1, 7)).toEqual({ kind: "day", date: "2026-01-05" });
   });
 });
