@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { buildBlockEditRich, NUDGES } from "../../src/formatters/block-edit-rich.js";
+import { plain } from "../helpers/plain.js";
 import type { DailyBlock } from "@mazkir/shared-types";
 
 const block: DailyBlock = {
@@ -56,7 +57,7 @@ describe("save and back", () => {
   });
 
   it("starts with its breadcrumbs, day / block, and has no ← back button", () => {
-    const html = buildBlockEditRich(block, "2026-09-10", 0, 0).html!;
+    const html = plain(buildBlockEditRich(block, "2026-09-10", 0, 0).html!);
     const first = html.slice(0, html.indexOf("</table>"));
     expect(first).toContain('<tg-button type="callback_data" data="day:2026-09-10">Thu 10 Sep ›</tg-button>');
     expect(first).toContain("<b>Standup</b>");

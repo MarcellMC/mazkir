@@ -2,7 +2,7 @@ import type { InputFile } from "grammy";
 import type { InputRichMessage } from "@grammyjs/types";
 import type { DailyResponse, DailyBlock, DailyGap, DailyIncomplete } from "@mazkir/shared-types";
 import { config } from "../config.js";
-import { escapeHtml } from "./telegram.js";
+import { escapeHtml, userText } from "./telegram.js";
 import { button, cellButtons } from "./rich-buttons.js";
 import type { TripCard } from "@mazkir/shared-types";
 import { tgTime, treeRows, treeDepth, treeRow } from "./trip-tree.js";
@@ -106,7 +106,7 @@ function blockRow(b: DailyBlock, ahead: boolean, date: string, parent?: DailyBlo
   const glyph = (parent ? CHILD_INDENT : "") + (ahead
     ? GLYPH_AHEAD
     : b.state === "approved" ? GLYPH_CONFIRMED : GLYPH_PENDING);
-  const title = `<td>${escapeHtml(b.title)}</td>`;
+  const title = `<td>${userText(b.title)}</td>`;
   const marker = b.habit_progress ? escapeHtml(b.habit_progress) : facetLabel(b);
 
   // Still going on: it runs to now (or on past midnight on the day it began),
@@ -142,7 +142,7 @@ function blockRow(b: DailyBlock, ahead: boolean, date: string, parent?: DailyBlo
       // is now the button's and the table stays three columns wide. Nothing
       // is dropped: on the Sleep block that label is the activity.
       const titleWithMarker = marker
-        ? `<td>${escapeHtml(b.title)} <sub>${marker}</sub></td>`
+        ? `<td>${userText(b.title)} <sub>${marker}</sub></td>`
         : title;
       return `<tr>${time}${titleWithMarker}${cellButtons(
         button("✎", `block:edit:${date}:${b.id}`),
@@ -190,7 +190,8 @@ function gapRow(g: DailyGap, date: string): string {
     const seen = g.proposal.days_seen > 0
       ? `${g.proposal.days_seen}/14`
       : "a guess";
-    return `<tr>${time}<td>${escapeHtml(g.proposal.name)}? <sub>${seen}</sub></td>` +
+    // The guess is highlighted, never asked: no "?" in the UI (owner, 2026-12-14).
+    return `<tr>${time}<td><mark>${userText(g.proposal.name)}</mark> <sub>${seen}</sub></td>` +
       cellButtons(
         button(GLYPH_CONFIRMED, `prop:approve:${date}:${start}:${end}`, "success"),
         button("✕", `prop:dismiss:${date}:${start}:${end}`, "danger"),
@@ -315,9 +316,9 @@ function appendTail(parts: string[], data: DailyResponse, elapsedMinutes: number
     const items = incomplete.map((b: DailyIncomplete) => {
       const known = b.start ? `started ${b.start}` : b.end ? `ended ${b.end}` : "no times";
       const want = b.missing.includes("start_time") ? "no start time" : "no end time";
-      return `<li>⁇ <b>${escapeHtml(b.title)}</b> — ${escapeHtml(known)}, ${escapeHtml(want)}</li>`;
+      return `<li>⏱ <b>${userText(b.title)}</b> — ${escapeHtml(known)}, ${escapeHtml(want)}</li>`;
     });
-    parts.push(`<h3>⁇ Needs a time</h3>`);
+    parts.push(`<h3>⏱ Needs a time</h3>`);
     parts.push(`<ul>${items.join("")}</ul>`);
   }
 
@@ -451,7 +452,7 @@ function treeBlockRow(b: DailyBlock, ahead: boolean, date: string, rails: number
   const sub = b.habit_progress ? ` <sub>${escapeHtml(b.habit_progress)}</sub>` : "";
   const t = (hhmm: string) => tgTime(isoAt(date, hhmm));
   const end = b.ongoing ? (b.end === "24:00" ? "…" : "now") : t(b.end);
-  const text = `${glyph} ${t(b.start)}–${end}  ${escapeHtml(b.title)}${sub}`;
+  const text = `${glyph} ${t(b.start)}–${end}  ${userText(b.title)}${sub}`;
   const edit = button("✎", `block:edit:${date}:${b.id}`);
   const proposal = b.state === "pending" && SELF_AUTHORED.has(b.source);
   let bs: string[] = [];
@@ -472,7 +473,7 @@ function treeGapRow(g: DailyGap, date: string, cols: number): string {
   const span = `${tgTime(isoAt(date, g.start))}–${tgTime(isoAt(date, g.end))}`;
   if (g.proposal) {
     const seen = g.proposal.days_seen > 0 ? `${g.proposal.days_seen}/14` : "a guess";
-    return treeRow(0, cols, `${GLYPH_PENDING} ${span}  <mark><i>${escapeHtml(g.proposal.name)}</i></mark> <sub>${seen}</sub>`, [
+    return treeRow(0, cols, `${GLYPH_PENDING} ${span}  <mark><i>${userText(g.proposal.name)}</i></mark> <sub>${seen}</sub>`, [
       button(GLYPH_CONFIRMED, `prop:approve:${date}:${start}:${end}`, "success"),
       button("✕", `prop:dismiss:${date}:${start}:${end}`, "danger"),
       button("✎", `prop:edit:${date}:${start}:${end}`),

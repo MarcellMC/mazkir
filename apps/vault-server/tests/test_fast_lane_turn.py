@@ -103,7 +103,7 @@ def test_a_question_writes_nothing_and_asks_for_a_reply(tmp_path, vault_service)
     bar = Clause("log_block", "record", True, "Bar hopping", "Bar hopping")
     fast = run_fast_turn(ctx("Bar hopping", h=10), deps, SETTINGS, parse=parse_to(bar))
     [line] = fast.receipt["lines"]
-    assert line["glyph"] == "?" and line["buttons"] == []
+    assert line["glyph"] == "○" and line["buttons"] == []   # no "?" glyph in the UI (owner, 2026-12-14)
     assert fast.receipt["open_question"] == "Bar hopping · no time given. Reply with one."
     assert events.get_events("2026-01-10") == []
 

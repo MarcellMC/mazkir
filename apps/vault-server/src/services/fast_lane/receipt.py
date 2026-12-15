@@ -11,7 +11,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-GLYPHS = {"fact": "✓", "plan": "◌", "proposal": "●", "question": "?"}
+# A question waits for your answer, like a trip's ○; no "?" glyph in the UI (owner, 2026-12-14).
+GLYPHS = {"fact": "✓", "plan": "◌", "proposal": "●", "question": "○"}
 STATUS_GLYPHS = {"failed": "✗", "undone": "↶", "dismissed": "✕", "approved": "✓"}
 UNDO_WINDOW = dt.timedelta(hours=24)
 _LIVE = ("done", "approved", "pending")
@@ -89,7 +90,7 @@ def _buttons(tid: str, line: dict) -> list[dict[str, str]]:
     if line.get("event_id") and status in _LIVE and line["kind"] in ("block", "edit") and not orphaned:
         out.append({"label": "✎", "data": f"block:edit:{line['date']}:{line['event_id']}"})
     if line.get("habit_candidate") and not line.get("habit") and status in ("done", "approved"):
-        out.append(tap(f"{line['habit_candidate']['name']}?", "hb"))
+        out.append(tap(f"🎯 {line['habit_candidate']['name']}", "hb"))
     if line.get("place_text") and status in _LIVE:
         out.append(tap("+ place", "pl"))
     return out

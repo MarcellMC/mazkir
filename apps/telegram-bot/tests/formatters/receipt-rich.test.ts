@@ -1,6 +1,7 @@
 import type { Receipt, ReceiptLine } from "@mazkir/shared-types";
 import { describe, it, expect } from "vitest";
 import { buildReceiptRich } from "../../src/formatters/receipt-rich.js";
+import { plain } from "../helpers/plain.js";
 
 const receipt: Receipt = {
   turn_id: "t0000beef",
@@ -16,7 +17,7 @@ const receipt: Receipt = {
   text: "",
 };
 
-const html = (r: Receipt) => buildReceiptRich(r).html ?? "";
+const html = (r: Receipt) => plain(buildReceiptRich(r).html ?? "");
 const line = (over: Partial<ReceiptLine>): ReceiptLine => ({ ...receipt.lines[1]!, ...over });
 const withLines = (...lines: ReceiptLine[]): Receipt => ({ ...receipt, lines, undo: null, open_question: null });
 

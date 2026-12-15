@@ -1,8 +1,9 @@
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
-import { escapeHtml } from "./telegram.js";
+import { escapeHtml, userText } from "./telegram.js";
+import { stopLabelHtml } from "./stop-label.js";
 import { button } from "./rich-buttons.js";
 
-/** Glyphs by state: ✓ settled, ● a guess waiting for ✓, ○ unnamed. */
+/** Glyphs by state: ✓ settled, ● a guess waiting for ✓, ○ not named yet. */
 const GL: Record<string, string> = {
   approved: "✓", pending: "●", asked: "○", pause: "·", dismissed: "✕",
 };
@@ -63,9 +64,7 @@ export function treeDepth(card: TripCard): number {
 }
 
 function partText(p: TripCardPart, tripOpen: boolean): string {
-  const name = p.name
-    ? escapeHtml(p.name)
-    : p.kind === "leg" ? "" : "<mark><i>unnamed</i></mark>";
+  const name = p.kind === "leg" ? (p.name ? userText(p.name) : "") : stopLabelHtml(p);
   const arrow = p.kind === "leg" ? "↝  " : "";
   if (p.state === "dismissed") return `✕ <s>${tgTime(p.start)}  ${name}</s>`;
   const end = p.open && tripOpen ? "now" : tgTime(p.end);
@@ -126,7 +125,7 @@ export function treeRows(
 ): string[] {
   const day = opts.day;
   const cols = Math.max(opts.depth ?? 0, treeDepth(card)) + 1;
-  const name = escapeHtml(card.name ?? "Unnamed trip");
+  const name = card.name ? userText(card.name) : "Unnamed trip";
   const rows: string[] = [];
   const on = opts.withButtons && opts.tripButtons;
   const edit = btn(card, "✎", "ed", "trip");

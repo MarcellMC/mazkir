@@ -1,7 +1,7 @@
 import type { InputFile } from "grammy";
 import type { InputRichMessage } from "@grammyjs/types";
 import type { Receipt, ReceiptButton, ReceiptLine } from "@mazkir/shared-types";
-import { escapeHtml } from "./telegram.js";
+import { escapeHtml, ltrLine } from "./telegram.js";
 
 /** A fast-lane receipt (spec §8.2) as a rich message. The server decides every
  *  word, glyph and button; this only draws them, so a rule changes in one
@@ -48,7 +48,7 @@ function row(line: ReceiptLine): string {
     .filter((s): s is string => Boolean(s))
     .map((s) => ` <sub>${escapeHtml(s)}</sub>`)
     .join("");
-  return `<tr><td>${indent}${escapeHtml(line.glyph)}${when}</td><td>${escapeHtml(line.text)}${subs}</td>${cell(line.buttons)}</tr>`;
+  return `<tr><td>${indent}${escapeHtml(line.glyph)}${when}</td><td>${ltrLine(escapeHtml(line.text))}${subs}</td>${cell(line.buttons)}</tr>`;
 }
 
 export function buildReceiptRich(receipt: Receipt): InputRichMessage<InputFile> {
@@ -58,7 +58,7 @@ export function buildReceiptRich(receipt: Receipt): InputRichMessage<InputFile> 
   } else if (receipt.text) {
     // No lines to draw (empty receipt, or the NO_RECEIPT fallback): the
     // server's plain text is still the answer.
-    parts.push(`<p>${escapeHtml(receipt.text)}</p>`);
+    parts.push(`<p>${ltrLine(escapeHtml(receipt.text))}</p>`);
   }
   if (receipt.open_question) parts.push(`<p><i>${escapeHtml(receipt.open_question)}</i></p>`);
   if (receipt.undo && drawable({ label: "Undo", data: receipt.undo })) {

@@ -27,6 +27,10 @@ LABEL_MAX = 32
 _GLYPHS = {"approved": "✓", "pending": "●", "dismissed": "✕"}
 
 
+# A line waiting for your answer: ○, as on the trip card; never a "?" glyph (owner, 2026-12-14).
+ASK = "○"
+
+
 def _label(text: str) -> str:
     return text if len(text) <= LABEL_MAX else text[: LABEL_MAX - 1] + "…"
 
@@ -102,7 +106,7 @@ def question_receipt(rec: dict, stop_id: str | None, options: list[Option], now:
     text = _question_text(trip, stop_id, place_name, now, zone, visits, map_label, area)
     # "Later" puts the question into the arrival message, so it is offered only while you are out.
     later = stop_id is not None and not rec.get("closed")
-    line = _line(0, "?", "", text, _option_buttons(rec["id"], stop_id or "trip", options, pause=stop_id is not None,
+    line = _line(0, ASK, "", text, _option_buttons(rec["id"], stop_id or "trip", options, pause=stop_id is not None,
                                                    later=later),
                  status="question")
     return _receipt(rec["id"], [line], text + _tag(rec["id"], stop_id))
@@ -231,7 +235,7 @@ def arrival_receipt(rec: dict, events, tz: str) -> dict[str, Any]:
     if not purpose and question:
         # Nothing to guess from: the one question, on the trip's own line.
         text = _question_text(trip, None, None, trip.back_at or trip.left_at, zone)
-        lines.append(_line(0, "?", "", text, _option_buttons(tid, "trip", options, pause=False), status="question"))
+        lines.append(_line(0, ASK, "", text, _option_buttons(tid, "trip", options, pause=False), status="question"))
         open_question = text + _tag(tid, None)
     else:
         name = purpose or (head[5].get("name") if head else None) or "Trip"
@@ -244,7 +248,7 @@ def arrival_receipt(rec: dict, events, tz: str) -> dict[str, Any]:
         lines.append(_line(n_head, _GLYPHS[state], when, name, buttons, _summary(trip),
                            _merged_reason(head[4]) if head and head[4] else "", state))
         if options and any_open and (rec.get("purpose") or {}).get("source") == "guess":
-            lines.append(_line(0, "?", "", "or was it…", [
+            lines.append(_line(0, ASK, "", "or was it…", [
                 *[_button(o.name, f"trip:{tid}:trip:a{i}") for i, o in enumerate(options[:3])],
                 _button("✎ Something else", f"trip:{tid}:trip:t")], status="question", depth=1))
     if head is not None:
@@ -265,7 +269,7 @@ def arrival_receipt(rec: dict, events, tz: str) -> dict[str, Any]:
         if info.get("status") == "later" and not info.get("answered"):
             stop_options = [Option.from_dict(o) for o in info.get("options") or []]
             children.append((_local_iso(stop.start, zone), _line(
-                0, "?", "", _question_text(trip, stop.id, None, trip.back_at, zone),
+                0, ASK, "", _question_text(trip, stop.id, None, trip.back_at, zone),
                 _option_buttons(tid, stop.id, stop_options, pause=True), status="question", depth=1)))
     children.sort(key=lambda c: c[0])
     lines.extend(line for _, line in children)

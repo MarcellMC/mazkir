@@ -110,9 +110,10 @@ describe("treeRows", () => {
     const open = treeRows(card({ open: true, back: null }), { withButtons: true });
     expect(open[open.length - 1]).toContain("└ <i>still out</i>");
   });
-  it("marks unnamed parts", () => {
+  it("calls a stop nobody named simply a stop, with its length (owner 2026-12-14)", () => {
     expect(rows[2]).toContain("○");
-    expect(rows[2]).toContain("<mark><i>unnamed</i></mark>");
+    expect(rows[2]).toContain("<i>20 min stop</i>");
+    expect(rows[2]).not.toContain("unnamed");
   });
   it("gives each state its buttons, never primary", () => {
     expect(rows[1]).toContain('data="tc:abcdef12:7:ok:p0" style="success">✓');

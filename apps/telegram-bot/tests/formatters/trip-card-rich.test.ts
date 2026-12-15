@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { TripCard } from "@mazkir/shared-types";
 import { tripCardRich } from "../../src/formatters/trip-card-rich.js";
+import { plain } from "../helpers/plain.js";
 
 function card(over: Partial<TripCard> = {}): TripCard {
   return {
@@ -54,7 +55,7 @@ describe("tripCardRich", () => {
     expect(h).toContain("still out");
   });
   it("leads with its breadcrumbs, day / trip, and no ↑ button", () => {
-    const h = tripCardRich(card(), { hasMap: false });
+    const h = plain(tripCardRich(card(), { hasMap: false }));
     const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>"));
     expect([...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1])).toEqual(["Mon 5 Jan ›"]);
     expect(t).toContain("<b>Errand run</b>");
@@ -62,7 +63,7 @@ describe("tripCardRich", () => {
   });
 
   it("leads with a crumb back to the /day the trip is drawn on, in the same message", () => {
-    const h = tripCardRich(card({ left: "2026-01-05T02:00:00+02:00" }), { hasMap: true });
+    const h = plain(tripCardRich(card({ left: "2026-01-05T02:00:00+02:00" }), { hasMap: true }));
     expect(h).toContain('data="day:2026-01-05"');
     expect(h.indexOf('data="day:')).toBeLessThan(h.indexOf("<b>Errand run</b>"));
   });

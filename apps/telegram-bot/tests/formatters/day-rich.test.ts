@@ -1,6 +1,7 @@
 import type { DailyResponse, DailyBlock, DailyGap } from "@mazkir/shared-types";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { buildDayRich } from "../../src/formatters/day-rich.js";
+import { plain } from "../helpers/plain.js";
 
 const base = {
   date: "2026-08-29",
@@ -768,7 +769,7 @@ describe("how a proposal's confidence is labelled", () => {
     const html_str = html(s5day({
       gaps: [s5gap({ proposal: { name: "Gym", days_seen: 5 } })],
     }));
-    expect(html_str).toContain("Gym? <sub>5/14</sub>");
+    expect(plain(html_str)).toContain("<mark>Gym</mark> <sub>5/14</sub>");   // highlighted, never asked with "?"
   });
 
   it("says it is a guess for the overnight cold-start seed", () => {
@@ -778,7 +779,7 @@ describe("how a proposal's confidence is labelled", () => {
     const html_str = html(s5day({
       gaps: [s5gap({ proposal: { name: "Sleep", days_seen: 0 } })],
     }));
-    expect(html_str).toContain("Sleep? <sub>a guess</sub>");
+    expect(plain(html_str)).toContain("<mark>Sleep</mark> <sub>a guess</sub>");
     expect(html_str).not.toContain("0/14");
   });
 });
@@ -811,7 +812,7 @@ describe("editing an approved block", () => {
       })],
     }));
 
-    expect(html_str).toContain("Sleep <sub>sleep</sub>");
+    expect(plain(html_str)).toContain("Sleep <sub>sleep</sub>");
   });
 
   it("does not offer ✎ on an approved calendar block", () => {

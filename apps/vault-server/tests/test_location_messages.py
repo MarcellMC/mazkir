@@ -130,7 +130,7 @@ def test_with_no_guess_the_trip_line_is_the_question(events):
                             end_time="2026-11-10T13:06:00", proposed=True)
     rec["blocks"] = {"trip": {"date": "2026-11-10", "event_id": e["id"]}}
     r = arrival_receipt(rec, events, TZ)
-    assert r["lines"][0]["glyph"] == "?" and "what was it?" in r["lines"][0]["text"]
+    assert r["lines"][0]["glyph"] == "○" and "what was it?" in r["lines"][0]["text"]
     assert r["open_question"]
 
 
