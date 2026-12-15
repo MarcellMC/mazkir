@@ -464,7 +464,9 @@ infra/sandbox/sandbox.sh snapshot            # copy live data into ~/dev/mazkir-
 infra/sandbox/sandbox.sh up [--no-bot]       # guards, then server on :8001 and the test bot (TRIP_CARD on)
 infra/sandbox/sandbox.sh status              # what is running; `logs [server|bot]` for output
 infra/sandbox/sandbox.sh down                # stop only what the sandbox started
-# In the test chat: /try_stop [YYYY-MM-DD] and /try_home [YYYY-MM-DD] send the trip messages (sandbox only)
+infra/sandbox/sandbox.sh refresh             # fresh copy of live data + restart the server (the bot keeps running)
+# In the test chat: /try_stop [YYYY-MM-DD] and /try_home [YYYY-MM-DD] send the trip messages, and
+# /day's ⟲ does `refresh` before redrawing (sandbox only; on the live bot ⟲ only redraws)
 ```
 
 ## Ending a Coding Session

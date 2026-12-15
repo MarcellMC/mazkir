@@ -11,6 +11,13 @@ vi.mock("../../src/api/client.js", () => ({ api }));
 const richMocks = vi.hoisted(() => ({ editRich: vi.fn(), sendRich: vi.fn() }));
 vi.mock("../../src/bot-utils/send-rich.js", () => richMocks);
 
+const sandbox = vi.hoisted(() => ({
+  inSandbox: vi.fn(() => false),
+  sandboxRefreshBusy: vi.fn(() => false),
+  refreshSandboxData: vi.fn(async () => ({ ok: true, why: "" })),
+}));
+vi.mock("../../src/bot-utils/sandbox-refresh.js", () => sandbox);
+
 import { dayActionHandlers } from "../../src/callbacks/day-actions.js";
 import { noteNudgeDraft, resetNudgeDrafts, takeNudgeDraft } from "../../src/state/nudge-draft.js";
 
@@ -155,6 +162,45 @@ describe("refresh", () => {
 
     expect(api.getDaily).toHaveBeenCalledWith("2026-09-10");
     expect(richMocks.editRich).toHaveBeenCalled();
+  });
+
+  it("on the live bot it only redraws: no data is copied", async () => {
+    await fire("day:refresh:2026-09-10");
+    expect(sandbox.refreshSandboxData).not.toHaveBeenCalled();
+  });
+
+  it("in the sandbox it copies the live data in again first, then redraws", async () => {
+    sandbox.inSandbox.mockReturnValueOnce(true);
+    api.getDaily.mockImplementation(async () => {
+      expect(sandbox.refreshSandboxData).toHaveBeenCalled();     // the redraw reads the fresh copy
+      return emptyDay;
+    });
+
+    const ctx = await fire("day:refresh:2026-09-10");
+
+    expect(ctx.answerCallbackQuery.mock.calls[0][0].text).toContain("Copying live data");
+    expect(api.getDaily).toHaveBeenCalledWith("2026-09-10");
+    expect(richMocks.editRich).toHaveBeenCalled();
+  });
+
+  it("in the sandbox a failed copy says so and leaves the day as it was", async () => {
+    sandbox.inSandbox.mockReturnValueOnce(true);
+    sandbox.refreshSandboxData.mockResolvedValueOnce({ ok: false, why: "sandbox refused: port 8001 is already in use" });
+
+    const ctx = await fire("day:refresh:2026-09-10");
+
+    expect(ctx.reply.mock.calls[0][0]).toContain("port 8001");
+    expect(api.getDaily).not.toHaveBeenCalled();
+  });
+
+  it("in the sandbox a second tap while copying starts nothing", async () => {
+    sandbox.inSandbox.mockReturnValueOnce(true);
+    sandbox.sandboxRefreshBusy.mockReturnValueOnce(true);
+
+    const ctx = await fire("day:refresh:2026-09-10");
+
+    expect(ctx.answerCallbackQuery.mock.calls[0][0].text).toContain("Already");
+    expect(sandbox.refreshSandboxData).not.toHaveBeenCalled();
   });
 
   it("reports a failed refresh as a failure, not as success", async () => {

@@ -78,7 +78,7 @@ def test_help_lists_every_subcommand(world):
     for flag in ("--help", "help"):
         out = run(world, flag)
         assert out.returncode == 0
-        for cmd in ("snapshot", "env", "check", "up", "down", "status", "logs", "--no-bot"):
+        for cmd in ("snapshot", "env", "check", "up", "down", "status", "logs", "refresh", "--no-bot"):
             assert cmd in out.stdout
 
 
@@ -158,7 +158,9 @@ def _stubs(world, tmp_path):
         '#!/usr/bin/env bash\n'
         f'if [ "$1" = "-m" ]; then\n'
         f'  for k in MAZKIR_SANDBOX VAULT_PATH EVENTS_DATA_PATH ENABLE_CALENDAR_SYNC LOGS_DIR MAZKIR_AUDIT_LOG_PATH; do echo "$k=${{!k:-}}"; done > "{out_srv}"\n'
-        f'  echo END >> "{out_srv}"; exit 0\n'
+        f'  echo "PWD=$PWD" >> "{out_srv}"; echo END >> "{out_srv}"\n'
+        '  [ -n "${STUB_SERVER_STAYS:-}" ] && exec sleep 30\n'
+        '  exit 0\n'
         'fi\n'
         f'exec "{sys.executable}" "$@"\n'
     )
@@ -271,3 +273,64 @@ def test_an_unparseable_second_token_line_refuses(world):
     out = run(world, "check", str(world["wt"]))
     assert out.returncode != 0
     assert "cannot be parsed" in out.stderr
+
+
+def _gone(pid, seconds=5):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_refresh_restarts_the_server_on_a_fresh_copy(world, tmp_path):
+    out_srv, _ = _stubs(world, tmp_path)
+    world["env"]["STUB_SERVER_STAYS"] = "1"
+    live, sb, wt = world["live"], world["sb"], world["wt"]
+    note = live / "memory" / "10-daily" / "d.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("old")
+    assert run(world, "snapshot").returncode == 0
+    try:
+        assert run(world, "up", "--no-bot", str(wt)).returncode == 0
+        assert _wait_for(out_srv)
+        first = int((sb / "run" / "server.pid").read_text())
+        (sb / "logs" / "telegram-bot.jsonl").write_text("bot log\n")   # the running bot's log
+        note.write_text("new")
+        st = note.stat()
+        os.utime(note, (st.st_atime, st.st_mtime + 10))   # rsync skips a same-size file in the same second
+        out_srv.unlink()
+
+        out = run(world, "refresh")
+
+        assert out.returncode == 0, out.stderr
+        assert (sb / "memory" / "10-daily" / "d.md").read_text() == "new"
+        srv = dict(l.split("=", 1) for l in _wait_for(out_srv).splitlines() if "=" in l)
+        assert srv["MAZKIR_SANDBOX"] == "1"
+        assert srv["PWD"] == str(wt / "apps" / "vault-server")         # the worktree `up` was given
+        assert int((sb / "run" / "server.pid").read_text()) != first
+        assert _gone(first)
+        assert (sb / "logs" / "telegram-bot.jsonl").read_text() == "bot log\n"
+    finally:
+        run(world, "down")
+
+
+def test_refresh_leaves_the_bot_running(world, tmp_path):
+    _stubs(world, tmp_path)
+    (world["live"] / "memory").mkdir()
+    run_dir = world["sb"] / "run"
+    run_dir.mkdir(parents=True)
+    bot = subprocess.Popen(["sleep", "30"])
+    (run_dir / "bot.pid").write_text(str(bot.pid))
+    try:
+        out = run(world, "refresh")
+        assert out.returncode == 0, out.stderr
+        assert bot.poll() is None
+        assert (run_dir / "bot.pid").read_text() == str(bot.pid)
+    finally:
+        bot.kill()
+        run(world, "down")

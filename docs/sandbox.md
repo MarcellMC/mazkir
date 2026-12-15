@@ -56,6 +56,12 @@ The first `up` creates `sandbox.env` from `~/.config/mazkir/sandbox-bot-token` (
    running and the last lines of each log.
 6. Commit. Then `infra/sandbox/sandbox.sh down`. It stops only the processes the sandbox started.
 
+**Fresh data with one tap.** In the sandbox, `/day`'s ⟲ button does more than on the live bot:
+it copies the live data in again and restarts the sandbox server on it (in the worktree `up` used),
+then redraws the day. The bot keeps running, so the chat stays where it was. From a shell it is
+`infra/sandbox/sandbox.sh refresh`. It is a `snapshot` like any other: whatever you did in the
+sandbox since the last one is replaced.
+
 Other commands: `env` prints the sandbox settings (never the token). `check [worktree]` runs the
 guards and exits non-zero if one fails. `--help` lists everything.
 
@@ -68,7 +74,8 @@ commands in the test chat send the trip messages as they would arrive, from the 
   back a week (an unnamed stop if it has one);
 - `/try_home [YYYY-MM-DD]`: the message when you get home, for the same trip.
 
-They exist only when `MAZKIR_SANDBOX=1`, and acknowledge nothing in the outbox.
+They exist only when `MAZKIR_SANDBOX=1`, and acknowledge nothing in the outbox. The sandbox bot
+lists them in its command menu.
 
 ## Things that have bitten us
 
