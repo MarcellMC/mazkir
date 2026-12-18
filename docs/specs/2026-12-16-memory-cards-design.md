@@ -73,8 +73,15 @@ These would make the project a failure even if it technically worked:
 - **Habit blocks in the ledger are keyed by a slug of the habit's *name*** (`merger_service.py`,
   `source_ids.habit_slug`), not its file path. Moving or renaming habit files therefore detaches
   nothing in the ledger.
-- **`time-matrix.yaml`** (`00-system/`) is the target vocabulary. No activity name may be
-  hard-coded in Python.
+- **`time-matrix.yaml`** (`00-system/`) is the target vocabulary, with two independent facets
+  ("two facets, not a tree", time-management design §2.2): *activities* (what you were doing:
+  dev, music, fitness…) and *categories* (whose time: personal, work, house). No activity name may
+  be hard-coded in Python. In practice the block `activity` field holds free text and `category`
+  is set on no block; the `calendars:` map in the matrix is loaded and validated but applied
+  nowhere.
+- **Hashtags are read by code.** The fast lane extracts a clause's hashtags from the owner's own
+  words onto the block's `tags` (`fast_lane/contract.py`); the model is never asked for tags.
+  Some tags already route (`#idea` → knowledge, `#buy` → todo).
 
 ## 3. Approaches considered
 
@@ -106,8 +113,8 @@ Make a card when all three hold:
 
 ```
 memory/20-cards/            (replaces 20-habits/)
-├── Me.md                   root card: who the owner is
-├── activities/             habits, tasks, jobs, routines, and the time-matrix activities
+├── Me.md                   the card about the owner
+├── activities/             habits, tasks, jobs, routines
 ├── places/
 ├── people/                 pets too, with species:
 └── groups/                 bands, clients, schools, companies, authorities
@@ -143,15 +150,15 @@ category: activity          # activity · place · person · group
 name: Band practice
 aliases: [rehearsal]        # any language; matched by code
 status: active              # active · paused · done · retired
-part_of: ["[[Music]]"]      # the one hierarchy, §7; several parents allowed
-tags: []                    # labels that switch behaviour on: habit, task
+belongs_to: "[[<activity>]]" # optional, §7
+tags: [music, personal]     # time tags (§7.1) and behaviour tags (habit, task)
 inferred: []
 created: 2026-12-16
 updated: 2026-12-16
 ```
 
-**Tags switch behaviour on; fields are data.** A field is read when present. The `habit` and
-`task` tags must be explicit, because a dropped habit keeps its streak fields and code must not
+**Tags switch behaviour on and count time; fields are data.** A field is read when present. The
+`habit` and `task` tags must be explicit, because a dropped habit keeps its streak fields and code must not
 keep ticking it just because they exist. The old habit `category: personal|…` values move into
 `tags:`.
 
@@ -160,26 +167,45 @@ keep ticking it just because they exist. The old habit `category: personal|…` 
 | Category | Fields beyond the core |
 |---|---|
 | activity | `place`; `with` (people and groups); `usually` (§8.1); `state` (§8.2); habit fields (`frequency`, `daily_target`, `streak`, `longest_streak`, `last_completed`, `tokens_per_completion`, `scheduled_at`, `google_event_id`) only while tagged `habit`; task fields (`due`, `priority`, `done`, `repeat`, `heads_up`) only while tagged `task` |
-| place | `place_id` (key into `data/places.json`); `part_of` (an area, when useful); `people` (whose place it is) |
+| place | `place_id` (key into `data/places.json`); `people` (whose place it is) |
 | person | `relation`; `contact`; `home` (a place card); `member_of` (group cards); `birthday`; `species` (pets) |
 | group | `kind` (band, client, school, company, authority); `contact`; `place` |
 
-`Me.md` is a person card at the root. It holds facts about the owner that belong to no other card
+`Me.md` is a person card in the top folder, linked from nothing in particular. It holds facts about the owner that belong to no other card
 (birthday, languages, home), and the empty `00-system/preferences/` folds into it.
 
-## 7. Relations
+## 7. Relations and time accounting
 
-- **`part_of:` is the only hierarchy.**
-  - It feeds **time accounting**: the activities in `time-matrix.yaml` become top-level activity
-    cards. A block's time rolls up its card's `part_of` chain into them. `time-matrix.yaml` stays,
-    keyed by card names.
-  - It **bounds what context loads** (§11).
-  - A card with several parents rolls up into each. Only chains that end in a time-matrix activity
-    count towards the matrix.
+- **`belongs_to:`** is one optional link from a task or sub-activity to the activity it belongs to
+  (an image-sending task belongs to the assistant's development; a concert belongs to the band's
+  activity). There are no chains, no rollups and no root. Its use: when an activity loads, its
+  open tasks come with it (§11).
 - **Other links are fields named for what they point to:** `place`, `with`, `member_of`, `home`,
   `people`. There is no generic relation type.
+- **Grouping by kind is a tag, not a link** ("everything music" is `#music`), following the
+  owner's rule: tags mark category or status, links connect topics.
 - **Wikilinks in the body stay loose.** They are indexed (the graph in `memory_service.py` already
   builds backlinks) but never followed to decide what loads.
+
+### 7.1 Time accounting by tags
+
+- **The time tags are the keys of `time-matrix.yaml`.** Each belongs to exactly one facet:
+  `#dev`, `#music`, `#fitness` are activities; `#work`, `#personal`, `#house` are categories. Any
+  other tag (`#idea`, `#green`, `#explore/watch`) does not count. A new time tag is added to the
+  matrix, never hard-coded.
+- **A block's time tags** are its own `tags`, plus the tags of the card it links (§8.1), which are
+  inherited when read and never copied onto the block.
+- **A missing facet is unaccounted** in that facet's column, never guessed silently ("no match →
+  unaccounted, never other"). Mazkir may propose the missing tag.
+- **Two tags of the same facet split the block's time evenly**, as the fast lane already splits
+  one interval among several activities.
+- **The block `activity` field retires.** Existing values become tags where they match a matrix
+  key and are dropped where they do not. `category` was never set and needs nothing.
+- **The `calendars:` map becomes calendar → tags**, and is worth using only for a calendar that
+  holds one kind of event. Its one current rule (the assistant's own calendar → dev, personal) is
+  wrong, since that calendar holds everything the assistant creates, and is removed.
+- **The weekly readout itself is not built here.** This design only makes the data it will read
+  consistent.
 
 ## 8. Cards and the ledger
 
@@ -191,6 +217,7 @@ keep ticking it just because they exist. The old habit `category: personal|…` 
   tentative pending plan. A trip overlapping a plan for the same card is the same activity,
   whatever the names say. This is the fix for the unmatched plan and trip.
 - **On load, a card shows derived facts from the ledger:** next plans, last seen, time spent.
+- **A linked block inherits the card's time tags** (§7.1).
 - **`usually`** records expectations: `{days, time, duration, place, with, getting_there}`. Mazkir
   proposes it from ledger history (marked `inferred`), and it feeds location guesses, gap proposals,
   plan-to-trip matching and "this didn't happen".
@@ -280,15 +307,17 @@ Each step ships alone, switches its kind completely, and works with an empty `me
 
 - **Card index** (`services/cards/` or similar): scans `20-cards/**`, validates frontmatter against
   per-category schemas, and keeps an in-memory index of names and aliases (normalised, all
-  languages), reverse links and the `part_of` graph. Rebuilt at startup and updated on every card
+  languages), reverse links and `belongs_to`. Rebuilt at startup and updated on every card
   write. A malformed card is skipped and logged, never fatal.
 - **Context loading** in `MemoryService.assemble_context` (§11).
 - **`edit_card` tool** (write tier): creates and updates frontmatter through the schema, appends
   body prose and `## History` entries, renames, and changes status.
 - **`card:` on ledger blocks**, replacing `project`. Plans and trips match by card (fast-lane
   matching and the trip writer's merge rules).
+- **Time tags (§7.1):** blocks inherit a linked card's tags; the `activity` field retires into
+  tags; the `calendars:` map becomes calendar → tags.
 - **Person, group and activity cards can be created.** Place cards wait for step 3, so a place
-  name never lives in two stores. The time-matrix activities and `Me.md` are seeded. People and
+  name never lives in two stores. `Me.md` is seeded. People and
   groups are seeded from the ledger and notes as proposals, and `save_knowledge` stops filing
   facts about people as notes.
 - **No existing kind moves in this step.** Habits stay in `20-habits/`, tasks in `40-tasks/`, and
@@ -342,7 +371,7 @@ Each step ships alone, switches its kind completely, and works with an empty `me
 Code decides; the same message always brings the same cards.
 
 - **Always in the prompt:** one line per active card,
-  `<name> (<aliases>) · <category> · <first part_of>`. These lines sit in the cached static part
+  `<name> (<aliases>) · <category> · <tags>`. These lines sit in the cached static part
   of the system prompt when possible, since they change rarely.
 - **A card loads in full when code finds:**
   - a name or alias in the message;
@@ -352,7 +381,7 @@ Code decides; the same message always brings the same cards.
   - a `usually` window open now.
 - **What loads with it:**
   - the card itself;
-  - its `part_of` chain, one line per card;
+  - the activity it `belongs_to`, one line, and the open tasks that belong to it;
   - linked cards, by name only;
   - derived facts: last seen, next plans, streak, open `state`, linked open todos.
 - **Nothing more loads unless the agent asks** (a `read_card` tool or `get_related`).
@@ -382,9 +411,10 @@ Code decides; the same message always brings the same cards.
   ledger `card:` links and wikilinks written before still resolve.
 - **Done tasks stay in the index for 14 days**, so "did I send it?" can be answered.
 - **Promotion is proposed after 3 rollovers.**
-- **The always-loaded index line** carries only the first `part_of` parent.
-- **The block `activity` field stays** for blocks with no `card:`. A block with `card:` takes its
-  time-matrix activity from the card's `part_of` chain. Reclassifying old blocks is out of scope.
+- **Two time tags of the same facet split a block's time evenly**; a missing facet is
+  unaccounted, and Mazkir may propose it.
+- **The `calendars:` rule for the assistant's own calendar is removed**, since that calendar holds
+  every kind of event.
 
 ## 15. Left to the builder
 
@@ -406,5 +436,6 @@ Code decides; the same message always brings the same cards.
 - **Goals and `serves:`.**
 - **Payment tracking.**
 - **`is:` / prototype inheritance.**
+- **The weekly readout** over time tags.
 - **Backup of `data/`.** Unrelated to cards but surfaced here: the ledger, trips and
   `places.json` have no history at all.
