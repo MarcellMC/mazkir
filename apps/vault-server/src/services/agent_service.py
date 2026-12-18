@@ -1213,6 +1213,12 @@ class AgentService:
                         "if `ok` is false, say what did happen (it is saved in Mazkir) and "
                         "why it did not reach Google. Claiming a sync the result does not "
                         "confirm is how a reminder silently went missing for a month. "
+                        "Report the times from the result's `start_time` / `end_time`, "
+                        "not from what you meant to write. A span that crossed midnight "
+                        "comes back with `split_across_days` and a `days` list, because "
+                        "the ledger keeps one row per calendar day: say that, since /day "
+                        "shows one day at a time and the later half starts at 00:00 — "
+                        "left unsaid, that reads as a start time Mazkir lost. "
                         + _HABIT_TICK_NOTE
                     ),
                     "input_schema": {
@@ -3926,6 +3932,7 @@ class AgentService:
 
         created = []
         items = []
+        rows = []
         for frag_start, frag_end in fragments:
             frag_date = (frag_start or frag_end or f"{date}T00:00:00")[:10]
             frag = self.events.create_event(
@@ -3945,13 +3952,34 @@ class AgentService:
             )
             created.append(frag)
             items.append(frag["path"])
+            rows.append({
+                "event_id": frag["id"],
+                "date": frag_date,
+                "start_time": frag_start,
+                "end_time": frag_end,
+            })
 
         result = dict(created[0])
         result["event_id"] = result.pop("id")
         result["complete"] = complete
+        # The interval as it was actually stored, so the reply quotes the
+        # day's record rather than the times the call meant to write. Without
+        # these the result named no timestamp at all, and "logged your sleep
+        # until 04:35" was the agent repeating its own intent — which is how
+        # a correctly stored night came back as a bug report (2026-12-18).
+        result["start_time"] = rows[0]["start_time"]
+        result["end_time"] = rows[-1]["end_time"]
         if len(created) > 1:
+            # `fragments` stays a list of ids: the habit hook picks the last
+            # one to tick, and the location writer turns them into refs.
             result["fragments"] = [c["id"] for c in created]
             result["logical_id"] = logical_id
+            result["split_across_days"] = True
+            # One entry per stored row, so the agent can say where each half
+            # went: a night's sleep is 23:00–23:59 under the first date and
+            # 00:00–04:35 under the second, and /day — which reads one date's
+            # file — shows the second half beginning at 00:00.
+            result["days"] = rows
         result["calendar_sync"] = calendar_sync
         if proposed:
             result["proposed"] = True
@@ -4058,11 +4086,17 @@ class AgentService:
                 params[field] = moved.strftime("%Y-%m-%dT%H:%M:%S")
 
         def _normalize_time(t: str | None) -> str | None:
+            # One rule, shared with create_event: a bare clock time of any
+            # shape ("4:35", "04:35", "23:00:00") is anchored to the date the
+            # event lives on. This used to anchor only a five-character value,
+            # so "23:00:00" was stored as a naked time with no date — and a
+            # start with no date is a row no day can read back.
             if not t:
+                # Preserved rather than normalized: an explicit None or "" is
+                # a caller clearing the field, not a time to anchor.
                 return t
-            if "T" not in t and len(t) <= 5:
-                return f"{date}T{t}:00"
-            return t
+            from src.services.interval import normalize_time
+            return normalize_time(t, date)
 
         updates = {}
         if "name" in params:

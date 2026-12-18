@@ -31,6 +31,12 @@ export interface DailyBlock {
   /** Started and not yet ended (a trip's stop, an open block): `end` is now,
    *  or 24:00 on the day it began. Nothing to confirm until it ends. */
   ongoing?: boolean;
+  /** `"HH:MM"` when this row is the later half of a block split at midnight:
+   *  the time it began on the previous day, whose file this view does not
+   *  read. A night's sleep is stored as 23:00–23:59 under one date and
+   *  00:00–04:35 under the next, so without this the second row reads as a
+   *  block that started at midnight (2026-12-18). */
+  continues_from?: string | null;
   /** The location trip this block belongs to; `part` is `"trip"` for the
    *  trip's own block, else a stop or leg drawn indented under it. */
   trip?: { id: string; part: string } | null;

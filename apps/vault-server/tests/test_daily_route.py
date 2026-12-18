@@ -211,7 +211,12 @@ class TestDailyBlocks:
 
         assert set(DailyBlock.model_fields) == {
             "id", "start", "end", "title", "source", "type", "completed",
-            "activity", "category", "state", "habit_progress", "ongoing", "trip",
+            "activity", "category", "state", "habit_progress", "ongoing",
+            # The later half of a block split at midnight, told where it began
+            # (2026-12-18): this view reads one date's file, so 00:00 was
+            # indistinguishable from a block that started at midnight.
+            "continues_from",
+            "trip",
         }
 
     def test_response_model_replaces_schedule_with_blocks(self):

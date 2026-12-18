@@ -13,18 +13,34 @@ third is a subtraction — so the tool takes any two and does it here.
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 _FMT = "%Y-%m-%dT%H:%M:%S"
 
+# A clock time with no date: "4:35", "04:35", "23:00:00". Every one of these
+# is a shape the model emits, and all of them mean the same thing.
+_BARE_CLOCK_RE = re.compile(r"^(?P<h>\d{1,2}):(?P<m>[0-5]\d)(?::(?P<s>[0-5]\d))?$")
+
 
 def normalize_time(value: str | None, date: str) -> str | None:
-    """Anchor a bare `HH:MM` to `date`. Anything else is returned as-is."""
+    """Anchor a bare clock time to `date`. Anything else is returned as-is.
+
+    The rule used to be `len(value) <= 5`, which anchors "04:35" and silently
+    leaves "04:35:00" and "4:35" alone. That is not a rendering nuisance: the
+    day a row is filed under is sliced off the front of its start time
+    (`_tool_create_event`'s `frag_date`), so a start that never got a date
+    chose its own filename — `data/events/04:35:00.json`, a row no day can
+    read back. With two endpoints it was worse in a quieter way: the
+    unanchored one blew up `fromisoformat` and the tool raised instead of
+    saying what was wrong with the time.
+    """
     if not value:
         return None
     if "T" in value:
         return value
-    if len(value) <= 5:
-        return f"{date}T{value}:00"
+    m = _BARE_CLOCK_RE.match(value.strip())
+    if m:
+        return f"{date}T{int(m['h']):02d}:{m['m']}:{m['s'] or '00'}"
     return value
 
 
@@ -32,7 +48,16 @@ def _parse(value: str) -> dt.datetime:
     # `fromisoformat` accepts both "…T18:00" and "…T18:00:00"; normalizing
     # to a datetime here means every comparison below is on real instants
     # rather than on string prefixes.
-    return dt.datetime.fromisoformat(value)
+    #
+    # The offset is dropped, because this module is wall clock throughout
+    # (see the module docstring) and `_fmt` emits no offset either — so a
+    # derived endpoint was already naive. Keeping it made one endpoint aware
+    # and the other naive whenever only one side carried an offset, and the
+    # ordering comparisons below then raised TypeError out of the tool. The
+    # hour and minute an offset-form timestamp states are what the clock
+    # showed, which is the only thing asked of it here.
+    parsed = dt.datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
 def _fmt(value: dt.datetime) -> str:
@@ -54,6 +79,29 @@ def derive_interval(
     """
     start_iso = normalize_time(start, date)
     end_iso = normalize_time(end, date)
+
+    # Every endpoint has to be a real timestamp before anything is derived
+    # from it, including the single-endpoint case that derives nothing: the
+    # day a row is filed under comes off the front of its start time, so an
+    # unparseable value does not merely render wrong, it picks the file it is
+    # written into. "04:35 AM" used to reach storage as
+    # `data/events/04:35 AM.json` when it arrived alone, and raise a bare
+    # ValueError out of the tool when it arrived with a second endpoint.
+    # Rejecting is right here: this is the user's own words being validated,
+    # and a named refusal is something the agent can act on.
+    for label, value in (("start_time", start_iso), ("end_time", end_iso)):
+        if value is None:
+            continue
+        try:
+            _parse(value)
+        except (ValueError, TypeError):
+            return {
+                "ok": False,
+                "error": (
+                    f"{label} {value!r} is not a time that can be read. Use a "
+                    "24-hour HH:MM, or a full YYYY-MM-DDTHH:MM."
+                ),
+            }
 
     # Two bare times in reverse order mean the interval crossed midnight:
     # "slept 23:30 to 07:15" is one night, not a contradiction. Only bare

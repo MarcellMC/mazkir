@@ -39,6 +39,10 @@ class DailyBlock(BaseModel):
     # Started and not yet ended (a trip's stop, an open block): drawn up to
     # now, or to 24:00 on an earlier day, and carried from yesterday's file.
     ongoing: bool = False
+    # "HH:MM" when this row is the later half of a block split at midnight:
+    # the time it began on the previous day, which this day's file cannot
+    # show. Without it a night's sleep reads as having started at 00:00.
+    continues_from: str | None = None
     # The location trip this block is part of: {id, part}, part "trip" for the
     # trip's own block. The bot draws a trip's stops and legs under it.
     trip: dict | None = None
@@ -304,6 +308,39 @@ def _with_ongoing(events: list[dict], previous_day: list[dict], target: str, now
     return out
 
 
+def _with_continuations(events: list[dict], previous_day: list[dict]) -> list[dict]:
+    """The later half of a block split at midnight, told where it began.
+
+    `create_event` stores a cross-midnight span as one row per calendar day
+    sharing a `logical_id`, so a night's sleep is 23:00–23:59 under the first
+    date and 00:00–04:35 under the second. `/day` reads one date's file, which
+    makes that second row read as a block that really started at midnight —
+    "you said 04:35, /day shows 00:00" (2026-12-18). The stored times are
+    right; what was missing was any sign that the row is a continuation.
+
+    The marker is the *previous* fragment's start, since that is the one this
+    day's file cannot show. A span running over three days gives the middle
+    fragment's 00:00, which is still true and still says "this began earlier".
+    The stored events are never changed: these are copies.
+    """
+    def clock(timestamp: str) -> str | None:
+        _, sep, time_part = timestamp.partition("T")
+        return time_part[:5] if sep and len(time_part) >= 5 else None
+
+    earlier: dict[str, str] = {}
+    for e in previous_day:
+        began = clock(e["start_time"]) if e.get("logical_id") and e.get("start_time") else None
+        if began:
+            earlier[e["logical_id"]] = began
+    if not earlier:
+        return events
+    out = []
+    for e in events:
+        prior = earlier.get(e.get("logical_id")) if not e.get("_ongoing") else None
+        out.append({**e, "_continues_from": prior} if prior else e)
+    return out
+
+
 def _build_blocks_and_coverage(
     events: list[dict], date: str, elapsed_minutes: int
 ) -> tuple[list[DailyBlock], list[DailyGap], DayCoverage]:
@@ -354,6 +391,7 @@ def _build_blocks_and_coverage(
                 f"{habit.get('completions_today', 0)}/{target}" if target else None
             ),
             ongoing=bool(e.get("_ongoing")),
+            continues_from=e.get("_continues_from"),
             trip=({"id": e["trip"].get("id"), "part": e["trip"].get("part")}
                   if isinstance(e.get("trip"), dict) else None),
         ))
@@ -493,6 +531,7 @@ async def get_daily(date: dt_date | None = None):
         except Exception:
             logger.warning("GET /daily?date=%s: reading the day before failed", target, exc_info=True)
     events = _with_ongoing(events, previous_day, target, now)
+    events = _with_continuations(events, previous_day)
 
     blocks, gaps, coverage = _build_blocks_and_coverage(events, target, elapsed)
     incomplete = _build_incomplete(events, target)
