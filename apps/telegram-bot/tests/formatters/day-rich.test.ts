@@ -875,6 +875,31 @@ describe("a block still going on (2026-11-15)", () => {
   });
 });
 
+describe("the later half of a block split at midnight (2026-12-18)", () => {
+  // Storage keeps one row per calendar day, so a night's sleep arrives here
+  // as 00:00–04:35 with its real start in yesterday's file. Reported as "you
+  // said it was logged at 04:35, but in /day I see 00:00".
+  it("says the time it began on the day before", () => {
+    const out = html(s5day({
+      date: "2026-12-18",
+      blocks: [s5block({ id: "evt_sleep", start: "00:00", end: "04:35", title: "Sleep",
+                         source: "manual", state: "approved", continues_from: "23:00" })],
+    }));
+
+    expect(out).toContain("Sleep (from 23:00)");
+    expect(out).toContain("00:00–04:35");
+  });
+
+  it("says nothing extra about a block that really did start at 00:00", () => {
+    const out = html(s5day({
+      date: "2026-12-18",
+      blocks: [s5block({ start: "00:00", end: "04:35", title: "Sleep", source: "manual" })],
+    }));
+
+    expect(out).not.toContain("(from");
+  });
+});
+
 describe("a trip's stops drawn under the trip (2026-12-02)", () => {
   const trip = (part: string) => ({ id: "aa", part });
   const day = (blocks: DailyBlock[]) => s5day({

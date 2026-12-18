@@ -20,6 +20,23 @@ class TestNormalizeTime:
     def test_none_stays_none(self):
         assert normalize_time(None, DATE) is None
 
+    def test_a_bare_clock_time_of_any_shape_gets_the_date(self):
+        """The rule was `len(value) <= 5`, so these three ways of writing the
+        same moment were anchored, filed under a date made of the time itself,
+        and crashed respectively. The day a row is stored under is sliced off
+        the front of its start time, so an unanchored start picks its own
+        filename — `data/events/04:35:00.json`, which no day reads back."""
+        assert normalize_time("04:35:00", DATE) == "2026-09-08T04:35:00"
+        assert normalize_time("4:35", DATE) == "2026-09-08T04:35:00"
+        assert normalize_time("4:35:09", DATE) == "2026-09-08T04:35:09"
+
+    def test_something_that_is_not_a_clock_time_is_still_left_alone(self):
+        """`derive_interval` is what rejects these — anchoring a date onto
+        them would turn an unreadable value into a plausible-looking one."""
+        assert normalize_time("04:35 AM", DATE) == "04:35 AM"
+        assert normalize_time("2026-09-07 18:00", DATE) == "2026-09-07 18:00"
+        assert normalize_time("25:99", DATE) == "25:99"
+
 
 class TestDeriveInterval:
     def test_start_and_end_give_duration(self):
@@ -101,6 +118,26 @@ class TestDeriveInterval:
         r = derive_interval(None, "18:00", -30, DATE)
         assert r["ok"] is False
 
+    def test_an_unreadable_time_is_rejected_even_when_it_arrives_alone(self):
+        """A single endpoint derives nothing, so nothing used to parse it —
+        and the value went to storage as given, where the row's date is sliced
+        off the front of it. "04:35 AM" alone wrote `data/events/04:35 AM.json`.
+        """
+        for args in (("04:35 AM", None, None), (None, "04:35 AM", None)):
+            r = derive_interval(*args, DATE)
+            assert r["ok"] is False
+            assert "04:35 AM" in r["error"]
+
+    def test_an_offset_on_one_endpoint_only_is_not_a_crash(self):
+        """Reconcile persists Google's offset form over Mazkir's naive
+        original, so a stored start can carry `+02:00` while the end the user
+        just said does not. Comparing the two raised TypeError straight out of
+        the tool; this module is wall clock throughout and `_fmt` emits no
+        offset either, so the offset is dropped for the arithmetic."""
+        r = derive_interval("2026-09-08T18:00:00+03:00", "19:00", None, DATE)
+        assert r["ok"] is True
+        assert r["duration_minutes"] == 60
+
 
 class TestMidnight:
     def test_bare_times_in_reverse_order_cross_midnight(self):
@@ -158,9 +195,18 @@ class TestCrossesMidnightIsTotal:
 
     def test_derive_interval_keeps_its_strictness(self):
         """The softening is the predicate's alone — validating user input
-        is a different job from answering a question about stored data."""
-        import pytest
+        is a different job from answering a question about stored data.
+
+        Strict means *rejected*, in the `{ok: False, error}` shape every other
+        refusal in this function already uses — not raised. It used to raise,
+        because `_parse` ran on a value nothing had checked: `_tool_create_event`
+        has no guard around this call, so "04:35 AM" came out of the tool as a
+        bare `Invalid isoformat string` the agent could do nothing with, while
+        `_tool_update_event` wrapped the same call in a try/except. Two callers
+        disagreeing about whether it raises is what gave it away.
+        """
         from src.services.interval import derive_interval
 
-        with pytest.raises(ValueError):
-            derive_interval("nonsense", None, 30, "2026-09-08")
+        r = derive_interval("nonsense", None, 30, "2026-09-08")
+        assert r["ok"] is False
+        assert "nonsense" in r["error"]

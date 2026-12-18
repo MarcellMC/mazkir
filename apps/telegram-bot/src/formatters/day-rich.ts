@@ -106,7 +106,13 @@ function blockRow(b: DailyBlock, ahead: boolean, date: string, parent?: DailyBlo
   const glyph = (parent ? CHILD_INDENT : "") + (ahead
     ? GLYPH_AHEAD
     : b.state === "approved" ? GLYPH_CONFIRMED : GLYPH_PENDING);
-  const title = `<td>${escapeHtml(b.title)}</td>`;
+  // The later half of a block split at midnight says where it began. The row
+  // itself cannot: storage keeps one row per calendar day, so a night's sleep
+  // arrives here as 00:00–04:35 and reads as a start time Mazkir lost, which
+  // is exactly how it was reported (2026-12-18). It goes beside the title
+  // rather than in the time cell, which is three columns wide already.
+  const from = b.continues_from ? ` (from ${escapeHtml(b.continues_from)})` : "";
+  const title = `<td>${escapeHtml(b.title)}${from}</td>`;
   const marker = b.habit_progress ? escapeHtml(b.habit_progress) : facetLabel(b);
 
   // Still going on: it runs to now (or on past midnight on the day it began),
