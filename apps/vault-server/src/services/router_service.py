@@ -75,12 +75,25 @@ class RouterService:
                 logger.warning("could not list cards for the router", exc_info=True)
 
         try:
-            choice = self.claude.create_router_choice(
-                user_msg=user_msg,
-                recent_messages=recent_messages,
-                skill_catalog=catalog,
-                **extra,
-            )
+            try:
+                choice = self.claude.create_router_choice(
+                    user_msg=user_msg,
+                    recent_messages=recent_messages,
+                    skill_catalog=catalog,
+                    **extra,
+                )
+            except Exception as e:
+                if not extra.get("card_names"):
+                    raise                       # no cards were sent: nothing to drop
+                # Cards must never take routing down: a card set the API
+                # refuses (or a slow call it made) gets one retry without them.
+                logger.warning("Router call with cards failed (%s) — retrying without cards", e)
+                extra = {}
+                choice = self.claude.create_router_choice(
+                    user_msg=user_msg,
+                    recent_messages=recent_messages,
+                    skill_catalog=catalog,
+                )
         except Exception as e:
             # ERROR, not WARNING: the fallback skill may lack the tools this
             # message needs, and a skill without the tool is where a reply
@@ -112,7 +125,8 @@ class RouterService:
                 "reason": reason,
             },
         )
-        return RouterDecision(skill=picked, reason=reason, cards=self._real_cards(choice, cards))
+        return RouterDecision(skill=picked, reason=reason,
+                              cards=self._real_cards(choice, cards) if extra else ())
 
     @staticmethod
     def _real_cards(choice: dict, cards: Any) -> tuple[str, ...]:

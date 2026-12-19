@@ -140,7 +140,15 @@ class CardIndex:
         return found[0] if len(found) == 1 else None
 
     def names(self) -> list[str]:
-        return sorted(c.name for c in self.all())
+        """Each name once, from the cards `index_lines` shows: the router's card enum.
+
+        A duplicate enum value can make the API refuse the schema, so two files
+        with one name give one entry (`get` then refuses it as ambiguous).
+        """
+        return sorted({c.name for c in self._shown()})
+
+    def _shown(self) -> list[Card]:
+        return [c for c in self.all() if c.status in ("active", "paused")]
 
     def mentioned_in(self, text: str) -> list[Card]:
         self.refresh()
@@ -203,7 +211,7 @@ class CardIndex:
         return " · ".join(parts)
 
     def index_lines(self) -> list[str]:
-        shown = [c for c in self.all() if c.status in ("active", "paused")]
+        shown = self._shown()
         shown.sort(key=lambda c: (c.category, name_key(c.name)))
         return [self.index_line(c) for c in shown]
 

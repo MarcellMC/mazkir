@@ -130,6 +130,50 @@ def test_router_failure_still_falls_back_without_cards(vault):
     assert decision.skill == "mazkir" and decision.cards == ()
 
 
+def test_router_retries_once_without_cards_when_the_card_call_fails(vault):
+    """A card set the API refuses (a duplicate enum value, a schema too large) must
+    never take routing down: one retry without cards, and its skill is used."""
+    seed(vault, "people/Dani.md", {"category": "person", "name": "Dani"})
+    claude = MagicMock()
+    claude.create_router_choice.side_effect = [
+        RuntimeError("schema rejected"), {"skill": "time-management", "reason": "r", "cards": ["Dani"]}]
+    decision = RouterService(claude=claude, fallback_skill="mazkir").pick(
+        "hi", recent_messages=[], skills=[_skill("mazkir"), _skill("time-management")],
+        cards=CardIndex(vault.vault_path))
+    assert decision.skill == "time-management" and decision.cards == ()
+    first, second = claude.create_router_choice.call_args_list
+    assert first.kwargs["card_names"] == ["Dani"]
+    assert "card_names" not in second.kwargs and "card_lines" not in second.kwargs
+
+
+def test_router_failing_on_the_retry_too_falls_back(vault):
+    seed(vault, "people/Dani.md", {"category": "person", "name": "Dani"})
+    claude = MagicMock()
+    claude.create_router_choice.side_effect = RuntimeError("LLM down")
+    decision = RouterService(claude=claude, fallback_skill="mazkir").pick(
+        "hi", recent_messages=[], skills=[_skill("mazkir")], cards=CardIndex(vault.vault_path))
+    assert decision.skill == "mazkir" and decision.cards == () and "fallback" in decision.reason
+    assert claude.create_router_choice.call_count == 2
+
+
+def test_router_without_cards_does_not_retry():
+    claude = MagicMock()
+    claude.create_router_choice.side_effect = RuntimeError("LLM down")
+    decision = RouterService(claude=claude).pick("hi", recent_messages=[], skills=[_skill("mazkir")])
+    assert decision.skill == "mazkir" and claude.create_router_choice.call_count == 1
+
+
+def test_router_card_enum_has_no_duplicates(vault):
+    seed(vault, "people/Dani.md", {"category": "person", "name": "Dani"})
+    seed(vault, "activities/Dani.md", {"category": "activity", "name": "Dani"})
+    seed(vault, "activities/Gym.md", {"category": "activity", "name": "Gym"})
+    claude = MagicMock()
+    claude.create_router_choice.return_value = {"skill": "mazkir", "reason": "r", "cards": []}
+    RouterService(claude=claude).pick("hi", recent_messages=[], skills=[_skill("mazkir")],
+                                      cards=CardIndex(vault.vault_path))
+    assert claude.create_router_choice.call_args.kwargs["card_names"] == ["Dani", "Gym"]
+
+
 # -- the executor and the agent ---------------------------------------------------
 
 

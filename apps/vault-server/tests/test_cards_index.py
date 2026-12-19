@@ -188,7 +188,14 @@ def test_index_lines_sorted_and_skip_done_retired(tmp_path):
     write_card(tmp_path, "activities/Gone.md", activity("Gone", status="done"))
     idx = CardIndex(tmp_path)
     assert idx.index_lines() == ["Alpha · activity", "Beta · activity", "Zed · person"]
-    assert idx.names() == ["Alpha", "Beta", "Gone", "Zed"]
+    assert idx.names() == ["Alpha", "Beta", "Zed"]       # the same set the router is shown
+
+
+def test_names_are_unique(tmp_path):
+    write_card(tmp_path, "people/Dani.md", person("Dani"))
+    write_card(tmp_path, "activities/Dani.md", activity("Dani"))
+    write_card(tmp_path, "activities/Old.md", activity("Old", status="retired"))
+    assert CardIndex(tmp_path).names() == ["Dani"]
 
 
 def test_links_resolve_through_unquoted_yaml_and_aliases(tmp_path):
