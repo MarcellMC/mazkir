@@ -81,7 +81,7 @@ describe("a typed answer that changed a trip", () => {
     expect(c.replyWithRichMessage).toHaveBeenCalledTimes(2);
     const card = JSON.stringify(c.replyWithRichMessage.mock.calls[1][0]);
     expect(card).toContain("Errand run");
-    expect(card).not.toContain("trip:");                               // not the receipt's buttons
+    expect(card).not.toContain("\"trip:");                             // not the receipt's buttons
     expect(screenFor(1, TRIP)?.messageId).toBe(42);
   });
 

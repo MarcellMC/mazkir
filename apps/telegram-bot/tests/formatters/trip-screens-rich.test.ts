@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import {
-  stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, prevStopIndex,
+  stopScreen, stopEditScreen, renameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, prevStopIndex,
   logicalDay,
 } from "../../src/formatters/trip-screens-rich.js";
 import { plain } from "../helpers/plain.js";
@@ -26,7 +26,7 @@ function card(over: Partial<TripCard> = {}): TripCard {
 }
 const cbs = (h: string) => [...h.matchAll(/data="([^"]*)"/g)].map((m) => m[1]!);
 const all = (c: TripCard) => [
-  stopScreen(c, 0), stopScreen(c, 1), nameScreen(c, 1), timesScreen(c, 0, 0, 0), timesScreen(c, 1, 5, -5),
+  stopScreen(c, 0), stopScreen(c, 1), stopEditScreen(c, 1), renameScreen(c), timesScreen(c, 0, 0, 0), timesScreen(c, 1, 5, -5),
   splitScreen(c, 0), tripMenu(c), notRightScreen(c),
 ];
 
@@ -44,7 +44,8 @@ describe("trip screen breadcrumbs", () => {
     const c = card();
     expect(pathOf(stopScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe"]);
     expect(pathOf(stopScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2"]);
-    expect(pathOf(nameScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2 ›", "Name"]);
+    expect(pathOf(stopEditScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2 ›", "Edit"]);
+    expect(pathOf(renameScreen(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Rename"]);
     expect(pathOf(timesScreen(c, 0, 0, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Times"]);
     expect(pathOf(splitScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Split"]);
     expect(pathOf(tripMenu(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Edit"]);
@@ -53,17 +54,18 @@ describe("trip screen breadcrumbs", () => {
     expect(pathOf(stopScreen(card({ name: null }), 0).html)).toEqual(["Mon 5 Jan ›", "Trip ›", "Cafe"]);
   });
   it("the trip step is the card and the stop step its screen, at the card's version", () => {
-    const h = nameScreen(card(), 1).html;
+    const h = stopEditScreen(card(), 1).html;
     const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>"));
     expect(cbs(t)).toEqual(["day:2026-01-05", "tc:abcdef12:3:bk", "tc:abcdef12:3:ed:s2"]);
   });
   it("a stop's screens address it by its id, so a tap still lands after the trip moves on", () => {
     const c = card();
     const ops = (h: string) => cbs(h).filter((d) => d.startsWith("tc:"));
-    for (const h of [stopScreen(c, 1).html, nameScreen(c, 1).html, timesScreen(c, 1, 0, 0).html, splitScreen(c, 1).html]) {
+    for (const h of [stopScreen(c, 1).html, stopEditScreen(c, 1).html, timesScreen(c, 1, 0, 0).html, splitScreen(c, 1).html]) {
       const scoped = ops(h).filter((d) => d.split(":").length > 4);
       expect(scoped.length).toBeGreaterThan(0);
-      for (const d of scoped) expect(d.split(":")[4]).toBe("s2");
+      // ‹ and › go to the stops either side; everything else is this stop's.
+      for (const d of scoped) if (d.split(":")[3] !== "ed" || d.endsWith(":s2")) expect(d.split(":")[4]).toBe("s2");
     }
   });
   it("no screen keeps the old ↑ buttons", () => {
@@ -103,14 +105,14 @@ describe("trip screens", () => {
   it("Just a pause only on the stop screen, with its explanation", () => {
     expect(stopScreen(card(), 0).html).toContain("Just a pause");
     expect(stopScreen(card(), 0).html).toContain("tc:abcdef12:3:pz:s1");
-    for (const s of [nameScreen(card(), 0), timesScreen(card(), 0, 0, 0), splitScreen(card(), 0), tripMenu(card()), notRightScreen(card())])
+    for (const s of [stopEditScreen(card(), 0), renameScreen(card()), timesScreen(card(), 0, 0, 0), splitScreen(card(), 0), tripMenu(card()), notRightScreen(card())])
       expect(s.html).not.toContain("Just a pause");
   });
   it("applies the R24 button rules", () => {
     const approved = card({ parts: [part({ state: "approved" }), part({ id: "s2" })] });
     expect(stopScreen(approved, 0).html).not.toContain(":ok:s1");
-    expect(stopScreen(approved, 0).html).not.toContain("Join with previous");
-    expect(stopScreen(approved, 1).html).toContain(":jn:s2");
+    expect(stopEditScreen(approved, 0).html).not.toContain("Join with previous");
+    expect(stopEditScreen(approved, 1).html).toContain(":jn:s2");
     // "🏠 I was home from here" is gone (owner, 2026-12-09): the agent's end_trip_at stays.
     expect(stopScreen(approved, 0).html).not.toContain(":eh:");
     const open = card({ open: true, back: null, parts: [part(), part({ id: "s2", open: true })] });
@@ -134,8 +136,8 @@ describe("trip screens", () => {
     expect(timesScreen(card(), 0, 500, 900).html).toContain(":ts:s1:180.180");
     expect(timesScreen(card(), 0, 0, -60).html).not.toContain(":ts:");
   });
-  it("name screen letters match the part's places in order", () => {
-    const h = nameScreen(card(), 0).html;
+  it("the stop screen's map letters match the part's places in order", () => {
+    const h = stopScreen(card(), 0).html;
     const ops = cbs(h).map((d) => d.split(":")[3]).filter((o) => /^p[a-e]$/.test(o!));
     expect(ops).toEqual(["pa", "pb"]);
     expect(h).toContain(":a0:s1");
@@ -161,20 +163,27 @@ describe("trip screens", () => {
     expect(h).toContain(":sa:s1:30");
     expect(h).toContain(":sa:s1:45");
   });
-  it("trip menu has rename guesses, type, split, join, theme", () => {
+  it("Edit trip holds the structure: split, join, not a trip; Rename and the theme are elsewhere", () => {
     const h = tripMenu(card(), { hasNextTrip: true }).html;
-    expect(tripNameGuesses(card())).toEqual(["Cafe"]);
-    expect(h).toContain(":a0:trip");
-    expect(h).toContain(":ty:trip");
     expect(h).toContain(":st:p1");
     expect(h).toContain(":jn:trip");
-    expect(h).toContain(":th:trip");
-    expect(h).toContain("◐");
+    expect(h).toContain(":no:trip");
+    expect(h).not.toContain(":a0:trip");
+    expect(h).not.toContain(":th:trip");
+  });
+  it("Rename offers the built name, the suggestions and ✎", () => {
+    const c = card({ built: "Cafe", suggested: ["Morning out"] });
+    expect(tripNameGuesses(c)).toEqual(["Cafe", "Morning out"]);
+    const h = renameScreen(c).html;
+    expect(h).toContain(":a0:trip");
+    expect(h).toContain(":a1:trip");
+    expect(h).toContain(":ty:trip:r");
   });
   it("not-right screen leads to screens and dismiss", () => {
     const h = notRightScreen(card()).html;
     expect(h).toContain(":no:trip");
-    expect(h).toContain(":ed:p0");
+    expect(h).toContain(":rn:trip");
+    expect(h).toContain(":tm:trip");
   });
   it("no coordinates leak", () => {
     for (const s of all(card())) expect(s.html).not.toMatch(/\d+\.\d{3,}/);
@@ -194,14 +203,14 @@ describe("trip screens", () => {
     const leg = part({ id: "leg:s1-s2", kind: "leg", name: null });
     const c = card({ parts: [part(), leg, part({ id: "s2" })] });
     expect(prevStopIndex(c, 2)).toBe(0);
-    expect(stopScreen(c, 2).html).toContain(":jn:s2");
+    expect(stopEditScreen(c, 2).html).toContain(":jn:s2");
     const d = card({ parts: [part(), part({ id: "s2", state: "dismissed" }), part({ id: "s3" })] });
     expect(prevStopIndex(d, 2)).toBe(-1);
-    expect(stopScreen(d, 2).html).not.toContain(":jn:s3");
+    expect(stopEditScreen(d, 2).html).not.toContain(":jn:s3");
   });
   it("a leg gets no stop-only screen: no stop map, no stop buttons", () => {
     const c = card({ parts: [part(), part({ id: "leg:s1-s2", kind: "leg", name: null, state: "pending" })] });
-    for (const s of [stopScreen(c, 1), nameScreen(c, 1), timesScreen(c, 1, 5, 0), splitScreen(c, 1)]) {
+    for (const s of [stopScreen(c, 1), stopEditScreen(c, 1), timesScreen(c, 1, 5, 0), splitScreen(c, 1)]) {
       expect(s.map).toBeNull();
       const ops = cbs(s.html).filter((d) => d.startsWith("tc:")).map((d) => d.split(":")[3]);
       expect(ops).toEqual(["bk"]);

@@ -4,7 +4,7 @@ import type { TripCard, TripEditBody } from "@mazkir/shared-types";
 import { api, ApiError } from "../api/client.js";
 import { tripCardRich } from "../formatters/trip-card-rich.js";
 import {
-  stopScreen, nameScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, logicalDay,
+  stopScreen, stopEditScreen, timesScreen, splitScreen, tripMenu, notRightScreen, tripNameGuesses, logicalDay, renameScreen,
   prevStopIndex,
 } from "../formatters/trip-screens-rich.js";
 import type { TripScreen } from "../formatters/trip-screens-rich.js";
@@ -12,7 +12,10 @@ import { editRichWithPhoto, sendRichWithPhoto } from "../bot-utils/send-rich.js"
 import type { RichPhoto } from "../bot-utils/send-rich.js";
 import { getMapFileId, mapCacheKey } from "../state/map-file-ids.js";
 import { getMapTheme, setMapTheme } from "../state/map-theme.js";
-import { takeOpenQuestion, noteOpenQuestion } from "../state/open-question.js";
+import { takeOpenQuestion, noteOpenQuestion, peekOpenQuestion } from "../state/open-question.js";
+import { setTyping, getTyping, clearTyping } from "../state/typing.js";
+import { withTyping, typeTarget } from "../formatters/trip-tree.js";
+import type { TypeKind } from "../formatters/trip-tree.js";
 import { noteTripScreen, originOf, screenFor } from "../state/trip-screens.js";
 import type { Origin } from "../state/trip-screens.js";
 import { rerender } from "./day-actions.js";
@@ -82,7 +85,7 @@ const DIRECT: Record<string, string> = {
 };
 /** Edits whose arguments are read from the card at the tap's version. */
 const FROM_CARD = /^(a\d|p[a-e]|ts|sa|jn)$/;
-const NAV = new Set(["ed", "nm", "tt", "sp", "tm", "nr", "bk", "th"]);
+const NAV = new Set(["ed", "se", "nm", "tt", "sp", "tm", "nr", "bk", "th", "rn"]);
 
 export function isTripEdit(op: string): boolean {
   return op in DIRECT || FROM_CARD.test(op);
@@ -182,7 +185,7 @@ async function editStep(client: TripApi, tap: TripTap): Promise<TripTapResult> {
       return name ? send(client, id, { version, op: "name_trip", part: "trip", args: { name } }) : missing;
     }
     const name = p?.guesses[k];
-    return name ? send(client, id, { version, op: "name_stop", part: part!, args: { name } }, p!.id) : missing;
+    return name ? send(client, id, { version, op: "name_stop", part: part!, args: { name, ...(p?.place && p.place_how === "at" ? { place: p.place } : {}) } }, p!.id) : missing;
   }
 
   const letter = /^p([a-e])$/.exec(op);
@@ -244,6 +247,10 @@ interface Outcome {
   /** Redraw /day for this date instead of a trip screen: where the answer goes back to. */
   day?: string;
   question?: string;
+  /** ✎ pressed again: stop waiting, and do not put the question back. */
+  dropQuestion?: boolean;
+  /** drawn right after this one (Rename's suggestions, once they arrive). */
+  followUp?: () => Promise<Outcome>;
 }
 
 /** Answers to "what was this stop": a guess, a map letter, a pause or a removal.
@@ -288,7 +295,11 @@ async function handle(chatId: number | undefined, drawnTap: TripTap, messageId?:
     const from = r.applied && ANSWER.test(op) && tok !== "trip" && chatId !== undefined && messageId !== undefined
       ? originOf(chatId, messageId) : undefined;
     if (from?.kind === "day") return { card: r.card, toast: r.toast, day: from.date };
-    if (from?.kind === "card") return { card: r.card, toast: r.toast, draw: cardScreen };
+    if (from?.kind === "card") {
+      // the next stop that still asks, else the card.
+      const next = r.card.parts.findIndex((q) => q.kind === "stop" && q.state === "asked");
+      return { card: r.card, toast: r.toast, draw: next >= 0 ? (c) => stopScreen(c, next) : cardScreen };
+    }
     // A named, retimed or split stop stays on its own screen; anything else,
     // and every refusal, shows the whole card.
     return { card: r.card, toast: r.toast, draw: r.applied && r.partId ? stopById(r.partId) : cardScreen };
@@ -301,16 +312,52 @@ async function handle(chatId: number | undefined, drawnTap: TripTap, messageId?:
   }
   const p = i !== undefined ? card.parts[i] : undefined;
   // A leg has no stop screen, stop map or name to type: show the trip.
-  if (p && p.kind !== "stop" && op !== "tm" && op !== "nr" && op !== "bk" && op !== "th") {
+  if (p && p.kind !== "stop" && op !== "tm" && op !== "nr" && op !== "bk" && op !== "th" && op !== "rn") {
     return { card, draw: cardScreen, toast: NOT_A_STOP };
   }
 
   if (op === "ty") {
     if (i !== undefined && !p) return { card, draw: cardScreen, toast: NO_CHOICE };
-    const question = p
-      ? `What was stop ${card.parts.slice(0, i! + 1).filter((q) => q.kind === "stop").length}? [trip ${tap.id} · stop ${p.id}]`
+    // ✎ is a toggle on the screen it sits on.
+    const kind: TypeKind = (["s", "c", "r", "t", "x"] as const).find((k) => k === arg) ?? (p ? "s" : "c");
+    const n = p ? card.parts.slice(0, i! + 1).filter((q) => q.kind === "stop").length : 0;
+    const ref = p ? `[trip ${tap.id} · stop ${p.id}]` : `[trip ${tap.id}]`;
+    const question = kind === "t" && p ? `What were the times of stop ${n}? ${ref}`
+      : kind === "x" && p ? `When did the second part of stop ${n} begin? ${ref}`
+      : p && kind === "s" ? `What was stop ${n}? ${ref}`
       : `What was this trip? [trip ${tap.id}]`;
-    return { toast: TYPE_IT, question };
+    const target = typeTarget(kind, p?.id);
+    let screen: (c: TripCard) => TripScreen = cardScreen;
+    let shown = card;
+    if (kind === "s" && i !== undefined) screen = (c) => stopScreen(c, i);
+    else if (kind === "t" && i !== undefined) screen = (c) => timesScreen(c, i, 0, 0);
+    else if (kind === "x" && i !== undefined) screen = (c) => splitScreen(c, i);
+    else if (kind === "r") { shown = await api.tripNames(tap.id).catch(() => card); screen = renameScreen; }
+    const held = chatId !== undefined ? getTyping(chatId) : undefined;
+    if (chatId !== undefined && held && held.messageId === messageId && held.trip8 === tap.id
+        && held.target === target && peekOpenQuestion(chatId) === held.question) {
+      clearTyping(chatId);
+      return { card: shown, draw: screen, toast: "Stopped waiting", dropQuestion: true };
+    }
+    if (chatId !== undefined && messageId !== undefined) setTyping(chatId, { messageId, trip8: tap.id, target, question });
+    return { card: shown, draw: screen, toast: TYPE_IT, question };
+  }
+  if (op === "rp") {
+    // every stop that still asks becomes a pause, one edit each.
+    let c = card;
+    let done = 0;
+    for (;;) {
+      const k = c.parts.findIndex((q) => q.kind === "stop" && q.state === "asked");
+      if (k < 0) break;
+      const res = await api.tripEdit(tap.id, { version: c.version, op: "pause", part: `#${k}` });
+      if (!res.ok || !res.card) {
+        if (res.card) c = res.card;          // refused (the trip moved on): show it as it is now
+        break;
+      }
+      c = res.card;
+      done += 1;
+    }
+    return { card: c, draw: cardScreen, toast: done ? `${done} marked as pauses` : "Nothing to mark" };
   }
   if (!NAV.has(op)) return { toast: FAILED };
 
@@ -318,7 +365,9 @@ async function handle(chatId: number | undefined, drawnTap: TripTap, messageId?:
     case "ed": return tok === "trip" || i === undefined
       ? { card, draw: cardScreen }
       : { card, draw: (c) => stopScreen(c, i) };
-    case "nm": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => nameScreen(c, i) };
+    // The name screen is folded into the stop screen; an old message's ✎ still lands there.
+    case "nm": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => stopScreen(c, i) };
+    case "se": return i === undefined ? { card, draw: cardScreen } : { card, draw: (c) => stopEditScreen(c, i) };
     case "tt": {
       // Only a stop has a times screen (R25).
       if (i === undefined) return { card, draw: cardScreen };
@@ -329,6 +378,8 @@ async function handle(chatId: number | undefined, drawnTap: TripTap, messageId?:
     case "tm":
     case "th": {
       if (op === "th" && chatId !== undefined) setMapTheme(chatId, getMapTheme(chatId) === "dark" ? "light" : "dark");
+      // ◐ sits under the card's map now, so it redraws the card.
+      if (op === "th") return { card, draw: cardScreen };
       const hasNextTrip = await nextTrip(api, card).then(Boolean, (err) => {
         logger.warn({ event_type: "trip_card_next_trip_failed", err_type: errType(err) }, "trip_card_next_trip_failed");
         return false;
@@ -336,6 +387,14 @@ async function handle(chatId: number | undefined, drawnTap: TripTap, messageId?:
       return { card, draw: (c) => tripMenu(c, { hasNextTrip }) };
     }
     case "nr": return { card, draw: notRightScreen };
+    case "rn": {
+      // one model call when Rename opens; the server keeps the answer for this version.
+      // draw at once; the suggestions come in when the model answers.
+      return {
+        card, draw: (c) => renameScreen(c, { loading: true }),
+        followUp: async () => ({ card: await api.tripNames(tap.id).catch(() => card), draw: renameScreen }),
+      };
+    }
     default: return { card, draw: cardScreen };
   }
 }
@@ -412,9 +471,14 @@ export function screenForStop(card: TripCard, stopId: string | null | undefined)
   return stopById(stopId ?? undefined)(card);
 }
 
-async function draw(ctx: Context, out: Outcome): Promise<void> {
+async function draw(ctx: Context, out: Outcome, armed?: string): Promise<void> {
   const card = out.card!;
-  const screen = (out.draw ?? cardScreen)(card);
+  // ✎ draws pressed while this message's awaited value is still the open question.
+  const chatId = ctx.chat?.id;
+  const held = chatId !== undefined ? getTyping(chatId) : undefined;
+  const on = held && armed !== undefined && held.question === armed
+    && held.messageId === ctx.callbackQuery?.message?.message_id ? { trip8: held.trip8, target: held.target } : null;
+  const screen = withTyping(on, () => (out.draw ?? cardScreen)(card));
   // The screens lead with the image tag themselves; the send adds it with the media.
   const html = screen.html.startsWith(IMG) ? screen.html.slice(IMG.length) : screen.html;
   const photo = await photoFor(ctx.chat?.id, card, screen.map);
@@ -427,12 +491,13 @@ async function draw(ctx: Context, out: Outcome): Promise<void> {
 async function drawKeepingQuestion(ctx: Context, out: Outcome): Promise<void> {
   const chatId = ctx.chat?.id;
   const pending = chatId !== undefined ? takeOpenQuestion(chatId) : undefined;
+  const armed = out.question ?? (out.dropQuestion ? undefined : pending);
   try {
     if (out.day) await rerender(ctx, out.day);
-    else if (out.card) await draw(ctx, out);
+    else if (out.card) await draw(ctx, out, armed);
   } finally {
     if (chatId !== undefined) {
-      const question = out.question ?? pending;
+      const question = armed;
       if (question !== undefined) noteOpenQuestion(chatId, question);
     }
   }
@@ -495,6 +560,7 @@ tripCardHandlers.callbackQuery(TRIP_CARD_TAP, async (ctx) => {
 
   try {
     await drawKeepingQuestion(ctx, out);
+    if (out.followUp) await drawKeepingQuestion(ctx, await out.followUp());
     // The card's ✎ on a part (`p<i>`) or its crumb back to the card makes the
     // card where you came from; a stop's own crumb (`s<n>`) keeps what was held.
     const fromCard = (op === "ed" && /^p\d+$/.test(tap.part ?? "")) || op === "bk";

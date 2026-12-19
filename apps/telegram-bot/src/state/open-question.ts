@@ -61,6 +61,12 @@ export function takeOpenQuestion(
   return entry.expiresAt > now ? entry.text : undefined;
 }
 
+/** the open question, if still live, without consuming it. */
+export function peekOpenQuestion(chatId: number, now: number = Date.now()): string | undefined {
+  const entry = pending.get(chatId);
+  return entry && entry.expiresAt > now ? entry.text : undefined;
+}
+
 /** Drop a chat's open question without using it — the user moved on. */
 export function clearOpenQuestion(chatId: number): void {
   pending.delete(chatId);

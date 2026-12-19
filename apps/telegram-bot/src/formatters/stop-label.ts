@@ -21,7 +21,7 @@ function nearest(p: TripCardPart): string | null {
   return hit?.label ?? null;
 }
 
-const stopWord = (p: TripCardPart) => [length(p), "stop"].filter(Boolean).join(" ");
+export const stopWord = (p: TripCardPart): string => [length(p), "stop"].filter(Boolean).join(" ");
 
 /** The stop as plain text, for a crumb or a button. */
 export function stopTitle(p: TripCardPart): string {
@@ -35,4 +35,17 @@ export function stopLabelHtml(p: TripCardPart): string {
   if (p.name) return userText(p.name);
   const near = nearest(p);
   return `<i>${stopWord(p)}</i>${near ? ` near ${userText(near)}` : ""}`;
+}
+
+/** a row's length in small text, "28m", "1h 28m", "2h". */
+export function shortDur(mins: number): string {
+  if (!Number.isFinite(mins) || mins < 0) return "";
+  const h = Math.floor(mins / 60);
+  const m = Math.round(mins % 60);
+  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+/** Minutes between two ISO times. */
+export function spanMin(a: string, b: string): number {
+  return Math.round((Date.parse(b) - Date.parse(a)) / 60_000);
 }

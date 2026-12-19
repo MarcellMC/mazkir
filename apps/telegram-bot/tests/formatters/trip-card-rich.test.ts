@@ -28,7 +28,7 @@ describe("tripCardRich", () => {
   });
   it("has the bottom menu right-aligned", () => {
     const h = tripCardRich(card(), { hasMap: false });
-    expect(h).toMatch(/<td align="right"><tg-button-row>[^]*All right[^]*Not right[^]*Edit trip/);
+    expect(h).toMatch(/<td align="right"><tg-button-row>[^]*All right[^]*Not right[^]*<\/tg-button-row><\/td><\/tr><\/table><table><tr><td align="right"><tg-button-row>[^]*Rename ›[^]*Edit ›/);
     expect(h).toContain('style="success">✓ All right');
     expect(h).toContain('style="danger">✕ Not right');
     expect(h).not.toContain("primary");
@@ -42,7 +42,7 @@ describe("tripCardRich", () => {
     const h = tripCardRich(card({ state: "dismissed" }), { hasMap: false });
     expect(h).not.toContain("All right");
     expect(h).not.toContain("Not right");
-    expect(h).toContain("Edit trip");
+    expect(h).toContain("Edit ›");
   });
   it("renders the note and escapes the name", () => {
     const h = tripCardRich(card({ name: "A<B" }), { hasMap: false, note: "Saved & done" });
@@ -55,10 +55,13 @@ describe("tripCardRich", () => {
     expect(h).toContain("still out");
   });
   it("leads with its breadcrumbs, day / trip, and no ↑ button", () => {
+    const tables = (c: TripCard) => plain(tripCardRich(c, { hasMap: false })).split("</table>")
+      .map((t) => [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]));
+    // ⟲ and ◐ sit right under the map (owner, 2026-12-15); with no map, the crumbs lead.
+    expect(tables(card()).slice(0, 2)).toEqual([["⟲", "◐"], ["Mon 5 Jan ›"]]);
+    expect(tables(card({ has_map: false }))[0]).toEqual(["Mon 5 Jan ›"]);
     const h = plain(tripCardRich(card(), { hasMap: false }));
-    const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>"));
-    expect([...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1])).toEqual(["Mon 5 Jan ›"]);
-    expect(t).toContain("<b>Errand run</b>");
+    expect(h.split("</table>")[1]).toContain("<b>Errand run</b>");
     expect(h).not.toContain("↑");
   });
 

@@ -54,7 +54,7 @@ describe("treeRows", () => {
     const r = treeRows(card({ state: "dismissed" }), { withButtons: true, tripButtons: true });
     expect(r).toHaveLength(2);
     expect(r[0]).toContain("┌ ✕ <s>");
-    expect(r[0]).toContain(">✎<");
+    expect(r[0]).toContain(">〉<");
     expect(r[0]).not.toContain("✓");
     expect(r[1]).toContain("<i>not a trip</i>");
   });
@@ -62,7 +62,8 @@ describe("treeRows", () => {
     const r = treeRows(card({ open: true, back: null, parts: [
       part({ open: true }), part({ id: "leg:s1-s2", kind: "leg", name: null }),
     ] }), { withButtons: false });
-    expect(r[1]).toContain("–now");
+    expect(r[1]).toContain("<sub>now</sub>");
+    expect(r[1]).not.toContain("–");
     expect(r[2]).toContain("↝");
     expect(r[2]).not.toContain("Walk");
     expect(r[2]).not.toContain("unnamed");
@@ -82,7 +83,7 @@ describe("treeRows", () => {
     expect(r[0]).toMatch(/^<tr><td colspan="3">┌ /);
     expect(r[1]).toMatch(/^<tr><td>│<\/td><td colspan="2">● /);
   });
-  it("in /day: ✓/✕/↶ and a part's ✎/name are td: with the viewed date; the trip's ✎ is tc:", () => {
+  it("in /day: ✓/✕/↶ and a part's › are td: with the viewed date; the trip's 〉 is tc:", () => {
     const r = treeRows(card({ parts: [
       part({ state: "pending" }), part({ id: "s2", state: "dismissed" }), part({ id: "s3", name: null, state: "asked" }),
     ] }), { withButtons: true, tripButtons: true, day: "2026-01-05" });
@@ -93,7 +94,7 @@ describe("treeRows", () => {
     expect(r[1]).toContain("td:abcdef12:7:ed:p0:2026-01-05");
     expect(r[2]).toContain("td:abcdef12:7:rs:p1:2026-01-05");
     expect(r[3]).toContain("td:abcdef12:7:rm:p2:2026-01-05");
-    expect(r[3]).toContain("td:abcdef12:7:nm:p2:2026-01-05");
+    expect(r[3]).toContain("td:abcdef12:7:ed:p2:2026-01-05");
     for (const m of r.join("").matchAll(/data="(td:[^"]+)"/g)) expect(Buffer.byteLength(m[1]!)).toBeLessThanOrEqual(64);
   });
   const tripBtns = (c: TripCard) =>
@@ -106,7 +107,9 @@ describe("treeRows", () => {
     expect(tripBtns(card({ state: "pending", open: true, back: null }))).toEqual(["ed"]);
   });
   it("closes with home or still out", () => {
-    expect(rows[rows.length - 1]).toMatch(/└ ⌂ <b><tg-time[^>]*>[^<]*<\/tg-time><\/b>&nbsp;&nbsp;home/);
+    // ⌂ alone: "home" written out repeated several times a day (owner, 2026-12-15).
+    expect(rows[rows.length - 1]).toMatch(/└ ⌂ <b><tg-time[^>]*>[^<]*<\/tg-time><\/b><\/td>/);
+    expect(rows[rows.length - 1]).not.toContain("home");
     const open = treeRows(card({ open: true, back: null }), { withButtons: true });
     expect(open[open.length - 1]).toContain("└ <i>still out</i>");
   });
@@ -118,10 +121,11 @@ describe("treeRows", () => {
   it("gives each state its buttons, never primary", () => {
     expect(rows[1]).toContain('data="tc:abcdef12:7:ok:p0" style="success">✓');
     expect(rows[1]).toContain('style="danger">✕');
-    expect(rows[1]).toContain(">✎<");
+    expect(rows[1]).toContain(">›<");
+    expect(rows[1]).not.toContain("✎");
     expect(rows[2]).toContain("tc:abcdef12:7:rm:p1");
     expect(rows[2]).not.toContain("✓");
-    expect(rows[2]).toContain("tc:abcdef12:7:nm:p1");
+    expect(rows[2]).toContain("tc:abcdef12:7:ed:p1");
     expect(rows[3]).toContain("tc:abcdef12:7:ed:p2");
     expect(rows[3]).not.toContain("✕");
     expect(rows[4]).toContain("<s>");
