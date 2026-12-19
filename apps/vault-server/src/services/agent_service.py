@@ -1,6 +1,7 @@
 """Agent loop with tool-use, confidence gate, and confirmation flow."""
 
 import base64
+import dataclasses
 import json
 import logging
 import time
@@ -1712,6 +1713,14 @@ class AgentService:
             "vault.snapshot.compute_ms",
             int((time.perf_counter() - t0) * 1000),
         )
+        if self.cards is not None:
+            import datetime as _dt
+            from src.services.cards.context import card_section
+            context = dataclasses.replace(context, cards=card_section(
+                self.cards, self.events, self.vault,
+                text=text, reply_text=(reply_to or {}).get("text"),
+                now=_dt.datetime.now(self.vault.tz),
+            ))
 
         messages = []
         if context.summary:
@@ -2669,6 +2678,16 @@ class AgentService:
             parts.append(skill.system_prompt)
             parts.append("")
         parts.extend(self._static_guidelines())
+        card_lines = self.cards.index_lines() if self.cards is not None else []
+        if card_lines:
+            parts.extend([
+                "",
+                "## Memory cards",
+                "Cards are what Mazkir remembers about the owner. Fields listed as guessed are "
+                "Mazkir's guesses; anything the owner says replaces them. Use read_card for a card "
+                "not loaded below, create_card or update_card to change what Mazkir remembers.",
+                *card_lines,
+            ])
         return "\n".join(parts)
 
     def _build_system_prompt(self, context) -> str:
@@ -2690,6 +2709,9 @@ class AgentService:
 
         if context.knowledge:
             parts.extend(["", "## Relevant knowledge", context.knowledge])
+
+        if getattr(context, "cards", ""):
+            parts.extend(["", "## Memory cards loaded for this message", context.cards])
 
         # Push, not pull. The agent will not call a tool to discover
         # something it does not know to look for — that is Bug B — so

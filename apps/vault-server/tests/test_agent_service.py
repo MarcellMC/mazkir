@@ -71,6 +71,19 @@ class TestToolRegistry:
             assert name not in agent.tools
 
 
+class TestCardPromptSections:
+    def test_no_cards_means_no_card_headings(self, agent):
+        from src.services.memory_service import ConversationContext
+        assert "## Memory cards" not in agent._build_static_prefix()
+        system = agent._build_system_prompt(ConversationContext([], "", "No data.", ""))
+        assert "Memory cards" not in system
+
+    def test_loaded_cards_reach_the_system_prompt(self, agent):
+        from src.services.memory_service import ConversationContext
+        ctx = ConversationContext([], "", "No data.", "", cards="### Dani (person)")
+        assert "## Memory cards loaded for this message\n### Dani (person)" in agent._build_system_prompt(ctx)
+
+
 class TestConfidenceGate:
     def test_safe_tools_always_pass(self, agent):
         score, action = agent._check_confidence("list_tasks", {})

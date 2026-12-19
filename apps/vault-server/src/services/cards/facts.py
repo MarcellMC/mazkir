@@ -76,23 +76,40 @@ def _owner_lookup(index: CardIndex) -> Callable[[dict], Card | None]:
     return owner
 
 
-def _day_blocks(events: Any, day: dt.date) -> list[dict]:
-    try:
-        blocks = events.get_events(day.isoformat())
-    except Exception:
-        logger.warning("could not read events for %s", day, exc_info=True)
-        return []
-    return [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+LedgerScan = list[tuple[dt.date, list[dict]]]
 
 
-def _linked_blocks(card: Card, index: CardIndex, events: Any, today: dt.date) -> Iterator[tuple[dt.date, dict]]:
-    """Blocks on the days within the window whose link resolves to `card`."""
+def scan_ledger(events: Any, today: dt.date) -> LedgerScan:
+    """Every day's blocks across the window, read once: a turn derives facts for several cards from one scan.
+
+    A day that cannot be read is skipped; one warning covers all of them, so an
+    unreachable store does not log a traceback per day on every turn.
+    """
     if events is None:
-        return
-    owner = _owner_lookup(index)
+        return []
+    scan: LedgerScan = []
+    failed: list[str] = []
     for offset in range(-WINDOW_DAYS, WINDOW_DAYS + 1):
         day = today + dt.timedelta(days=offset)
-        for block in _day_blocks(events, day):
+        try:
+            blocks = events.get_events(day.isoformat())
+        except Exception:
+            if not failed:
+                logger.warning("could not read events for %s", day, exc_info=True)
+            failed.append(day.isoformat())
+            continue
+        if isinstance(blocks, list):
+            scan.append((day, [b for b in blocks if isinstance(b, dict)]))
+    if len(failed) > 1:
+        logger.warning("could not read events for %d more days in the window", len(failed) - 1)
+    return scan
+
+
+def _linked_blocks(card: Card, index: CardIndex, scan: LedgerScan) -> Iterator[tuple[dt.date, dict]]:
+    """Blocks in the scan whose link resolves to `card`."""
+    owner = _owner_lookup(index)
+    for day, blocks in scan:
+        for block in blocks:
             found = owner(block)
             if found is not None and found.path == card.path:
                 yield day, block
@@ -100,7 +117,7 @@ def _linked_blocks(card: Card, index: CardIndex, events: Any, today: dt.date) ->
 
 def linked_block_count(card: Card, index: CardIndex, events: Any, today: dt.date) -> int:
     """How many ledger blocks in the window link to the card, whatever their state."""
-    return sum(1 for _ in _linked_blocks(card, index, events, today))
+    return sum(1 for _ in _linked_blocks(card, index, scan_ledger(events, today)))
 
 
 def _is_plan(block: dict, day: dt.date, today: dt.date) -> bool:
@@ -155,12 +172,18 @@ def _open_todos(card: Card, vault: Any, today: dt.date) -> tuple[str, ...]:
     return tuple(found)
 
 
-def card_facts(card: Card, index: CardIndex, events: Any, vault: Any, today: dt.date) -> CardFacts:
+def card_facts(
+    card: Card, index: CardIndex, events: Any, vault: Any, today: dt.date,
+    scan: LedgerScan | None = None,
+) -> CardFacts:
+    """Facts for one card. Pass a `scan_ledger` result to share one ledger read between cards."""
+    if scan is None:
+        scan = scan_ledger(events, today)
     last_seen: dt.date | None = None
     plans: dict[dt.date, bool] = {}     # date -> any block that day says "unsure"
     spent = 0
     spent_from = today - dt.timedelta(days=SPENT_DAYS - 1)
-    for day, block in _linked_blocks(card, index, events, today):
+    for day, block in _linked_blocks(card, index, scan):
         if block.get("state") == "dismissed":
             continue
         plan = _is_plan(block, day, today)
