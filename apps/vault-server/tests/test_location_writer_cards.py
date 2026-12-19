@@ -141,3 +141,89 @@ def test_the_trip_worker_hands_its_cards_to_the_writer(store, cards):
     pipeline._apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), deps, [])
     [e] = events.get_events(DAY)
     assert e["id"] == plan_id
+
+
+def _trip_into_booked_plan(tmp_path, cards):
+    """A trip you named "LCD setup" (an alias of Work with Dani), on a day booked for that job."""
+    from src.services.location import pipeline
+    from src.services.location.runtime import LocationRuntime
+    from tests.location_fixtures import Track
+    from tests.location_pipeline_fixtures import make_deps
+    from tests.test_location_runtime import points
+
+    deps, _ = make_deps(tmp_path)
+    deps.cards = cards
+    plan = deps.events.create_event(date="2026-11-13", name="Work with Dani", start_time=None, proposed=True,
+                                    fields={"intent": "plan", "card": "[[Work with Dani]]"})["id"]
+    rt = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    for p in points(Track(t(13, 7, 40)).stay(10).walk_to(250).walk_to(0).stay(5)):
+        rt.feed(p)
+    [rec] = deps.records.all()
+    with deps.records.lock_for(rec["id"]):
+        rec = deps.records.get(rec["id"])
+        rec["purpose"] = {"name": "LCD setup", "destination": None, "source": "answer"}
+        pipeline._apply(rec, deps, [])
+        deps.records.save(rec)
+    assert rec["merged"]["trip"]["event_id"] == plan and "trip" not in rec["blocks"]
+    rt.render_arrival(rec["id"])
+    return deps, rt, rec, plan
+
+
+def test_ok_on_the_trip_approves_the_booked_plan_it_merged_with(tmp_path, cards):
+    deps, rt, rec, plan = _trip_into_booked_plan(tmp_path, cards)
+    out = rt.tap(rec["id"], "1", "ok")
+    # Through the route's set_event_state, like a trip part: it makes the proposal real (Google, Schedule).
+    assert ("2026-11-13", plan, "approved") in out["approvals"]
+
+
+def test_not_right_on_the_trip_leaves_the_booked_plan_pending(tmp_path, cards):
+    deps, rt, rec, plan = _trip_into_booked_plan(tmp_path, cards)
+    out = rt.tap(rec["id"], "all", "no")
+    assert all(a[1] != plan for a in out["approvals"])
+    [e] = [e for e in deps.events.get_events("2026-11-13") if e["id"] == plan]
+    assert e["start_time"] is None and e.get("state") is None      # put back as booked, still waiting
+
+
+def _trip_block(events):
+    [e] = [e for e in events.get_events(DAY) if (e.get("trip") or {}).get("part") == "trip"]
+    return e
+
+
+def test_a_purpose_named_later_gives_the_trip_block_its_card(store, cards):
+    events, _ = store
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0)), store, cards)        # "Trip 1.1 km": no card
+    assert "card" not in _trip_block(events)
+    rec["purpose"] = {"name": "Work with Dani", "destination": None, "source": "answer"}
+    apply(rec, store, cards)
+    e = _trip_block(events)
+    assert e["name"] == "Work with Dani" and e["card"] == "[[Work with Dani]]"
+
+
+def test_a_trip_renamed_off_its_card_drops_the_card_it_wrote(store, cards):
+    events, _ = store
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
+    assert _trip_block(events)["card"] == "[[Work with Dani]]"
+    rec["purpose"] = {"name": "Errands", "destination": None, "source": "answer"}
+    apply(rec, store, cards)
+    assert _trip_block(events).get("card") is None
+    apply(rec, store, None)                         # no index: nothing about cards is touched
+    assert _trip_block(events).get("card") is None
+
+
+def test_a_card_you_set_on_a_trip_block_is_kept(store, cards):
+    events, run_tool = store
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
+    e = _trip_block(events)
+    events.update_event(date=DAY, event_id=e["id"], updates={"card": "[[Work with Avi]]"})   # your link
+    rec["purpose"] = {"name": "Work with Dani", "destination": None, "source": "answer"}
+    apply(rec, store, cards)
+    assert _trip_block(events)["card"] == "[[Work with Avi]]"
+    events.update_event(date=DAY, event_id=e["id"], updates={"card": None, "user_set": {"card": True}})
+    apply(rec, store, cards)
+    assert _trip_block(events).get("card") is None      # pinned, even as "no card"
+
+
+def test_without_cards_the_trip_ref_is_unchanged(store):
+    events, _ = store
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, None)
+    assert set(rec["blocks"]["trip"]) == {"date", "event_id"}

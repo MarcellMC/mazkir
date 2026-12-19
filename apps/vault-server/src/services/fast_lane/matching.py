@@ -140,23 +140,27 @@ def _share(block: dict, start, end, tz) -> float:
     return overlap / shortest if overlap > 0 and shortest > 0 else 0.0
 
 
-def _booked(path: str | None, blocks: list[dict], moment: dt.datetime, cards: CardIndex | None) -> dict | None:
-    """An untimed plan or proposal of the record's card, on a day not after it: a booked day, done.
+def _booked(path: str | None, blocks: list[dict], moment: dt.datetime, cards: CardIndex | None,
+            logical_date: dt.date | None = None) -> dict | None:
+    """An untimed plan or proposal of the record's card: a booked day, done.
 
-    The latest such day wins: "finished at 04:00" ends the job booked the
-    evening before, not one booked a week earlier.
+    With the record's logical day known, only a plan on that day: "finished
+    at 04:00" on the 17th ends the night job booked for the 16th, not the one
+    booked for the 17th. Without it, the latest day not after the moment.
     """
     if path is None:
         return None
+    booked = [b for b in blocks if _is_plan(b) and not b.get("start_time") and _same_card(path, b, cards)]
+    if logical_date is not None:
+        return next((b for b in booked if b.get("date") == logical_date.isoformat()), None)
     day = moment.date().isoformat()
-    booked = [b for b in blocks if _is_plan(b) and not b.get("start_time") and str(b.get("date") or "") <= day
-              and _same_card(path, b, cards)]
+    booked = [b for b in booked if str(b.get("date") or "") <= day]
     return max(booked, key=lambda b: str(b.get("date") or ""), default=None)
 
 
 def match_record(name: str | None, tags, start: dt.datetime | None, end: dt.datetime | None,
                  candidates: list[dict], tz, intent: str = "record", card: str | None = None,
-                 cards: CardIndex | None = None) -> Match:
+                 cards: CardIndex | None = None, logical_date: dt.date | None = None) -> Match:
     """Spec §7.1, in order: close, confirm, update, Sleep, close-the-other, create.
 
     A plan only moves a plan or proposal of its activity within ±2 h, so it
@@ -175,7 +179,7 @@ def match_record(name: str | None, tags, start: dt.datetime | None, end: dt.date
                     return Match("move", b)
         return Match("create")
     moment = start or end
-    if moment is not None and (booked := _booked(path, same, moment, cards)) is not None:
+    if moment is not None and (booked := _booked(path, same, moment, cards, logical_date)) is not None:
         return Match("confirm", booked)
     if end is not None:
         for b in same:

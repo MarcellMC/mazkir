@@ -318,6 +318,11 @@ class LocationRuntime:
             if merged and not merged.get("confirmed"):
                 if self._settle_merged(merged, action):
                     out["syncs"].append((merged["date"], merged["event_id"]))
+                # A block of yours still waiting (a booked day's proposal, a plan
+                # once begun): ✓ on the trip is ✓ on it too, through the route's
+                # set_event_state like a trip part. ✕ only puts it back.
+                if action == "ok" and self._pending(merged):
+                    out["approvals"].append((merged["date"], merged["event_id"], "approved"))
         # ✓ confirms the trip's purpose only when it covers the block that
         # carries it (spec §5.2): ✓ All, or ✓ on the trip's own block.
         if action == "ok" and (line == "all" or "trip" in parts):
@@ -328,6 +333,11 @@ class LocationRuntime:
         if kept:
             out["toast"] = "Dismissed the rest — kept what you ✓'d."
         return out
+
+    def _pending(self, merged: dict) -> bool:
+        event = next((e for e in self.deps.events.get_events(merged["date"]) if e.get("id") == merged["event_id"]),
+                     None)
+        return event is not None and resolve_state(event) == "pending"
 
     def _all_approved(self, ref: dict) -> bool:
         for frag in fragments(ref):

@@ -183,7 +183,8 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
                            state="approved" if m.block.get("proposed") else None)
             return [PlannedLine("edit", "plan", m.block.get("name") or name, steps=(step,), **common)]
         return [PlannedLine("block", "plan", name, steps=(_create(c, p, inputs),), **common)]
-    m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, card=card, cards=inputs.cards)
+    m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, card=card, cards=inputs.cards,
+                     logical_date=p.logical_date)
     if m.kind == "close":
         opened = instant(m.block.get("start_time"), tz)
         earlier = p.start is not None and opened is not None and p.start < opened

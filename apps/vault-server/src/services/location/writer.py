@@ -456,13 +456,29 @@ def _create(rec: dict, spec: BlockSpec, run_tool, events, zone, photos: list[dic
     if data.get("fragments"):
         ref["fragments"] = [{"date": events.resolve_event_date(i, params["date"]) or params["date"], "event_id": i}
                             for i in data["fragments"]]
+    if spec.card:
+        ref["card"] = spec.card                # what the trip linked, so a later rename can change only that
     first = (ref.get("fragments") or [ref])[0]
     _carry_photos(events, first["date"], first["event_id"], photos or [])
     return ref
 
 
+def _card_update(spec: BlockSpec, ref: dict, e: dict) -> tuple[bool, str | None]:
+    """(change it?, the card) for a trip block whose name now resolves to another card, or to none.
+
+    Only a card the trip itself wrote (or none) is replaced: one you linked
+    or pinned stays.
+    """
+    current = e.get("card")
+    if current == spec.card or "card" in (e.get("user_set") or {}):
+        return False, None
+    if current is not None and current != ref.get("card"):
+        return False, None
+    return True, spec.card
+
+
 def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
-                  carry: list[dict] | None = None) -> dict | None:
+                  carry: list[dict] | None = None, cards_known: bool = False) -> dict | None:
     """Bring a trip-owned block up to date. Returns the ref to keep, or None to recreate it.
 
     A block still wholly Mazkir's guess is recreated when its shape changes
@@ -493,6 +509,7 @@ def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
             carry.extend(photos)
         return None
 
+    relinked = False
     for i, (frag, e) in enumerate(loaded):
         own_pins = e.get("user_set") or {}
         updates: dict[str, Any] = {}
@@ -507,13 +524,21 @@ def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
                 and (not split or spec.end.astimezone(zone).date().isoformat() == frag["date"])):
             updates["end_time"] = _local(spec.end, zone)
             fields["end_precision"] = spec.end_precision or "location"
-        if updates:
+        relink, card = _card_update(spec, ref, e) if cards_known else (False, None)
+        if relink:
+            fields["card"] = card
+            relinked = True
+        if updates or relink:
             params = {"event_id": e["id"], "date": frag["date"], **updates,
                       "_fast": {"inferred": True, "fields": fields}}
             result = run_tool("update_event", params)
             if not result.get("ok"):
                 logger.warning("location writer: updating a block failed: %s",
                                (result.get("error") or {}).get("code"))
+    if relinked:
+        ref = {k: v for k, v in ref.items() if k != "card"}
+        if spec.card:
+            ref["card"] = spec.card
     return ref
 
 
@@ -579,7 +604,7 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
             continue
         ref = blocks.get(spec.part)
         if ref is not None:
-            kept = _update_owned(rec, spec, ref, events, run_tool, zone, carried)
+            kept = _update_owned(rec, spec, ref, events, run_tool, zone, carried, cards_known=cards is not None)
             if kept is not None:
                 blocks[spec.part] = kept
                 continue

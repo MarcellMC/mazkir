@@ -138,3 +138,28 @@ def test_the_planner_passes_the_clause_card_to_matching(index):
     [step] = line.steps
     assert step.tool == "update_event" and step.params["event_id"] == "p1"
     assert step.params["_fast"]["state"] == "approved" and step.params["end_time"].startswith("2026-12-17T04:00")
+
+
+def test_a_night_job_end_confirms_the_plan_of_its_logical_day(index):
+    # Booked 17:25–04:05 nights on the 16th and the 17th; "finished at 04:00" on the 17th ends the 16th's.
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    first = {**untimed_plan(), "id": "p16"}
+    second = {**untimed_plan(date="2026-12-17"), "id": "p17"}
+    m = match_record("Work with Dani", (), None, end, [second, first], TZ, card="[[Work with Dani]]",
+                     cards=index, logical_date=dt.date(2026, 12, 16))
+    assert m.kind == "confirm" and m.block is first
+    # Through the planner, which hands over the placement's logical date.
+    c = Clause(op="log_block", intent="record", stated=True, evidence="Finished at Dani's job at 04:00",
+               name="Work with Dani")
+    res = ClauseResolution("fact", Placement(None, end, None, "exact", dt.date(2026, 12, 16)))
+    inputs = PlanInputs(now=dt.datetime(2026, 12, 17, 4, 5, tzinfo=TZ), message_id=9, cards=index,
+                        candidates=[second, first])
+    [line] = plan_turn(ParseResult((c,), None), [res], inputs)
+    assert line.steps[0].params["event_id"] == "p16"
+
+
+def test_with_a_logical_day_a_plan_on_another_day_is_not_confirmed(index):
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    plan = untimed_plan(date="2026-12-15")
+    assert match_record("Work with Dani", (), None, end, [plan], TZ, card="[[Work with Dani]]", cards=index,
+                        logical_date=dt.date(2026, 12, 16)).kind == "create"
