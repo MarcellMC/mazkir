@@ -47,8 +47,9 @@ code loads the relevant ones, deterministically, into the context of every turn.
 
 These would make the project a failure even if it technically worked:
 
-- **The model decides what context loads, or writes card fields freely.** The owner wants
-  code-owned determinism, with the agent proposing and the owner approving.
+- **A model replaces code in choosing what loads, invents a card, or writes card fields freely.**
+  The owner wants code-owned determinism, with the agent proposing and the owner approving. A
+  model may *add* cards to what code loads, but only real ones (§11).
 - **Coordinates reach the vault or a model.** This is an existing hard rule from the location work.
 - **A second copy of anything with a time.** Booked dates on a card would drift from the ledger.
 - **Required Obsidian plugins.** The vault must stay readable and editable in plain Obsidian.
@@ -310,8 +311,8 @@ Each step ships alone, switches its kind completely, and works with an empty `me
   languages), reverse links and `belongs_to`. Rebuilt at startup and updated on every card
   write. A malformed card is skipped and logged, never fatal.
 - **Context loading** in `MemoryService.assemble_context` (§11).
-- **`edit_card` tool** (write tier): creates and updates frontmatter through the schema, appends
-  body prose and `## History` entries, renames, and changes status.
+- **Card tools (§13):** `read_card`, `create_card`, `update_card`, `delete_card`.
+- **The router also picks cards** (§11).
 - **`card:` on ledger blocks**, replacing `project`. Plans and trips match by card (fast-lane
   matching and the trip writer's merge rules).
 - **Time tags (§7.1):** blocks inherit a linked card's tags; the `activity` field retires into
@@ -368,7 +369,8 @@ Each step ships alone, switches its kind completely, and works with an empty `me
 
 ## 11. How cards load
 
-Code decides; the same message always brings the same cards.
+Code's triggers always load; a model may add cards from the index, never invent or remove
+one.
 
 - **Always in the prompt:** one line per active card,
   `<name> (<aliases>) · <category> · <tags>`. These lines sit in the cached static part
@@ -379,12 +381,22 @@ Code decides; the same message always brings the same cards.
   - a trip stop at a place, which loads the place card, the activities usually there, and their
     people;
   - a `usually` window open now.
+- **The router adds up to 3 cards.** The router already makes one Haiku call per agent turn,
+  with structured output, to pick the skill. Its answer gains a `cards` list whose items are an
+  enum of the index's card names, so it can name only real cards. It sees the index lines, and
+  catches what exact matching cannot: indirect references ("my boss", "the job tonight") and
+  inflected forms. Code caps the list at 3. When the fast lane already chose the skill there is no
+  router call, and only code's triggers apply.
 - **What loads with it:**
   - the card itself;
   - the activity it `belongs_to`, one line, and the open tasks that belong to it;
   - linked cards, by name only;
   - derived facts: last seen, next plans, streak, open `state`, linked open todos.
-- **Nothing more loads unless the agent asks** (a `read_card` tool or `get_related`).
+- **Nothing more loads unless the agent asks** (`read_card` or `get_related`).
+- **Exact matching, with a "did you mean".** Names and aliases match exactly after case-folding,
+  as whole words, with Hebrew one- or two-letter prefixes allowed; aliases under 3 letters never
+  match in running text. A tool lookup that matches nothing answers with the closest cards and
+  never picks one itself.
 - **The location guesser** receives loaded cards as citable context lines, like the existing
   ones in `location/context.py`.
 
@@ -400,14 +412,25 @@ Code decides; the same message always brings the same cards.
 
 ## 13. Who writes cards
 
-- **Frontmatter** only through `edit_card`, validated against the schema.
+- **Frontmatter** only through the card tools, validated against the schema:
+
+  | Tool | Risk | Does |
+  |---|---|---|
+  | `read_card` | safe | the card, its links, and its derived facts |
+  | `create_card` | write | a new card |
+  | `update_card` | write | fields, body, `## History`, status (pause or retire), rename |
+  | `delete_card` | destructive | removes the file; always previews and confirms |
+
+- **Retiring is the normal way out; deleting is for mistakes.** The `delete_card` preview lists
+  what still links to the card (ledger blocks and other cards), which would then point at
+  nothing, and its description steers the agent to `update_card` with `status: retired`.
 - **New cards are proposed** when a name keeps recurring in blocks or messages, as ✓/✕.
 - **The owner's edits in Obsidian count.** Cards are re-read on change or at the next index
   refresh, and the index never overwrites a hand edit with a cached value.
 
 ## 14. Calls made in the design, to check
 
-- **Renaming a card through Mazkir** renames the file and keeps the old name as an alias, so
+- **Renaming a card through `update_card`** renames the file and keeps the old name as an alias, so
   ledger `card:` links and wikilinks written before still resolve.
 - **Done tasks stay in the index for 14 days**, so "did I send it?" can be answered.
 - **Promotion is proposed after 3 rollovers.**

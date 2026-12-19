@@ -43,10 +43,11 @@ No existing kind moves: `20-habits/`, `40-tasks/` and `places.json` names are un
 - **Link fields** hold wikilinks (`"[[Name]]"` or a list of them): `belongs_to`, `place`, `with`,
   `member_of`, `home`, `people`.
 - **File names are the card's title**, sanitised (§5 of the spec). They are not slugs.
-- **No place cards in this plan.** `edit_card` refuses `category: place` with the message "place
+- **No place cards in this plan.** `create_card` refuses `category: place` with the message "place
   cards arrive with the places migration".
 - **Code chooses which cards load; the model never does.** The model writes cards only through
-  `edit_card`.
+  the card tools (`create_card`, `update_card`, `delete_card`). A model may *add* cards to what
+  loads, through the router's answer, only by naming a real card from a fixed list.
 - **Coordinates never reach the vault, a model, a span or a log line.** Nothing in this plan reads
   coordinates.
 - **Every tool returns `{ok, data|error, _items}`** via `src/services/tool_response.py`.
@@ -67,7 +68,7 @@ Each one's test belongs to the task named in brackets.
    restart. [Task 2]
 3. **Bad YAML, a missing `name`, or an unknown `category`** in one card. That card is skipped and
    logged with its path, and every other card still loads. [Task 2]
-4. **Two cards claiming the same alias.** `get` returns `None`; `edit_card` refuses with
+4. **Two cards claiming the same alias.** `get` returns `None`; `update_card` refuses with
    `AMBIGUOUS_MATCH` and lists both; text matching loads both. [Task 2, Task 4]
 5. **Hebrew names with a one-letter prefix** ("לדני", "ובלהקה") and short Latin names inside
    longer words ("Avi" in "aviation"). The first must match and the second must not. [Task 2]
@@ -151,7 +152,7 @@ Run: `python -m pytest tests/test_cards_model.py -q`. Expected: an ImportError f
 **Validation is strict about what code relies on and lenient about the rest:**
 - **Strict:** `type`, `category`, `name`, `status`, list-typed `aliases`/`tags`/`inferred`, the
   category-to-folder match, and habit/task fields appearing only on activities.
-- **Lenient:** unknown other keys pass, because a hand edit in Obsidian may add one. `edit_card`
+- **Lenient:** unknown other keys pass, because a hand edit in Obsidian may add one. The card store
   is where strictness about unknown keys lives (Task 3).
 - **A missing `status`** is a problem, not defaulted.
 
@@ -188,6 +189,11 @@ Run: `python -m pytest tests/test_cards_model.py -q`. Expected: PASS.
   - `linked_from(self, name: str) -> list[tuple[str, Card]]`: `(field, card)` for every link
     field naming this card.
   - `index_line(self, card: Card) -> str` and `index_lines(self) -> list[str]`.
+  - `names(self) -> list[str]`: the names of non-retired cards, sorted (the router's list).
+  - `suggestions(self, name: str, limit: int = 3) -> list[Card]`: the "did you mean" for a lookup
+    that matched nothing. Cards whose name or alias has a `difflib.SequenceMatcher` ratio ≥ 0.75
+    against `name`, compared on `name_key`, or equal after dropping a trailing "s" or "ing" from
+    each word. Best first. Never used to pick a card, only to list them.
 
 **Matching rules for `mentioned_in`:**
 - **Whole words only:** `(?<!\w)` before and `(?!\w)` after the alias, case-insensitive, Unicode
@@ -253,6 +259,14 @@ def test_retired_leaves_index_but_resolves(tmp_path):
     assert idx.index_lines() == [] and idx.mentioned_in("the old job") == []
     assert idx.get("Old job").status == "retired"
 
+def test_suggestions_for_near_miss(tmp_path):
+    write_card(tmp_path, "activities/Band practice.md", {"type": "card", "category": "activity",
+               "name": "Band practice", "status": "active"})
+    idx = CardIndex(tmp_path)
+    assert idx.get("band practise") is None
+    assert [c.name for c in idx.suggestions("band practise")] == ["Band practice"]
+    assert idx.suggestions("dentist") == []
+
 def test_index_line_and_reverse_links(tmp_path):
     write_card(tmp_path, "activities/Mazkir dev.md", {"type": "card", "category": "activity",
                "name": "Mazkir dev", "status": "active", "tags": ["dev", "personal"]})
@@ -294,6 +308,9 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
     - `create(self, category: str, name: str, fields: dict, body: str = "", *, today: date) -> Card`.
     - `update(self, name: str, *, set_fields: dict | None = None, unset: list[str] | None = None, append_body: str | None = None, history: str | None = None, today: date) -> Card`.
     - `rename(self, name: str, new_name: str, *, today: date) -> Card`.
+    - `delete(self, name: str) -> str`: removes the card's file and returns its vault-relative
+      path. It raises the same not-found and ambiguous errors as `update`. Links to the card are
+      left as they are: the tool's preview reports them first (Task 4).
 
 **Rules:**
 - **Allowed fields:** `fields` and `set_fields` may only use the core fields plus that category's
@@ -306,8 +323,9 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
     the file exists;
   - raises `SCHEMA_INVALID` for `category: place`, with the message "place cards arrive with the
     places migration".
-- **`update` and `rename`:** an unknown name raises `PATH_NOT_FOUND`, and more than one match
-  raises `AMBIGUOUS_MATCH`, listing the candidates' names.
+- **`update`, `rename` and `delete`:** an unknown name raises `PATH_NOT_FOUND`, and the message
+  ends with "Did you mean: <names>?" from `index.suggestions` when there are any. More than one
+  match raises `AMBIGUOUS_MATCH`, listing the candidates' names.
 - **Link fields** are normalised to wikilinks on write: `"X"` becomes `"[[X]]"`, and a list
   becomes a list of wikilinks.
 - **When `set_fields` touches a field listed in `inferred`, that field leaves `inferred`.** An
@@ -333,6 +351,9 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
     `index.get(old).name == new`.
   - `test_update_ambiguous_lists_candidates` asserts `AMBIGUOUS_MATCH` with both names in the message.
   - `test_link_fields_normalised` asserts `with="Dani"` is stored as `["[[Dani]]"]`.
+  - `test_delete_removes_file_and_index_entry` asserts `index.get(name) is None` afterwards.
+  - `test_not_found_message_lists_suggestions` asserts that `update("Band practise", …)` raises
+    `PATH_NOT_FOUND` with "Band practice" in the message.
 
 - [ ] **Step 2: Run the tests and check they fail.** Expected: an ImportError.
 - [ ] **Step 3: Implement `CardStore`.**
@@ -341,13 +362,14 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
 
 ---
 
-### Task 4: `read_card` and `edit_card` tools, wiring
+### Task 4: The card tools, and wiring
 
 **Files:**
 - Create: `apps/vault-server/src/services/tool_handlers/cards.py`
 - Modify:
   - `apps/vault-server/src/services/agent_service.py`: `__init__` (new kwargs), `_register_tools`
-    (two tools; the `save_knowledge` description);
+    (four tools; the `save_knowledge` description), `_register_destructive_previews` (the
+    `delete_card` preview);
   - `apps/vault-server/src/main.py`: build the index and store after `memory.initialize()`, and
     pass them to `AgentService`.
 - Test: `apps/vault-server/tests/test_cards_tools.py`, and a registration assertion in
@@ -355,60 +377,72 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
 
 **Interfaces:**
 - Consumes: `CardIndex`, `CardStore`, `CardWriteError`; Task 5's `card_facts` (read_card shows
-  derived facts; until Task 5 lands, pass `facts=None` and omit them).
+  derived facts; until Task 5 lands, it omits them).
 - Produces:
   - `AgentService.__init__(…, cards: CardIndex | None = None, card_store: CardStore | None = None)`,
     stored as `self.cards` and `self.card_store`.
-  - `read_card(index, events, vault, params) -> dict`. `params`: `{name}`. Returns `ok` data:
-    - `{name, category, status, path, fields, body}`, where `fields` is the frontmatter minus
-      `type`;
-    - `guessed` (the `inferred` list);
-    - `belongs_to` (the parent's index line, or `None`);
-    - `belonging` (names of active cards that belong to it);
-    - `linked_from` (`[{field, name}]`);
-    - `facts` (Task 5's `CardFacts` as a dict).
+  - Handlers in `tool_handlers/cards.py`, each returning the `{ok, data|error, _items}` shape.
+    `CardWriteError` maps to `err(e.code, e.message)`.
 
-    Risk `safe`.
-  - `edit_card(store, params, today) -> dict`. `params`:
-    - `action`: `create`, `update` or `rename`;
-    - `name`;
-    - `category` (create only), `fields`, `unset`, `body`, `history`, `new_name`;
-    - `_confidence`, `_reasoning`.
+| Tool | Risk | Handler | `params` | Success data |
+|---|---|---|---|---|
+| `read_card` | safe | `read_card(index, events, vault, params, today)` | `name` | `{name, category, status, path, fields, body, guessed, belongs_to, belonging, linked_from, facts}` |
+| `create_card` | write | `create_card(store, params, today)` | `category`, `name`, `fields`, `body`, `_confidence`, `_reasoning` | `{name, path}` |
+| `update_card` | write | `update_card(store, params, today)` | `name`, `fields`, `unset`, `body`, `history`, `new_name`, `_confidence`, `_reasoning` | `{name, path, changed: [field, …]}` |
+| `delete_card` | destructive | `delete_card(store, params)` | `name`, `_confidence`, `_reasoning` | `{name, path}` |
 
-    Risk `write`. `CardWriteError` maps to `err(e.code, e.message)`. A success returns
-    `{name, path, action}` with `_items=[path]`.
-  - Both tools are absent from the registry when `self.cards is None`. The registry may then be
-    built from a constructor without cards, as in `tests/test_agent_service.py`'s fixture.
+  - **`read_card` data:**
+    - `fields` is the frontmatter minus `type`;
+    - `guessed` is the `inferred` list;
+    - `belongs_to` is the parent's index line, or `None`;
+    - `belonging` lists the names of active cards that belong to it;
+    - `linked_from` is `[{field, name}]`;
+    - `facts` is Task 5's `CardFacts` as a dict.
+  - **`update_card`** renames when `new_name` is given (after any field changes); a `status`
+    change is just a field.
+  - **Each write returns `_items=[path]`.**
+  - **The `delete_card` preview:** `Would delete card: **<name>** (<category>)`. When something
+    links to it, the preview adds `Still linked from: <n> ledger blocks, <cards>. Those links will
+    point at nothing; retiring keeps them working.` The ledger count comes from Task 5's facts
+    scan once it exists, and is left out before that.
+  - **All four tools are absent from the registry when `self.cards is None`.** The registry can
+    then be built by a constructor without cards, as in `tests/test_agent_service.py`'s fixture.
 
 **Tool descriptions.** Exact text, because the model reads it:
 - `read_card`: "Read a memory card: what Mazkir knows about a person, group or activity, with its
   links and what the ledger shows (last seen, next plans, open todos). Cards already loaded for
   this message are in the system prompt; use this for any other card."
-- `edit_card`: "Create or change a memory card. Use it to record facts about people, groups and
-  activities, not save_knowledge. Fields under `inferred` are guesses: put a field there only when
-  you worked it out yourself. Use `history` when a fact changes (\"moved studio\"), so the old value
-  is kept with its date."
+- `create_card`: "Create a memory card for a person, group or activity Mazkir should remember. Put
+  a field in `inferred` only when you worked it out yourself rather than heard it."
+- `update_card`: "Change a memory card: fields, body text, status, or its name (`new_name`; the old
+  name stays as an alias). When a fact changes, also pass `history` (\"moved studio\") so the old
+  value is kept with its date. To retire a card nobody needs any more, set `status: retired`."
+- `delete_card`: "Delete a memory card. Only for a card created by mistake: for anything that was
+  real, set `status: retired` with update_card instead, which keeps links to it working."
 - Append to `save_knowledge`'s description: " Not for facts about a person, group or activity:
-  those go on a memory card with edit_card."
+  those go on a memory card (create_card or update_card)."
 
 - [ ] **Step 1: Write the failing tests**
-  - `test_read_card_unknown_is_path_not_found`.
+  - `test_read_card_unknown_is_path_not_found_with_suggestion`.
   - `test_read_card_returns_links_and_guessed`, built from a real `CardIndex` on `tmp_path`.
-  - `test_edit_card_create_then_update_roundtrip`.
-  - `test_edit_card_maps_ambiguous_to_error_code` asserts `result["error"]["code"] == "AMBIGUOUS_MATCH"`.
-  - `test_tools_absent_without_cards(agent)` asserts `"edit_card" not in agent.tools`.
-  - `test_tools_registered_with_cards` asserts `agent.tools["read_card"]["risk"] == "safe"` and
-    `agent.tools["edit_card"]["risk"] == "write"`, using an `AgentService` built with
-    `cards=CardIndex(tmp_path)`.
+  - `test_create_then_update_roundtrip`.
+  - `test_update_ambiguous_maps_to_error_code` asserts `result["error"]["code"] == "AMBIGUOUS_MATCH"`.
+  - `test_update_rename_keeps_alias`.
+  - `test_delete_card_removes_card`.
+  - `test_delete_card_is_destructive_with_preview` asserts the risk is `destructive`, and that
+    `render_preview("delete_card", {"name": "X"}, agent)` starts with "Would delete card".
+  - `test_tools_absent_without_cards(agent)` asserts none of the four names are in `agent.tools`.
+  - `test_tools_registered_with_cards` asserts the risks `safe`, `write`, `write` and
+    `destructive`, using an `AgentService` built with `cards=CardIndex(tmp_path)`.
 
 - [ ] **Step 2: Run the tests and check they fail.**
-- [ ] **Step 3: Implement the handlers, the registration and the `main.py` wiring.** Build
-  `CardIndex(settings.vault_path)` and `CardStore(vault, cards)` in the lifespan beside `memory`,
-  and pass them to `AgentService`. Keep a module-level `cards` with a `get_cards()` accessor, like
-  `get_memory()`.
+- [ ] **Step 3: Implement the handlers, the registration, the preview and the `main.py` wiring.**
+  Build `CardIndex(settings.vault_path)` and `CardStore(vault, cards)` in the lifespan beside
+  `memory`, and pass them to `AgentService`. Keep a module-level `cards` with a `get_cards()`
+  accessor, like `get_memory()`.
 - [ ] **Step 4: Run the tests and check they pass, then the whole server suite.** Run:
   `python -m pytest tests/ -q`. Expected: no new failures.
-- [ ] **Step 5: Commit** with `feat(cards): read_card and edit_card tools`.
+- [ ] **Step 5: Commit** with `feat(cards): read, create, update and delete card tools`.
 
 ---
 
@@ -436,7 +470,7 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
   - `_fields` writes `"card": card_ref(inputs.cards, c.project, c.name)` in place of `"project"`.
   - `create_event` and `update_event` take an optional `card` (a card name). The handler stores
     `card_ref(self.cards, params["card"])`, and an unresolvable name returns `PATH_NOT_FOUND`
-    ("no card named …; create it with edit_card first"). An `update_event` with `card: null`
+    ("no card named …; create it with create_card first"). An `update_event` with `card: null`
     removes the link.
   - `@dataclass(frozen=True) class CardFacts`: `last_seen: str | None`,
     `next_plans: tuple[str, ...]`, `open_todos: tuple[str, ...]`, `time_spent_30d_min: int`.
@@ -560,7 +594,7 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
     - `## Memory cards`;
     - the line "Cards are what Mazkir remembers about the owner. Fields listed as guessed are
       Mazkir's guesses; anything the owner says replaces them. Use read_card for a card not loaded
-      below, edit_card to change one.";
+      below, create_card or update_card to change what Mazkir remembers.";
     - the index lines.
 
     It appends this only when `self.cards` has at least one line.
@@ -586,7 +620,59 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
 
 ---
 
-### Task 8: Seeding script
+### Task 8: The router adds cards
+
+**Files:**
+- Modify:
+  - `apps/vault-server/src/services/claude_service.py`: `create_router_choice`;
+  - `apps/vault-server/src/services/router_service.py`: `RouterDecision` and `RouterService.pick`;
+  - `apps/vault-server/src/services/skill_executor.py`: after the decision, before the first hop;
+  - `apps/vault-server/src/services/agent_service.py`: pass the index and a card-adding callback
+    to `SkillExecutor`.
+- Test: `apps/vault-server/tests/test_router_cards.py`
+
+**Interfaces:**
+- Consumes: `CardIndex.names()`, `CardIndex.index_lines()`, `CardIndex.get` (Task 2);
+  `render_card`, `card_facts` (Tasks 5 and 7).
+- Produces:
+  - `create_router_choice(user_msg, recent_messages, skill_catalog, card_lines: list[str] | None = None, card_names: list[str] | None = None) -> dict`.
+    - With `card_names`, the system prompt gains `Memory cards (pick up to 3 the message is
+      about, directly or indirectly, or none):` plus the card lines.
+    - The schema gains `"cards": {"type": "array", "items": {"type": "string", "enum": card_names}}`,
+      which joins `required`.
+    - `max_tokens` becomes 192.
+    - Without `card_names` (or with an empty list), the schema and prompt are exactly as today.
+  - `RouterDecision.cards: tuple[str, ...] = ()`. `RouterService.pick(…, cards: CardIndex | None = None)`
+    passes `card_lines=cards.index_lines()` and `card_names=cards.names()`. It keeps the first 3
+    names that still resolve with `cards.get`, and records them on the `router.pick` span as
+    `router.cards`.
+  - `SkillExecutor(…, add_cards: Callable[[Any, Sequence[str]], Any] | None = None)`. After the
+    decision, when `decision.cards` is non-empty and `add_cards` is set, it runs
+    `context = add_cards(context, decision.cards)` before the first hop's system prompt is built.
+  - `AgentService._add_router_cards(context, names) -> ConversationContext` renders the named
+    cards that code's triggers did not already load, appends them to `context.cards`, and returns
+    the new context. It never raises: a failure leaves the context unchanged.
+
+- [ ] **Step 1: Write the failing tests**
+  - `test_router_schema_has_card_enum_only_when_cards_exist`: a fake `client.messages.create`
+    captures `output_config`. The `cards` enum is present with names, absent without.
+  - `test_router_drops_unknown_and_caps_at_three`: the fake answers 4 names, one stale. 3
+    resolving names come back.
+  - `test_router_failure_still_falls_back_without_cards`: the existing fallback behaviour is
+    unchanged, and `cards == ()`.
+  - `test_executor_adds_router_cards_once`: a card loaded by a trigger and also picked by the
+    router appears once in the system prompt.
+  - `test_fast_lane_chosen_skill_skips_router_cards`: with `skill="time-management"` passed in,
+    `router.pick` is not called and only trigger cards load.
+
+- [ ] **Step 2: Run the tests and check they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the tests and check they pass, then `tests/test_router*` and `tests/test_skill*`.**
+- [ ] **Step 5: Commit** with `feat(cards): the router adds cards the message is about`.
+
+---
+
+### Task 9: Seeding script
 
 **Files:**
 - Create: `apps/vault-server/scripts/cards_bootstrap.py`
@@ -625,16 +711,17 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
 
 ---
 
-### Task 9: Documentation and vault
+### Task 10: Documentation and vault
 
 **Files:**
-- Modify (repo): `CLAUDE.md`. Add a memory-cards architecture bullet, `read_card`/`edit_card` in
-  the tool list and risk levels, the tool count (41 → 43), `20-cards/` in the structure tree, and
+- Modify (repo): `CLAUDE.md`. Add a memory-cards architecture bullet, the four card tools in the
+  tool list and risk levels, the tool count (41 → 45), `20-cards/` in the structure tree, and
   `scripts/cards_bootstrap.py` in Quick Commands.
 - Modify (vault, on the host, a separate repo): `memory/AGENTS.md` (the card schema, from spec
   §6) and the skill files in `memory/00-system/skills/`:
   - `read_card` goes in every skill's `tools:`;
-  - `edit_card` goes in `knowledge-management`, `time-management` and `mazkir`;
+  - `create_card` and `update_card` go in `knowledge-management`, `time-management` and `mazkir`;
+  - `delete_card` goes in `knowledge-management` and `mazkir`;
   - the knowledge-management prompt says facts about people, groups and activities go to cards.
 
 - [ ] **Step 1:** Run `python -m pytest tests/ -q` from `apps/vault-server`, and
@@ -642,5 +729,5 @@ Run: `python -m pytest tests/test_cards_index.py -q`. Expected: an ImportError.
 - [ ] **Step 2:** Edit `CLAUDE.md` and commit with `docs: memory cards step 1`.
 - [ ] **Step 3:** Edit the vault files and check the server's startup skill validation reports no
   unknown tools (`skill_registry.validate`). Commit in the vault repo with
-  `skills: read_card and edit_card`.
+  `skills: card tools`.
 - [ ] **Step 4:** Run `python scripts/cards_bootstrap.py`. The owner reviews the output before any `--write`.
