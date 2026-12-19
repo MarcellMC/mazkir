@@ -225,14 +225,32 @@ def _card_path(cards: CardIndex | None, block: dict) -> str | None:
     return found.path if found is not None else None
 
 
+def _before_fill(e: dict, merged: dict | None) -> dict:
+    """The block as it was before this trip filled its times in; a time you pinned since is yours."""
+    if not merged:
+        return e
+    pinned = e.get("user_set") or {}
+    view = dict(e)
+    for field, value in (merged.get("filled") or {}).items():
+        if field not in pinned:
+            view[field] = value
+            key = field.replace("_time", "_precision")
+            if key in (merged.get("filled_precision") or {}):
+                view[key] = merged["filled_precision"][key]
+    return view
+
+
 def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: ZoneInfo,
                  cards: CardIndex | None = None, card_paths: frozenset[str] = frozenset(),
-                 merged: frozenset[str] = frozenset()) -> list[tuple[str, dict]]:
+                 merged: dict[str, dict] | None = None) -> list[tuple[str, dict]]:
     """Your blocks on the trip's days, plus proposals of a card one of the trip's blocks has.
 
-    A proposal the trip already merged with stays in, so a trip renamed since
-    still finds it by overlap rather than writing a second block beside it.
+    A proposal the trip already merged with stays in while it still shares a
+    card with the trip, or else by its own times as you left them: the times
+    the trip filled in would keep it attached to whatever the trip became
+    (final review #1, a corrected "Shopping" glued to a booked job).
     """
+    merged = merged or {}
     out = []
     for day in days:
         for e in events.get_events(day):
@@ -240,10 +258,41 @@ def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: Z
             if (e.get("id") in owned or e.get("state") == "dismissed"
                     or e.get("source") not in _HUMAN or (trip and trip.get("id") != trip_id)):
                 continue
-            if e.get("proposed") and e.get("id") not in merged and _card_path(cards, e) not in card_paths:
-                continue
+            if e.get("proposed"):
+                if trip and e.get("id") not in merged:
+                    continue                    # the trip's own block the record lost: never yours
+                if _card_path(cards, e) not in card_paths:
+                    if e.get("id") not in merged:
+                        continue
+                    e = _before_fill(e, merged[e["id"]])
+                    if not (e.get("start_time") or e.get("end_time")):
+                        continue
             out.append((day, e))
     return out
+
+
+def _let_go(events, m: dict, trip_id: str) -> None:
+    """A block of yours the trip no longer merges with goes back as you left it.
+
+    What location filled is put back and the trip's stamp comes off, so a
+    later run can neither adopt it as the trip's own block (and delete it)
+    nor keep it attached by times that were the trip's. Straight to the
+    store, as ✕ does (`LocationRuntime._settle_merged`): the value to put
+    back is often "no time yet". A field you pinned since stays yours, and a
+    merge you already settled with ✓ or ✕ is left as you settled it.
+    """
+    if m.get("confirmed"):
+        return
+    day = events.resolve_event_date(m["event_id"], m["date"])
+    e = _find(events, day, m["event_id"]) if day else None
+    if e is None:
+        return                                  # you deleted it
+    before = _before_fill(e, m)
+    restore = {k: v for k, v in before.items() if k not in e or e[k] != v}
+    if (e.get("trip") or {}).get("id") == trip_id:
+        restore["trip"] = None
+    if restore:
+        events.update_event(date=day, event_id=m["event_id"], updates=restore)
 
 
 def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
@@ -553,7 +602,10 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
     # the write and the save) are adopted rather than written twice. A
     # proposal of yours it merged with carries its `trip` too: it stays yours.
     held = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
-    held |= {m["event_id"] for m in previous_merged.values()}
+    # Every block of yours this trip ever merged with, not only last run's: a
+    # merge that dropped must never come back as the trip's own (final review #1).
+    ever_merged = set(rec.get("ever_merged") or []) | {m["event_id"] for m in previous_merged.values()}
+    held |= ever_merged
     for part, ref in _owned_in_store(events, days, rec["id"]).items():
         if part not in blocks and not any(f["event_id"] in held for f in fragments(ref)):
             blocks[part] = ref
@@ -561,7 +613,7 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
     owned = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
     card_paths = frozenset(p for s in specs if s.card and (p := _card_path(cards, {"card": s.card})))
     by_event = {m["event_id"]: m for m in previous_merged.values()}
-    users = _user_blocks(events, days, rec["id"], owned, zone, cards, card_paths, frozenset(by_event))
+    users = _user_blocks(events, days, rec["id"], owned, zone, cards, card_paths, by_event)
     matches = _match(specs, users, zone, cards)
 
     # A pending part that left the plan goes before the new blocks are made; its
@@ -595,6 +647,8 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
         carried: list[dict] = []
         if spec.part in matches:
             day, e = matches[spec.part]
+            if e["id"] in by_event:             # matched as it was before the fill: merge into it as stored
+                e = _find(events, day, e["id"]) or e
             if spec.part in blocks and not blocks[spec.part].get("gone"):
                 photos = _delete_if_pending(events, blocks[spec.part])
                 if photos is not None:
@@ -624,6 +678,11 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
             ref = blocks[part]
             if ref.get("gone") or _delete_if_pending(events, ref) is not None:
                 blocks.pop(part)
+    still = {m["event_id"] for m in merged.values()}
+    for m in previous_merged.values():
+        if m["event_id"] not in still and m["event_id"] not in owned:
+            _let_go(events, m, rec["id"])
     rec["blocks"] = blocks
     rec["merged"] = merged
+    rec["ever_merged"] = sorted(ever_merged | still)
     return rec

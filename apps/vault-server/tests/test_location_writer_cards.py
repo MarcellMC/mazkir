@@ -14,10 +14,10 @@ import pytest
 from src.services.agent_service import AgentService
 from src.services.cards.index import CardIndex
 from src.services.events_service import EventsService
-from src.services.location.writer import apply_blocks, plan_blocks
+from src.services.location.writer import apply_blocks, fragments, plan_blocks
 from src.services.vault_service import VaultService
 from tests.location_fixtures import TZ, t
-from tests.test_location_writer import record
+from tests.test_location_writer import record, stop
 
 DAY = "2026-11-09"
 
@@ -120,14 +120,73 @@ def test_a_trip_whose_name_is_no_card_ignores_proposed_plans(store, cards):
     assert len(blocks) == 2 and blocks[plan_id]["start_time"] is None
 
 
-def test_a_renamed_trip_keeps_the_plan_it_merged_with(store, cards):
+def _assert_booked_as_before(events, plan_id, rec):
+    """The booking is back as you left it: untimed, not the trip's, still waiting."""
+    e = next(e for e in events.get_events(DAY) if e["id"] == plan_id)
+    assert e["start_time"] is None and e["end_time"] is None
+    assert not e.get("trip") and e["proposed"] is True and e.get("state") is None
+    assert e["name"] == "Work with Dani" and e["card"] == "[[Work with Dani]]"
+    assert plan_id not in {m["event_id"] for m in rec["merged"].values()}
+    assert plan_id not in {f["event_id"] for ref in rec["blocks"].values() for f in fragments(ref)}
+
+
+def test_a_trip_renamed_off_the_card_lets_go_of_the_untimed_booking(store, cards):
+    """Only the times the trip filled in overlapped it: they are no reason to keep it."""
     events, _ = store
     plan_id = booked(events)
     rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
-    rec["purpose"] = {"name": "Errands", "destination": None}      # no card: only the overlap is left
+    assert rec["merged"]["trip"]["event_id"] == plan_id
+    rec["purpose"] = {"name": "Errands", "destination": None, "source": "answer"}
+    for _ in range(3):
+        apply(rec, store, cards)
+        _assert_booked_as_before(events, plan_id, rec)
+    [trip_block] = [e for e in events.get_events(DAY) if e["id"] != plan_id]
+    assert trip_block["name"] == "Errands" and trip_block["trip"]["part"] == "trip"
+
+
+def test_a_renamed_trip_keeps_a_timed_plan_it_still_overlaps(store, cards):
+    events, _ = store
+    plan_id = booked(events, start="2026-11-09T10:10:00", end="2026-11-09T15:30:00", proposed=False)
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
+    rec["purpose"] = {"name": "Errands", "destination": None, "source": "answer"}
     apply(rec, store, cards)
     [e] = events.get_events(DAY)
     assert e["id"] == plan_id and rec["merged"]["trip"]["event_id"] == plan_id
+
+
+def test_a_renamed_trip_keeps_a_proposed_booking_whose_own_times_overlap(store, cards):
+    events, _ = store
+    plan_id = booked(events, start="2026-11-09T10:10:00", end="2026-11-09T15:30:00")
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
+    rec["purpose"] = {"name": "Errands", "destination": None, "source": "answer"}
+    apply(rec, store, cards)
+    [e] = events.get_events(DAY)
+    assert e["id"] == plan_id and rec["merged"]["trip"]["event_id"] == plan_id
+
+
+SHOPPING = {"name": "Shopping", "destination": "Mall", "source": "answer"}
+
+
+@pytest.mark.parametrize("stops", [
+    [],                                                                     # one block, the trip
+    [stop("s1", t(9, 11, 0), t(9, 12, 30))],                                # "Walk home" overlaps the fill
+    [stop("s1", t(9, 11, 0), t(9, 12, 30)), stop("s2", t(9, 13, 30), t(9, 15, 0))],   # nothing overlaps by half
+], ids=["no-stop", "one-stop", "two-stops"])
+def test_a_guess_corrected_with_a_destination_gives_the_booking_back(store, cards, stops):
+    """Final review #1: the merge dropped, the stamp and the filled times stayed,
+    and the next run adopted the booking as the trip's own block and deleted it
+    (two stops), or kept it glued to a leg or to the corrected trip."""
+    events, run_tool = store
+    plan_id = booked(events)
+    guess = {**LCD, "source": "guess"}
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), stops, purpose=guess), store, cards)
+    assert rec["merged"]["trip"]["event_id"] == plan_id
+
+    rec["purpose"] = SHOPPING
+    for _ in range(3):
+        apply(rec, store, cards)
+        _assert_booked_as_before(events, plan_id, rec)
+    assert "ever_merged" in rec and plan_id in rec["ever_merged"]
 
 
 def test_the_trip_worker_hands_its_cards_to_the_writer(store, cards):
@@ -227,3 +286,44 @@ def test_without_cards_the_trip_ref_is_unchanged(store):
     events, _ = store
     rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, None)
     assert set(rec["blocks"]["trip"]) == {"date", "event_id"}
+
+
+def test_a_lost_proposal_of_the_trip_never_wins_over_the_recorded_block(store, cards):
+    """Final review #4: a trip-made proposal the record lost carries the trip's card;
+    it must not be taken for a booking of yours and replace the block the record keeps."""
+    events, _ = store
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
+    kept = rec["blocks"]["trip"]["event_id"]
+    orphan = events.create_event(date=DAY, name="LCD setup", start_time="2026-11-09T10:00:00",
+                                 end_time="2026-11-09T16:00:00", proposed=True,
+                                 fields={"card": "[[Work with Dani]]",
+                                         "trip": {"id": rec["id"], "part": "trip"}})["id"]
+    apply(rec, store, cards)
+    ids = {e["id"] for e in events.get_events(DAY)}
+    assert kept in ids and rec["blocks"]["trip"]["event_id"] == kept
+    assert orphan not in {m["event_id"] for m in rec["merged"].values()}
+
+
+def test_letting_go_keeps_a_time_you_pinned_since(store, cards):
+    events, _ = store
+    plan_id = booked(events)
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose={**LCD, "source": "guess"}), store, cards)
+    events.update_event(date=DAY, event_id=plan_id, updates={"end_time": "2026-11-09T15:00:00"},
+                        user_set_fields=["end_time"])
+    rec["purpose"] = {"name": "Errands", "destination": None, "source": "answer"}
+    apply(rec, store, cards)
+    e = next(e for e in events.get_events(DAY) if e["id"] == plan_id)
+    assert e["start_time"] is None and e["end_time"] == "2026-11-09T15:00:00"
+    assert e["user_set"] == {"end_time": "2026-11-09T15:00:00"} and not e.get("trip")
+
+
+def test_a_merge_you_settled_is_not_undone_when_it_drops(store, cards):
+    events, _ = store
+    plan_id = booked(events)
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose={**LCD, "source": "guess"}), store, cards)
+    rec["merged"]["trip"]["confirmed"] = True           # ✓ kept what location filled
+    rec["purpose"] = {"name": "Errands", "destination": None, "source": "answer"}
+    for _ in range(2):
+        apply(rec, store, cards)
+    e = next(e for e in events.get_events(DAY) if e["id"] == plan_id)
+    assert e["start_time"] == "2026-11-09T10:00:00" and e["trip"]["id"] == rec["id"]
