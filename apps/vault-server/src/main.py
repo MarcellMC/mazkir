@@ -245,7 +245,7 @@ async def lifespan(app: FastAPI):
             from src.logging_setup import emit_location_trips
             from src.services.location.runtime import build_runtime, set_runtime
             location_runtime = build_runtime(settings, agent=agent, events=events, vault=vault,
-                                             claude=claude, log=emit_location_trips)
+                                             claude=claude, log=emit_location_trips, cards=cards)
             set_runtime(location_runtime)
             map_updater = None
             if settings.location_map == "on":

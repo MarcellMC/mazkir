@@ -365,7 +365,7 @@ def _answered(rec: dict, name: str, glyph: str = "✓") -> dict[str, Any]:
     return {"turn_id": rec["id"], "lines": [line], "undo": None, "open_question": None, "text": f"{glyph} {name}"}
 
 
-def build_runtime(settings, *, agent, events, vault, claude, log) -> LocationRuntime:
+def build_runtime(settings, *, agent, events, vault, claude, log, cards=None) -> LocationRuntime:
     data = Path(settings.events_data_path).parent
     deps = TripDeps(
         records=None, outbox=None, places_path=data / "places.json", labels_dir=data / "eval" / "location",
@@ -377,6 +377,7 @@ def build_runtime(settings, *, agent, events, vault, claude, log) -> LocationRun
         derived_dir=Path(settings.location_data_path) / "derived",
         raw_dir=Path(settings.location_data_path) / "raw",
         calendar=getattr(agent, "calendar", None),
+        cards=cards,
     )
     if settings.location_map == "on":
         from src.services.location.map_update import index_path

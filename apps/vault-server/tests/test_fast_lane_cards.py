@@ -9,6 +9,7 @@ import pytest
 from src.services.cards.index import CardIndex
 from src.services.fast_lane.actions import PlanInputs, plan_turn
 from src.services.fast_lane.contract import Clause, ParseResult
+from src.services.fast_lane.matching import match_record, same_activity
 from src.services.fast_lane.time_resolver import ClauseResolution, Placement, logical_date
 from src.services.vault_service import VaultService
 
@@ -23,6 +24,8 @@ def index(tmp_path):
     vault.write_file("20-cards/activities/Work with Dani.md", {
         "type": "card", "category": "activity", "name": "Work with Dani",
         "status": "active", "aliases": ["Dani sessions"]}, "")
+    vault.write_file("20-cards/activities/Work with Avi.md", {
+        "type": "card", "category": "activity", "name": "Work with Avi", "status": "active"}, "")
     return CardIndex(vault.vault_path)
 
 
@@ -73,3 +76,65 @@ def test_a_fast_turn_writes_the_card_link_to_the_ledger(tmp_path, vault_service,
     run_fast_turn(ctx("Coding 18:00-19:00"), deps, SETTINGS, message_id=5, parse=parse_to(c))
     [block] = events.get_events("2026-01-10")
     assert block["card"] == "[[Work with Dani]]" and "project" not in block
+
+
+# --- matching by card (task 6) ------------------------------------------------
+
+def untimed_plan(name="LCD setup", card="[[Work with Dani]]", date="2026-12-16", **extra):
+    """A booked day for a job: a pending plan with no time yet."""
+    return {"id": "p1", "date": date, "name": name, "card": card, "proposed": True, "intent": "plan",
+            "source": "manual", "start_time": None, "end_time": None, **extra}
+
+
+def test_names_differ_but_card_same_counts_as_same_activity(index):
+    block = {"id": "a", "name": "LCD setup", "card": "[[Dani sessions]]",   # linked by an alias
+             "start_time": "2026-12-16T10:00:00", "end_time": "2026-12-16T11:00:00"}
+    assert same_activity("Work with Dani", (), block, "[[Work with Dani]]", cards=index)
+    assert not same_activity("Work with Dani", (), block)                   # no card: names alone, as before
+    assert not same_activity("Work with Dani", (), block, "[[Work with Dani]]")   # no index: nothing resolves
+    assert not same_activity("Work with Avi", (), block, "[[Work with Avi]]", cards=index)
+    assert not same_activity("Work with Dani", (), {**block, "card": "[[Nobody]]"}, "[[Work with Dani]]",
+                             cards=index)
+
+
+def test_fast_lane_record_confirms_untimed_plan_by_card(index):
+    # "Finished at Dani's job at 04:00": an end, after midnight, for a job booked the day before.
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    plan = untimed_plan()
+    m = match_record("Work with Dani", (), None, end, [plan], TZ, card="[[Work with Dani]]", cards=index)
+    assert m.kind == "confirm" and m.block is plan
+    assert match_record("Work with Dani", (), None, end, [plan], TZ).kind == "create"    # no card: as before
+
+
+def test_an_untimed_plan_of_another_card_is_not_confirmed(index):
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    plan = untimed_plan(card="[[Work with Avi]]")
+    assert match_record("Work with Dani", (), None, end, [plan], TZ, card="[[Work with Dani]]",
+                        cards=index).kind == "create"
+
+
+def test_an_untimed_plan_after_the_record_is_not_confirmed(index):
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    plan = untimed_plan(date="2026-12-18")
+    assert match_record("Work with Dani", (), None, end, [plan], TZ, card="[[Work with Dani]]",
+                        cards=index).kind == "create"
+
+
+def test_a_confirmed_untimed_plan_is_left_alone(index):
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    plan = untimed_plan(state="approved", proposed=None, intent="record")
+    assert match_record("Work with Dani", (), None, end, [plan], TZ, card="[[Work with Dani]]",
+                        cards=index).kind == "create"
+
+
+def test_the_planner_passes_the_clause_card_to_matching(index):
+    end = dt.datetime(2026, 12, 17, 4, 0, tzinfo=TZ)
+    c = Clause(op="log_block", intent="record", stated=True, evidence="Finished at Dani's job at 04:00",
+               name="Work with Dani")
+    res = ClauseResolution("fact", Placement(None, end, None, "exact", dt.date(2026, 12, 16)))
+    inputs = PlanInputs(now=dt.datetime(2026, 12, 17, 4, 5, tzinfo=TZ), message_id=8, cards=index,
+                        candidates=[untimed_plan()])
+    [line] = plan_turn(ParseResult((c,), None), [res], inputs)
+    [step] = line.steps
+    assert step.tool == "update_event" and step.params["event_id"] == "p1"
+    assert step.params["_fast"]["state"] == "approved" and step.params["end_time"].startswith("2026-12-17T04:00")

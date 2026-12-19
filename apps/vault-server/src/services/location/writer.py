@@ -18,18 +18,24 @@ The rules that matter most:
   never overwritten. Your later block absorbs a trip block already written.
 - **Your edits stand.** A field you pinned with ✎ is never written again, and
   a block you dismissed or deleted is left alone.
+- **A shared card is the same activity** (memory cards). A plan or proposal of
+  the trip's card on its day is the trip even when the names differ, the
+  times barely overlap, or it has no time at all (a booked day).
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from src.services.approval import resolve_state
+from src.services.cards.facts import block_card, card_ref
+from src.services.cards.index import CardIndex
 from src.services.fast_lane.actions import STATED
+from src.services.fast_lane.matching import SAME_PLAN_WINDOW
 from src.services.fast_lane.places import Place, match_place
 from src.services.location.guess import _metres
 from src.services.photo_notes import embed_photos_in_note
@@ -44,6 +50,7 @@ REKEY_WINDOW_S = 60
 MERGE_WINDOW = dt.timedelta(minutes=15)
 DISAGREE = dt.timedelta(minutes=15)
 MERGE_OVERLAP = 0.5
+CARD_PLAN_SCORE = 0.75                  # a plan of the same card: below an overlap that is also near
 _MODE_WORDS = {"walk": "Walk", "ride": "Ride", "vehicle": "Drive"}
 _HUMAN = ("manual", "photo")
 GUESSED = ("guess", "stop_answer")      # purpose sources that are not your words about the whole trip
@@ -60,6 +67,7 @@ class BlockSpec:
     end_precision: str | None
     place_id: str | None = None
     place_text: str | None = None
+    card: str | None = None             # `[[Name]]` of the card its name resolves to; set by apply_blocks
 
 
 # --- planning -----------------------------------------------------------------
@@ -211,13 +219,28 @@ def fragments(ref: dict) -> list[dict]:
     return ref.get("fragments") or [{"date": ref["date"], "event_id": ref["event_id"]}]
 
 
-def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: ZoneInfo) -> list[tuple[str, dict]]:
+def _card_path(cards: CardIndex | None, block: dict) -> str | None:
+    """The file of the card a block (or spec) links to, so an alias or an old name is the same card."""
+    found = block_card(cards, block)
+    return found.path if found is not None else None
+
+
+def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: ZoneInfo,
+                 cards: CardIndex | None = None, card_paths: frozenset[str] = frozenset(),
+                 merged: frozenset[str] = frozenset()) -> list[tuple[str, dict]]:
+    """Your blocks on the trip's days, plus proposals of a card one of the trip's blocks has.
+
+    A proposal the trip already merged with stays in, so a trip renamed since
+    still finds it by overlap rather than writing a second block beside it.
+    """
     out = []
     for day in days:
         for e in events.get_events(day):
             trip = e.get("trip") or {}
-            if (e.get("id") in owned or e.get("proposed") or e.get("state") == "dismissed"
+            if (e.get("id") in owned or e.get("state") == "dismissed"
                     or e.get("source") not in _HUMAN or (trip and trip.get("id") != trip_id)):
+                continue
+            if e.get("proposed") and e.get("id") not in merged and _card_path(cards, e) not in card_paths:
                 continue
             out.append((day, e))
     return out
@@ -239,26 +262,43 @@ def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
     return out
 
 
-def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo) -> dict[str, tuple[str, dict]]:
+def _same_card_plan(s: BlockSpec, path: str | None, day: str, e: dict, cards: CardIndex | None,
+                    zone: ZoneInfo) -> bool:
+    """A plan or proposal of the spec's card, on its day, untimed or starting within 2 h of it."""
+    if path is None or not (_is_plan(e, zone) or e.get("proposed")) or _card_path(cards, e) != path:
+        return False
+    if day != s.start.astimezone(zone).date().isoformat():
+        return False
+    start = _parse(e.get("start_time"), zone)
+    return start is None or abs(start - s.start) <= SAME_PLAN_WINDOW
+
+
+def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo,
+           cards: CardIndex | None = None) -> dict[str, tuple[str, dict]]:
     """Each user block to the one spec it most plausibly is; each spec gets at most one.
 
     A block of yours with no end ("Dog walk", said as you leave) is the trip
     when it starts within 15 minutes of it. A block with both times is the
     same activity only when the two overlap by half or more: a "Phone call
-    10:00–10:10" must not swallow a 40-minute walk that began then.
+    10:00–10:10" must not swallow a 40-minute walk that began then. A plan
+    of the spec's card scores 0.75, so a real overlap that is also near still
+    wins a tie.
     """
     pairs = []
     for s in specs:
         si = _interval(s.start, s.end)
+        path = _card_path(cards, {"card": s.card}) if s.card else None
         for day, e in users:
+            score = CARD_PLAN_SCORE if _same_card_plan(s, path, day, e, cards, zone) else None
             ui = _interval(_parse(e.get("start_time"), zone), _parse(e.get("end_time"), zone))
-            if ui is None:
-                continue
-            ratio = _overlap_ratio(si, ui)
-            open_ = not e.get("end_time")
-            near = open_ and abs(ui[0] - si[0]) <= MERGE_WINDOW
-            if ratio >= MERGE_OVERLAP or near:
-                pairs.append((ratio + (1.0 if near else 0.0), s.part, day, e))
+            if ui is not None:
+                ratio = _overlap_ratio(si, ui)
+                open_ = not e.get("end_time")
+                near = open_ and abs(ui[0] - si[0]) <= MERGE_WINDOW
+                if ratio >= MERGE_OVERLAP or near:
+                    score = max(score or 0.0, ratio + (1.0 if near else 0.0))
+            if score is not None:
+                pairs.append((score, s.part, day, e))
     pairs.sort(key=lambda p: -p[0])
     taken_specs, taken_users, out = set(), set(), {}
     for _, part, day, e in pairs:
@@ -398,6 +438,8 @@ def _create(rec: dict, spec: BlockSpec, run_tool, events, zone, photos: list[dic
         fields["place_id"] = spec.place_id
     if spec.place_text:
         fields["place_text"] = spec.place_text
+    if spec.card:
+        fields["card"] = spec.card
     params: dict[str, Any] = {"name": spec.name, "date": spec.start.astimezone(zone).date().isoformat(),
                               "start_time": _local(spec.start, zone), "proposed": True,
                               "_fast": {"fields": fields}}
@@ -476,21 +518,26 @@ def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
 
 
 def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Callable[[str, dict], dict],
-                 events, tz: str, vault=None) -> dict[str, Any]:
+                 events, tz: str, vault=None, cards: CardIndex | None = None) -> dict[str, Any]:
     zone = ZoneInfo(tz)
+    specs = [replace(s, card=card_ref(cards, s.name)) for s in specs]
     blocks: dict[str, dict] = dict(rec.get("blocks") or {})
     previous_merged: dict[str, dict] = dict(rec.get("merged") or {})
     days = _days(specs, rec, zone)
     # Blocks this trip wrote that its record does not know (a crash between
-    # the write and the save) are adopted rather than written twice.
+    # the write and the save) are adopted rather than written twice. A
+    # proposal of yours it merged with carries its `trip` too: it stays yours.
     held = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
+    held |= {m["event_id"] for m in previous_merged.values()}
     for part, ref in _owned_in_store(events, days, rec["id"]).items():
         if part not in blocks and not any(f["event_id"] in held for f in fragments(ref)):
             blocks[part] = ref
     _rekey_legs({"blocks": blocks}, specs, events, zone)
     owned = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
-    matches = _match(specs, _user_blocks(events, days, rec["id"], owned, zone), zone)
+    card_paths = frozenset(p for s in specs if s.card and (p := _card_path(cards, {"card": s.card})))
     by_event = {m["event_id"]: m for m in previous_merged.values()}
+    users = _user_blocks(events, days, rec["id"], owned, zone, cards, card_paths, frozenset(by_event))
+    matches = _match(specs, users, zone, cards)
 
     # A pending part that left the plan goes before the new blocks are made; its
     # photos go to the planned block that replaces it (spec §9), else to the note.
