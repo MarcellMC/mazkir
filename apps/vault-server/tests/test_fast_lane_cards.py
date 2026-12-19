@@ -163,3 +163,30 @@ def test_with_a_logical_day_a_plan_on_another_day_is_not_confirmed(index):
     plan = untimed_plan(date="2026-12-15")
     assert match_record("Work with Dani", (), None, end, [plan], TZ, card="[[Work with Dani]]", cards=index,
                         logical_date=dt.date(2026, 12, 16)).kind == "create"
+
+
+def test_a_plan_with_a_time_gives_the_booked_day_its_time(index):
+    # "Dani's job 17:25" on a day already booked for it: the booking gets the time, no second block.
+    start = dt.datetime(2026, 12, 16, 17, 25, tzinfo=TZ)
+    plan = untimed_plan()
+    m = match_record("Work with Dani", (), start, None, [plan], TZ, intent="plan", card="[[Work with Dani]]",
+                     cards=index, logical_date=dt.date(2026, 12, 16))
+    assert m.kind == "move" and m.block is plan
+    assert match_record("Work with Dani", (), start, None, [plan], TZ, intent="plan").kind == "create"
+
+    c = Clause(op="log_block", intent="plan", stated=True, evidence="Dani's job 17:25", name="Work with Dani")
+    res = ClauseResolution("plan", Placement(start, None, "exact", None, dt.date(2026, 12, 16)))
+    inputs = PlanInputs(now=dt.datetime(2026, 12, 15, 20, 0, tzinfo=TZ), message_id=10, cards=index,
+                        candidates=[plan])
+    [line] = plan_turn(ParseResult((c,), None), [res], inputs)
+    [step] = line.steps
+    assert step.tool == "update_event" and step.params["event_id"] == "p1"
+    assert step.params["start_time"].startswith("2026-12-16T17:25") and "end_time" not in step.params
+    assert step.params["_fast"]["state"] == "approved" and step.params["_fast"]["defer_calendar_sync"] is True
+
+
+def test_a_plan_on_another_day_leaves_the_booking_alone(index):
+    start = dt.datetime(2026, 12, 18, 17, 25, tzinfo=TZ)
+    assert match_record("Work with Dani", (), start, None, [untimed_plan()], TZ, intent="plan",
+                        card="[[Work with Dani]]", cards=index,
+                        logical_date=dt.date(2026, 12, 18)).kind == "create"

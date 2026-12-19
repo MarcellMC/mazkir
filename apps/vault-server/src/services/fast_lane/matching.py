@@ -165,20 +165,24 @@ def match_record(name: str | None, tags, start: dt.datetime | None, end: dt.date
 
     A plan only moves a plan or proposal of its activity within ±2 h, so it
     never adds a second one (revised 2026-10-03); it touches no record.
-    A record first confirms an untimed plan of its card (memory cards): a
-    booked day has no time to be within 2 h of.
+    A record first confirms, and a plan first moves, an untimed plan of its
+    card on its logical day (memory cards): a booked day has no time to be
+    within 2 h of.
     """
     blocks = [b for b in candidates if b.get("state") != "dismissed"]
     path = _card_path(cards, card)
     same = [b for b in blocks if same_activity(name, tags, b) or _same_card(path, b, cards)]
+    moment = start or end
     if intent == "plan":
+        # A time for a day already booked for its card gives the booking that time.
+        if moment is not None and (booked := _booked(path, same, moment, cards, logical_date)) is not None:
+            return Match("move", booked)
         if start is not None:
             for b in same:
                 bs = instant(b.get("start_time"), tz)
                 if _is_plan(b) and bs is not None and abs(bs - start) <= SAME_PLAN_WINDOW:
                     return Match("move", b)
         return Match("create")
-    moment = start or end
     if moment is not None and (booked := _booked(path, same, moment, cards, logical_date)) is not None:
         return Match("confirm", booked)
     if end is not None:

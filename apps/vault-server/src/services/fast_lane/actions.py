@@ -176,7 +176,7 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
         # A plan moves a plan or proposal of its activity within ±2 h rather than
         # adding a second (§7.1, revised 2026-10-03); a proposal it moves is approved.
         m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, intent="plan",
-                         card=card, cards=inputs.cards)
+                         card=card, cards=inputs.cards, logical_date=p.logical_date)
         if m.kind == "move":
             step = _update(m.block, start=_wire(p.start), end=_wire(p.end),
                            fields={"intent": "plan", **precision},
