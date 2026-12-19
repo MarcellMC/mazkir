@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import logging
 from types import SimpleNamespace
 
@@ -48,7 +50,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(route.settings, "location_awareness", "on")
     monkeypatch.setattr(route.settings, "vault_timezone", TZ)
     records = seed(tmp_path)
-    deps = SimpleNamespace(records=records, raw_dir=tmp_path / "raw", map_index=None, tz=TZ)
+    from src.services.events_service import EventsService
+    deps = SimpleNamespace(records=records, raw_dir=tmp_path / "raw", map_index=None, tz=TZ,
+                           places_path=tmp_path / "places.json", events=EventsService(events_path=tmp_path / "events"),
+                           now=lambda: dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc))
     monkeypatch.setattr(route, "_runtime", lambda: SimpleNamespace(deps=deps))
     app = FastAPI()
     app.include_router(route.router)
