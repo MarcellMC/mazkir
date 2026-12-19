@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 from openinference.semconv.trace import SpanAttributes
 from opentelemetry import trace as _otel_trace
@@ -73,6 +73,8 @@ class SkillExecutor:
         run_loop: RunLoopFn,
         build_base_system_prompt: BuildBaseSystemPromptFn,
         build_static_prefix: BuildStaticPrefixFn | None = None,
+        cards: Any = None,
+        add_cards: Callable[[Any, Sequence[str]], Any] | None = None,
     ):
         self.skill_registry = skill_registry
         self.router = router
@@ -80,6 +82,9 @@ class SkillExecutor:
         self._run_loop = run_loop
         self._build_base_system_prompt = build_base_system_prompt
         self._build_static_prefix = build_static_prefix
+        # The card index the router may pick from, and what loads the cards it picks.
+        self._cards = cards
+        self._add_cards = add_cards
 
     def run(
         self,
@@ -105,11 +110,17 @@ class SkillExecutor:
         else:
             if skill is not None:
                 logger.warning("Fast lane chose unknown skill %r; asking the router instead", skill)
+            pick_kwargs: dict[str, Any] = {}
+            if self._cards is not None:
+                pick_kwargs["cards"] = self._cards
             decision = self.router.pick(
                 user_msg=user_msg,
                 recent_messages=context_messages[-10:],
                 skills=skills,
+                **pick_kwargs,
             )
+            if self._add_cards is not None and decision.cards:
+                context = self._add_cards(context, decision.cards)
 
         visited: list[str] = []
         response_text = ""

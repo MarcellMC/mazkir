@@ -311,9 +311,36 @@ class AgentService:
                 run_loop=lambda *a, **kw: self._run_loop(*a, **kw),
                 build_base_system_prompt=self._build_system_prompt,
                 build_static_prefix=self._build_static_prefix,
+                cards=self.cards,
+                add_cards=self._add_router_cards,
             )
         else:
             self._skill_executor = None
+
+    def _add_router_cards(self, context: Any, names: Any) -> Any:
+        """Add the cards the router named to those code loaded, once each. Never raises."""
+        try:
+            import datetime as _dt
+            from src.services.cards.context import render_cards
+            have = set(context.card_paths)
+            fresh = []
+            for name in names:
+                card = self.cards.get(name)
+                if card is not None and card.path not in have:
+                    have.add(card.path)
+                    fresh.append(card)
+            if not fresh:
+                return context
+            today = _dt.datetime.now(self.vault.tz).date()
+            section = render_cards(self.cards, self.events, self.vault, fresh, today)
+            return dataclasses.replace(
+                context,
+                cards="\n\n".join(p for p in (context.cards, section) if p),
+                card_paths=tuple(context.card_paths) + tuple(c.path for c in fresh),
+            )
+        except Exception:
+            logger.warning("could not add the router's cards", exc_info=True)
+            return context
 
     # ── Tool Registry ────────────────────────────────────────────
 
@@ -1715,12 +1742,13 @@ class AgentService:
         )
         if self.cards is not None:
             import datetime as _dt
-            from src.services.cards.context import card_section
-            context = dataclasses.replace(context, cards=card_section(
+            from src.services.cards.context import loaded_cards
+            section, paths = loaded_cards(
                 self.cards, self.events, self.vault,
                 text=text, reply_text=(reply_to or {}).get("text"),
                 now=_dt.datetime.now(self.vault.tz),
-            ))
+            )
+            context = dataclasses.replace(context, cards=section, card_paths=paths)
 
         messages = []
         if context.summary:

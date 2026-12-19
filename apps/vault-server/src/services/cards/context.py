@@ -147,20 +147,31 @@ def _facts_or_none(card: Card, index: CardIndex, events: Any, vault: Any, today:
         return CardFacts(None, (), (), 0)
 
 
-def card_section(
+def render_cards(index: CardIndex, events: Any, vault: Any, cards: list[Card], today: dt.date) -> str:
+    """The cards as prompt text, their facts from one ledger scan. May raise; callers guard."""
+    scan = scan_ledger(events, today)       # one ledger read serves every card
+    return "\n\n".join(
+        render_card(card, index, _facts_or_none(card, index, events, vault, today, scan))
+        for card in cards
+    )
+
+
+def loaded_cards(
     index: CardIndex, events: Any, vault: Any, *, text: str, reply_text: str | None, now: dt.datetime,
-) -> str:
-    """The loaded cards as prompt text, or "". Never raises: a turn must not fail over a card."""
+) -> tuple[str, tuple[str, ...]]:
+    """The loaded cards as prompt text and their paths, or ("", ()). Never raises: a turn must not fail over a card."""
     try:
         cards = triggered_cards(index, events, text=text, reply_text=reply_text, now=now)
         if not cards:
-            return ""
-        today = now.date()
-        scan = scan_ledger(events, today)       # one ledger read serves every card
-        return "\n\n".join(
-            render_card(card, index, _facts_or_none(card, index, events, vault, today, scan))
-            for card in cards
-        )
+            return "", ()
+        return render_cards(index, events, vault, cards, now.date()), tuple(c.path for c in cards)
     except Exception:
         logger.warning("could not load cards for the turn", exc_info=True)
-        return ""
+        return "", ()
+
+
+def card_section(
+    index: CardIndex, events: Any, vault: Any, *, text: str, reply_text: str | None, now: dt.datetime,
+) -> str:
+    """The loaded cards as prompt text, or ""."""
+    return loaded_cards(index, events, vault, text=text, reply_text=reply_text, now=now)[0]
