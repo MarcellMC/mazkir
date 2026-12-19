@@ -1,6 +1,6 @@
 """In-memory card index: loads `20-cards/`, resolves names and aliases.
 
-Rebuilt whenever the folder's signature (file count, newest mtime) changes, so
+Rebuilt whenever the folder's signature (path, mtime, size of every file) changes, so
 a hand edit in Obsidian is seen on the next call with no restart. A card that
 fails to parse is skipped and recorded in `problems`; it never raises.
 """
@@ -48,7 +48,7 @@ class CardIndex:
         self._folder = folder
         self._root = self._vault / folder
         self._lock = threading.RLock()
-        self._signature: tuple[int, int] | None = None
+        self._signature: tuple | None = None
         self._cards: list[Card] = []
         self._by_key: dict[str, list[Card]] = {}
         self._mention_patterns: list[tuple[str, re.Pattern, list[Card]]] = []
@@ -64,14 +64,16 @@ class CardIndex:
             if not any(part.startswith(".") for part in p.relative_to(self._root).parts)
         )
 
-    def _scan_signature(self, files: list[Path]) -> tuple[int, int]:
-        newest = 0
+    def _scan_signature(self, files: list[Path]) -> tuple:
+        """(relpath, mtime_ns, size) per file: catches renames and edits that keep an older mtime."""
+        sig = []
         for p in files:
             try:
-                newest = max(newest, p.stat().st_mtime_ns)
+                st = p.stat()
             except OSError:
                 continue
-        return (len(files), newest)
+            sig.append((p.relative_to(self._root).as_posix(), st.st_mtime_ns, st.st_size))
+        return tuple(sig)
 
     def refresh(self, force: bool = False) -> bool:
         """Rescan if the folder changed (or when forced). True when it rebuilt."""

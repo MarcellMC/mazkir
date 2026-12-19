@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 import frontmatter
@@ -198,3 +199,23 @@ def test_links_resolve_through_unquoted_yaml_and_aliases(tmp_path):
     idx = CardIndex(tmp_path)
     assert [c.name for c in idx.belonging_to("Mazkir dev")] == ["Sub"]
     assert [c.name for c in idx.belonging_to("mzk")] == ["Sub"]
+
+
+def test_renamed_card_keeps_mtime_but_is_seen(tmp_path):
+    write_card(tmp_path, "people/Tal.md", person("Tal"))
+    idx = CardIndex(tmp_path)
+    assert idx.get("Tal").path == "20-cards/people/Tal.md"
+    (tmp_path / "20-cards/people").mkdir(exist_ok=True)
+    os.rename(tmp_path / "20-cards/people/Tal.md", tmp_path / "20-cards/people/Tal Cohen.md")
+    assert idx.get("Tal").path == "20-cards/people/Tal Cohen.md"
+
+
+def test_edit_with_older_mtime_is_seen(tmp_path):
+    write_card(tmp_path, "people/Tal.md", person("Tal"))
+    path = tmp_path / "20-cards/people/Tal.md"
+    old = path.stat().st_mtime_ns
+    idx = CardIndex(tmp_path)
+    assert idx.get("Tal").aliases == ()
+    write_card(tmp_path, "people/Tal.md", person("Tal", aliases=["טל"]))
+    os.utime(path, ns=(old, old))
+    assert idx.get("טל").name == "Tal"
