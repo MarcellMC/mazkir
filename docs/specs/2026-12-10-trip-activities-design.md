@@ -243,6 +243,7 @@ The owner tried §1, §2, §4 and §7 in the sandbox (branch `feat/trip-activiti
 ### Server
 
 - **A stop's label is what you did, then where.** `Sauna · Sports club`. The place is "at" a place you know or named, or a map place within 20 m. Otherwise it is "near" the nearest map place. A stop nobody named stays "5 min stop near Corner Café" (2026-12-14).
+- **An activity answered at a stop names the stop**, its place a detail (`Sauna` at Sports club). Only a movement ("Dog walk" at the dog park) still names the trip's type, as on 2 Dec.
 - **A stop answered with the trip's own activity** is a place on the route (state `route`, label `· Dog park Electra`). It has no answer buttons, only ›.
 - **The options at a stop** (at most 3) come from:
   1. what you did at this place before: your own blocks covering a past stop within 75 m by half, then past answers that name an activity, over 90 days, ranked by count, then recency;
@@ -251,7 +252,7 @@ The owner tried §1, §2, §4 and §7 in the sandbox (branch `feat/trip-activiti
   The model's place guesses from the arrival question are no longer buttons. Asking that model for activities instead is the next step.
 - **The default.** The first option is a default only when it comes from your history at this place. A stop still asking with a default shows it as a pending name marked ★ (`defaulted`), until you ✓ it or pick another.
 - **A block of yours lying at least half inside the trip**, matched to nothing else, is drawn nested in the trip (`kind: "yours"`, no buttons). It counts in the trip's name. /day does not draw it a second time.
-- **The trip's name is built** from its activities when the card is drawn (§4's sentence rules: the trip's movement activity first, then the stops' and nested blocks' activities in time order). A trip with no activities is named after how it moved: Walk, Bicycle, Drive. It is not built for a name you gave (source `answer`: typed, picked on Rename, or told to the agent). It is also not built once the trip is approved. **Picking a Rename suggestion keeps it**, like a typed name: this replaces §4's `picked` row.
+- **The trip's name is built** from its activities when the card is drawn (§4's sentence rules: the trip's movement activity first, then the stops' and nested blocks' activities in time order). A trip with no activities is named after how it moved: Walk, Bicycle, Drive. It is not built for a name you gave (source `answer`: typed, picked on Rename, or told to the agent), nor when a block of yours is the trip (`user_block`: your words win, as since 2 Dec; this replaces §4's `user_block` row). It is also not built once the trip is approved. **Picking a Rename suggestion keeps it**, like a typed name: this replaces §4's `picked` row.
 - **✓ writes what you see.** Until ✓, the stored names stay as they were, so the agent's `get_trip` and the blocks keep the stored names. ✓ All right first stores the built name (source `built`) and names each ★ stop after its default, then approves. Proposals still reach Google only on ✓.
 - **Rename suggestions:** `POST /locations/trips/{id}/names`. It makes one model call per card version, cached on the record. The call sees activities, times, place names and past trip names, never a position. The suggestions come back as `suggested` on the card.
 

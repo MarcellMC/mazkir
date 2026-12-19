@@ -41,6 +41,7 @@ from src.services.location.map_lookup import map_area, map_near, street_named
 from src.services.location.messages import arrival_receipt, question_receipt
 from src.services.location.model import TrackerEvent, Trip, safe_error
 from src.services.location.names import canonical, known_names, name_key, title_for
+from src.services.location.activities import MOVING
 from src.services.location.records import new_record, next_version
 from src.services.location.visits import earlier_visits
 from src.services.location.writer import apply_blocks, name_stops_from_yours, plan_blocks
@@ -469,7 +470,8 @@ def defer_stop(trip_id: str, stop_id: str, deps: TripDeps) -> dict[str, Any]:
 
 
 def apply_answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str | None, deps: TripDeps,
-                 *, pause: bool = False, osm: str | None = None) -> dict[str, Any]:
+                 *, pause: bool = False, osm: str | None = None, source: str = "answer",
+                 activity: str | None = None) -> dict[str, Any]:
     """Your answer to a question about a stop or the whole trip. Raises KeyError for an unknown trip or stop.
 
     An answer about a trip since joined into another goes to that one, its
@@ -477,7 +479,7 @@ def apply_answer(trip_id: str, stop_id: str | None, purpose: str | None, place: 
     """
     trip_id, stop_id = joined_target(trip_id, stop_id, deps)
     with deps.records.lock_for(trip_id):
-        return _answer(trip_id, stop_id, purpose, place, deps, pause, osm)
+        return _answer(trip_id, stop_id, purpose, place, deps, pause, osm, source, activity)
 
 
 def joined_target(trip_id: str, stop_id: str | None, deps: TripDeps) -> tuple[str, str | None]:
@@ -504,7 +506,8 @@ def _map_osm(info: dict, *names: str | None) -> str | None:
 
 
 def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str | None, deps: TripDeps,
-            pause: bool, osm: str | None = None) -> dict[str, Any]:
+            pause: bool, osm: str | None = None, source: str = "answer",
+            activity: str | None = None) -> dict[str, Any]:
     rec = deps.records.get(trip_id)
     if rec is None:
         raise KeyError(trip_id)
@@ -526,9 +529,11 @@ def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str |
             info.update(status="unnamed", name=None, place=None)
         else:
             own = rec.get("purpose") or {}
-            if place and purpose and name_key(purpose) != name_key(place) and own.get("source") in (None, "guess"):
-                # "Dog walk" at Dog park Electra: the activity is the trip's,
-                # the place is the stop's (2026-12-02).
+            if (place and purpose and name_key(purpose) != name_key(place) and own.get("source") in (None, "guess")
+                    and MOVING.search(purpose)):
+                # "Dog walk" at Dog park Electra: a movement is the trip's, the
+                # place is the stop's (2026-12-02). Anything else you did there
+                # names the stop, its place a detail (trip activities, 2026-12-19).
                 rec["purpose"] = {"name": purpose, "destination": None, "source": "stop_answer"}
                 rec["confirmed"] = True
                 rec.pop("trip_question", None)
@@ -544,10 +549,13 @@ def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str |
                                        osm=osm or _map_osm(info, place, purpose))
                 conflict = place if clash else None
     else:
-        rec["purpose"] = {"name": purpose, "destination": place, "source": "answer"}
+        rec["purpose"] = {"name": purpose, "destination": place, "source": source,
+                          **({"activity": activity} if activity else {})}
         # Only a trip-level answer confirms why the trip happened (spec §5.2);
-        # naming a stop, or calling it a pause, does not.
-        rec["confirmed"] = True
+        # naming a stop, or calling it a pause, does not. A name Mazkir built
+        # is confirmed by the ✓ that stored it, not here.
+        if source == "answer":
+            rec["confirmed"] = True
     places = _places(deps)
     # A name can make a stop a leg break (a short named stop, a destination):
     # a leg you approved follows the stop it joins, never left beside its

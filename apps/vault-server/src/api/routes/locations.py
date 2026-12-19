@@ -169,6 +169,28 @@ async def trip_card(trip_id: str = Path(pattern=_ID)) -> dict:
     return await asyncio.to_thread(card, rec, rt.deps)
 
 
+@router.post("/trips/{trip_id}/names")
+async def trip_names(trip_id: str = Path(pattern=_ID)) -> dict:
+    """The card with the Rename screen's suggestions: one model call per card version, then kept."""
+    from src.services.location.activities import suggest_names
+    from src.services.location.card import card
+
+    rt = _runtime_or_404()
+
+    def run():
+        with rt.deps.records.lock_for(trip_id):
+            rec = rt.deps.records.get(trip_id)
+            if rec is None:
+                return None
+            suggest_names(rt.deps, card(rec, rt.deps), rec)
+            return card(rec, rt.deps)
+
+    view = await asyncio.to_thread(run)
+    if view is None:
+        raise HTTPException(404, "That trip is gone")
+    return view
+
+
 @router.get("/trips")
 async def trips_of_day(date: dt.date = Query(...)) -> dict:
     """The day's trips as cards, by logical day (trip card spec §4.1)."""

@@ -53,6 +53,8 @@ AT = re.compile(r"^(.+?)\s+(?:at|in)\s+(.+)$", re.IGNORECASE)
 def trip_activity(purpose: dict | None) -> str | None:
     """The trip's own activity (its type): one you gave, or a guessed one only when it is movement."""
     purpose = purpose or {}
+    if purpose.get("activity"):
+        return purpose["activity"]           # stored with a built name by ✓ All right
     name, source = purpose.get("name"), purpose.get("source")
     if not name:
         return None
@@ -220,3 +222,72 @@ def mode_word(rec: dict[str, Any]) -> str | None:
         if w and w not in words:
             words.append(w)
     return " and ".join([words[0], *[w.lower() for w in words[1:]]]) if words else None
+
+
+# --- Rename's suggestions: one model call when you open Rename -----------------------------------
+
+NAMES_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False, "required": ["names"],
+    "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+}
+
+NAMES_PROMPT = """You suggest short names for an outing from home, for a personal day log.
+A good name says what the outing was for, the way the person would say it: "Coffee and sauna",
+"Evening with friends", "Errands in town", "Football and drinks". Up to 3 names, at most 5 words
+each, the likeliest first. Use the person's own words where you can (their past names below).
+Never name a street, an address or coordinates. Never repeat the current name."""
+
+PAST_NAMES = 25
+
+
+def _hm(iso: str | None) -> str:
+    return iso[11:16] if iso and len(iso) >= 16 else "not yet"
+
+
+def suggest_names(deps, view: dict[str, Any], rec: dict[str, Any]) -> list[str]:
+    """Up to three names for the Rename screen, kept on the record for this card version.
+
+    The model sees what you did, when and where by name, and your past trip names; never a
+    position. [] when there is no model or the call fails: the screen still offers the built name.
+    """
+    cached = rec.get("name_suggestions") or {}
+    if cached.get("version") == view.get("version"):
+        return list(cached.get("names") or [])
+    if deps.claude is None:
+        return []
+    past: list[str] = []
+    for r in sorted(deps.records.all(), key=lambda r: trip_of(r).left_at, reverse=True):
+        n = (r.get("purpose") or {}).get("name")
+        if n and n not in past and r["id"] != rec["id"]:
+            past.append(n)
+        if len(past) >= PAST_NAMES:
+            break
+    left = dt.datetime.fromisoformat(view["left"]).astimezone(ZoneInfo(deps.tz))
+    lines = [f"Current name: {view.get('name') or 'none'}",
+             f"Left home {left:%a %H:%M}, back {_hm(view.get('back'))}, {view.get('km') or 0} km, "
+             f"moved by: {view.get('mode') or 'unknown'}",
+             "What happened, in order:"]
+    for p in view.get("parts") or []:
+        if p.get("kind") == "leg" or p.get("state") == "dismissed":
+            continue
+        what = p.get("activity") or "(not named)"
+        where = f" at {p['place']}" if p.get("place") else ""
+        lines.append(f"- {_hm(p.get('start'))}–{_hm(p.get('end'))} {what}{where}")
+    lines.append("Their past outing names: " + ("; ".join(past) or "none"))
+    from src.services.location.guess import _decode
+
+    try:
+        response = deps.claude.create_fast_parse(system=NAMES_PROMPT, content="\n".join(lines),
+                                                 schema=NAMES_SCHEMA, model=deps.model, timeout_s=deps.timeout_s)
+        names = [str(n).strip() for n in (_decode(response).get("names") or []) if str(n).strip()]
+    except Exception as exc:
+        logger.warning("trip name suggestions failed: %s", type(exc).__name__)
+        return []
+    current = name_key(view.get("name") or "")
+    out: list[str] = []
+    for n in names:
+        if name_key(n) != current and n[:60] not in out:
+            out.append(n[:60])
+    rec["name_suggestions"] = {"version": view.get("version"), "names": out[:MAX_OPTIONS]}
+    deps.records.save(rec)
+    return out[:MAX_OPTIONS]

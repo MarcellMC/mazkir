@@ -171,9 +171,10 @@ def test_a_stop_answer_names_it_and_learns_the_place(tmp_path):
     run(deps, clock, events_for(loop_with_a_stop()))
     apply_answer("1a2b3c4d", "s1", "Sauna", "Sauna on Ben Yehuda", deps)
     rec = deps.records.get("1a2b3c4d")
-    # What you did there is the trip's; where is the stop's (2026-12-02).
-    assert rec["purpose"] == {"name": "Sauna", "destination": None, "source": "stop_answer"}
-    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "Sauna on Ben Yehuda"
+    # What you did there names the stop; where is its detail (trip activities, 2026-12-19).
+    assert (rec.get("purpose") or {}).get("source") != "stop_answer"
+    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "Sauna"
+    assert rec["stops"]["s1"]["place"] == "Sauna on Ben Yehuda"
     assert "stop:s1" in rec["blocks"]
     assert any(p.name == "Sauna on Ben Yehuda" and p.lat for p in load_places(deps.places_path))
 

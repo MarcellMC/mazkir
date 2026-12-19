@@ -385,3 +385,9 @@ def test_a_trip_with_no_activities_is_named_after_how_it_moved(tmp_path, monkeyp
     rec["trip"]["legs"] = [Leg(t(13, 10, 0), t(13, 11, 0), 1840.0, "walk").to_dict()]
     out = card(rec, deps)
     assert (out["name"], out["mode"], out["state"]) == ("Walk", "Walk", "pending")
+
+
+def test_names_route(client):
+    assert client.post("/locations/trips/00000000/names").status_code == 404
+    out = client.post(f"/locations/trips/{TID}/names").json()
+    assert out["id"] == TID and out["suggested"] == []

@@ -48,7 +48,7 @@ MERGE_OVERLAP = 0.5
 STOP_SHARE = 0.25      # a block of yours must cover this much of a stop to be what the stop was
 _MODE_WORDS = {"walk": "Walk", "ride": "Ride", "vehicle": "Drive"}
 _HUMAN = ("manual", "photo")
-GUESSED = ("guess", "stop_answer")      # purpose sources that are not your words about the whole trip
+GUESSED = ("guess", "stop_answer", "built")      # purpose sources that are not your words about the whole trip
 PLAN_LEAD = dt.timedelta(minutes=5)     # a block written this long before it began was a plan
 
 

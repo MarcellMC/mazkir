@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from types import SimpleNamespace
 
 from src.services.location import activities as act
@@ -200,3 +201,40 @@ def test_the_trips_own_activity_and_movements_are_never_options(tmp_path, monkey
         your_block(deps, name, old.start, old.end)
     rec, s = trip_rec(deps, "ff000009", 13, purpose={"name": "Dog walk", "source": "user_block"})
     assert act.stop_options(deps, rec, s) == (["Coffee"], True)
+
+
+# --- Rename's suggestions -------------------------------------------------------------------------
+
+class NamesModel:
+    def __init__(self, names=None, error=None):
+        self.names, self.error, self.calls = names or [], error, []
+
+    def create_fast_parse(self, **kw):
+        self.calls.append(kw)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text=json.dumps({"names": self.names}))])
+
+
+def view_of(rec):
+    return {"id": rec["id"], "version": 3, "name": "Coffee", "left": t(13, 10, 0).isoformat(),
+            "back": None, "km": 2.1, "mode": "Walk",
+            "parts": [{"kind": "stop", "state": "pending", "activity": "Coffee", "place": "Lev",
+                       "start": t(13, 10, 10).isoformat(), "end": t(13, 10, 40).isoformat()}]}
+
+
+def test_suggestions_one_call_per_version(tmp_path):
+    model = NamesModel(["Coffee", "Morning coffee", "Coffee at Lev", "A fourth"])
+    deps, _ = make_deps(tmp_path, model=model)
+    rec, _ = trip_rec(deps, "ab000001", 13)
+    assert act.suggest_names(deps, view_of(rec), rec) == ["Morning coffee", "Coffee at Lev", "A fourth"]
+    assert act.suggest_names(deps, view_of(rec), deps.records.get("ab000001")) == ["Morning coffee", "Coffee at Lev", "A fourth"]
+    assert len(model.calls) == 1
+    assert not re.search(r"\d+\.\d{3,}", model.calls[0]["content"])     # no coordinates reach the model
+
+
+def test_suggestions_fail_quietly(tmp_path):
+    deps, _ = make_deps(tmp_path, model=NamesModel(error=TimeoutError()))
+    rec, _ = trip_rec(deps, "ab000002", 13)
+    assert act.suggest_names(deps, view_of(rec), rec) == []

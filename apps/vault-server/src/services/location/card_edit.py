@@ -220,6 +220,11 @@ def _settle(action: str) -> Callable[[Tap], Done]:
             parts = [block_key(tap.part, tap.info)]
         if not _targets(rec, parts):
             raise Refused(409, NOTHING[action])
+        if action == "ok" and tap.part == "trip":
+            rec = _store_shown(tap)
+            blocks = rec.get("blocks") or {}
+            own = ["trip"] if blocks.get("trip") and not blocks["trip"].get("gone") else list(blocks)
+            parts = own + [k for k in rec.get("merged") or {} if k not in own]
         # ✓ on the whole trip confirms it, with or without a block of its own (a trip with legs has none).
         out = tap.rt.settle_parts(tap.trip_id, parts, action, confirm=tap.part == "trip" and action == "ok")
         if out.get("toast") == JOINED_TRIP:
@@ -227,6 +232,30 @@ def _settle(action: str) -> Callable[[Tap], Done]:
         return Done(toast=out.get("toast"), approvals=list(out.get("approvals") or []),
                     syncs=list(out.get("syncs") or []))
     return run
+
+
+def _store_shown(tap: Tap) -> dict[str, Any]:
+    """✓ All right approves what the card showed: each ★ stop's default and the built name.
+
+    Until then they are only drawn (trip activities, 2026-12-19). The view is the card at the
+    tap's version, under the trip's lock, so nothing stored differs from what was on screen.
+    Returns the record as it now is.
+    """
+    from src.services.location import pipeline
+    from src.services.location.activities import trip_activity
+
+    deps, view, rec = tap.rt.deps, tap.view, tap.rec
+    for p in view["parts"]:
+        if p["kind"] == "stop" and p.get("defaulted") and p.get("default"):
+            # The place goes with it only when the stop was at it, never a place merely nearby.
+            place = p.get("place") if p.get("place_how") == "at" else None
+            rec = pipeline.apply_answer(tap.trip_id, p["id"], p["default"], place, deps)["record"]
+    purpose = rec.get("purpose") or {}
+    if (view.get("source") not in ("answer", "user_block") and view.get("built")
+            and view["name"] == view["built"] and purpose.get("name") != view["built"]):
+        rec = pipeline.apply_answer(tap.trip_id, None, view["built"], None, deps, source="built",
+                                    activity=trip_activity(purpose))["record"]
+    return rec
 
 
 def _pause(tap: Tap) -> Done:
