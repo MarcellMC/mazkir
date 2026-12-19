@@ -162,14 +162,14 @@ def _start_fast_lane_shadow(body: MessageRequest):
 
 def get_fast_turn_deps(agent):
     """Module-level shim so tests can patch the services without importing src.main."""
-    from src.main import get_calendar, get_claude, get_events, get_memory, get_vault
+    from src.main import get_calendar, get_cards, get_claude, get_events, get_memory, get_vault
     from src.services.fast_lane.turn import FastDeps
     data = settings.events_data_path.parent
     deps = FastDeps(claude=get_claude(), run_tool=agent.run_tool, events=get_events(), vault=get_vault(),
                     memory=get_memory(), actions_dir=data / "actions", places_path=data / "places.json",
                     suggestions_path=data / "fast-lane-suggestions.json",
                     # Without it the parse runs with no skill catalog to pick a fallthrough skill from.
-                    skills_dir=settings.skills_dir)
+                    skills_dir=settings.skills_dir, cards=get_cards())
     return deps, get_calendar()
 
 

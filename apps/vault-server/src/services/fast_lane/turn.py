@@ -19,6 +19,7 @@ from typing import Any, Callable
 from opentelemetry import trace
 
 from src.logging_setup import emit_agent_turn
+from src.services.cards.index import CardIndex
 from src.services.fast_lane import act
 from src.services.fast_lane.actions import PlanInputs, PlannedLine, plan_turn
 from src.services.fast_lane.context import FastContext, complete_fast_context
@@ -46,6 +47,7 @@ class FastDeps:
     places_path: Path
     suggestions_path: Path
     skills_dir: Path | None          # the skill catalog the parse picks a fallthrough skill from; None: no catalog
+    cards: CardIndex | None = None   # the memory card index; None: blocks carry no card link
 
 
 @dataclass
@@ -223,7 +225,7 @@ def run_fast_turn(ctx: FastContext, deps: FastDeps, settings: ShadowSettings, *,
                 now=ctx.now, message_id=message_id, targets=targets, habits=habits,
                 candidates=_safe(lambda: day_blocks(deps.events, _candidate_days(resolutions, ctx.now)), []),
                 places=_safe(lambda: load_places(deps.places_path), []),
-                todos=list(ctx.todos),
+                todos=list(ctx.todos), cards=deps.cards,
             )
             lines = plan_turn(result, resolutions, inputs)
         except Exception as e:   # a bug in placing or planning; nothing has been written yet

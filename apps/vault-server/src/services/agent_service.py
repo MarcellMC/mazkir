@@ -1282,6 +1282,10 @@ class AgentService:
                             "photo_path": {"type": "string", "description": "Path to photo (optional)"},
                             "caption": {"type": "string", "description": "Photo caption (optional)"},
                             "wikilinks": {"type": "array", "items": {"type": "string"}, "description": "Wikilinks (optional)"},
+                            "card": {
+                                "type": "string",
+                                "description": "A memory card this block belongs to (its name or alias). Optional.",
+                            },
                             "proposed": {
                                 "type": "boolean",
                                 "description": (
@@ -1372,6 +1376,10 @@ class AgentService:
                                     "New activity — what the time is spent doing, e.g. walk, work, commute. "
                                     "Not the event's life category."
                                 ),
+                            },
+                            "card": {
+                                "type": ["string", "null"],
+                                "description": "A memory card this block belongs to (its name or alias). Optional. Send null to remove the link.",
                             },
                             "revert_fields": {
                                 "type": "array", "items": {"type": "string"},
@@ -3890,10 +3898,31 @@ class AgentService:
         except ValueError as exc:
             return err(ErrorCode.STATE_CONFLICT, str(exc))
 
+    def _event_card_link(self, params: dict) -> tuple[str | None, dict | None]:
+        """`(link, error)` for an event tool's `card` param.
+
+        With no card index the param is ignored. A name that resolves to no
+        single card is an error, since writing it would link the block to nothing.
+        """
+        name = params.get("card")
+        if self.cards is None or not name:
+            return None, None
+        from src.services.cards.facts import card_ref
+        link = card_ref(self.cards, name)
+        if link is None:
+            return None, err(
+                ErrorCode.PATH_NOT_FOUND,
+                f"no card named {name!r}; create it with create_card first",
+            )
+        return link, None
+
     def _tool_create_event(self, params: dict) -> dict:
         import datetime as dt
         if not self.events:
             return err(ErrorCode.EXTERNAL_FAILURE, "Events service not available")
+        card_link, card_error = self._event_card_link(params)
+        if card_error:
+            return card_error
         date = params.get("date", dt.date.today().isoformat())
 
         from src.services.interval import (
@@ -3928,6 +3957,9 @@ class AgentService:
         # The fast lane's hidden argument (spec §9.1, §7.5): the block's own
         # fields, and whether Google waits until the receipt has been shown.
         fast = params.get("_fast") or {}
+        fields = dict(fast.get("fields") or {})
+        if card_link:
+            fields["card"] = card_link
 
         # Extract HH:MM for GCal (strip date prefix if present)
         def _extract_hhmm(iso_time: str | None) -> str | None:
@@ -4055,7 +4087,7 @@ class AgentService:
                 source_ids=source_ids,
                 logical_id=logical_id,
                 proposed=proposed,
-                fields=fast.get("fields"),
+                fields=fields,
             )
             created.append(frag)
             items.append(frag["path"])
@@ -4116,6 +4148,10 @@ class AgentService:
             return err(ErrorCode.EXTERNAL_FAILURE, "Events service not available")
 
         from src.services.events_service import USER_SETTABLE_FIELDS
+
+        card_link, card_error = self._event_card_link(params)
+        if card_error:
+            return card_error
 
         resolved = self._resolve_reference(params)
         if not resolved["ok"]:
@@ -4266,6 +4302,12 @@ class AgentService:
                 updates[key] = value
         if fast.get("state") in ("approved", "dismissed"):
             updates["state"] = fast["state"]
+        # The tool's own `card` param wins over a fast-lane field; null unlinks.
+        if self.cards is not None and "card" in params:
+            if params["card"] is None:
+                updates["card"] = None
+            elif card_link:
+                updates["card"] = card_link
 
         # Every field the user names in an edit is a field they have now
         # claimed: without pinning, the next merge puts the source's value

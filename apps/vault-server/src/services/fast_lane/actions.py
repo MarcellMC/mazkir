@@ -16,6 +16,8 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
+from src.services.cards.facts import card_ref
+from src.services.cards.index import CardIndex
 from src.services.fast_lane.contract import ACTIVITY_TAGS, FAST_OPS, Clause, ParseResult
 from src.services.fast_lane.habits import match_habit
 from src.services.fast_lane.matching import instant, match_record
@@ -66,6 +68,7 @@ class PlanInputs:
     habits: list[dict] = field(default_factory=list)
     places: list[Place] = field(default_factory=list)
     todos: list[str] = field(default_factory=list)   # today's open todos; a scheduled one starts with its time
+    cards: CardIndex | None = None                   # memory cards: a block names the one it belongs to
 
 
 def _wire(moment: dt.datetime | None) -> str | None:
@@ -79,7 +82,7 @@ def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) ->
         "logical_date": p.logical_date.isoformat() if p.logical_date else None,
         "place_id": place.id if place else None,
         "place_text": c.place if c.place and place is None else None,
-        "project": c.project,
+        "card": card_ref(inputs.cards, c.project, c.name),   # the parsed project words stay input only
         "evidence": {"text": c.evidence, "message_id": inputs.message_id},
         "tags": list(c.tags) or None,   # #green is the owner's reserved tag, kept for his analysis
     }

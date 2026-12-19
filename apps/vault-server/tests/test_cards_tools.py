@@ -1,7 +1,7 @@
 """Card tools: read_card, create_card, update_card, delete_card (memory cards, step 1, task 4)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
@@ -221,3 +221,118 @@ def test_agent_tool_wrappers_run_end_to_end(vault, index, agent):
     assert read_back["data"]["fields"]["relation"] == "friend"
     assert agent.tools["update_card"]["handler"]({"name": "Dani", "fields": {"relation": "x"}})["ok"]
     assert agent.tools["delete_card"]["handler"]({"name": "Dani"})["ok"]
+
+
+# -- task 5: card links on ledger blocks, facts in read_card, ledger count in the preview --------
+
+def _real_events(tmp_path):
+    from src.services.events_service import EventsService
+    return EventsService(tmp_path / "events-data")
+
+
+def _agent_with_events(vault, index, store, events):
+    return AgentService(
+        claude=MagicMock(), vault=vault, memory=MagicMock(), calendar=None,
+        events=events, cards=index, card_store=store,
+    )
+
+
+def test_read_card_includes_facts(vault, index, tmp_path):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani"))
+    events = _real_events(tmp_path)
+    past = (TODAY - timedelta(days=2)).isoformat()
+    events.save_events(past, [{"id": "e1", "name": "Working", "start_time": f"{past}T10:00:00",
+                               "end_time": f"{past}T11:30:00", "source": "manual",
+                               "card": "[[Work with Dani]]"}])
+    vault.write_daily_note(TODAY.isoformat(), "- [ ] Email [[Work with Dani]]\n")
+
+    result = handlers.read_card(index, events, vault, {"name": "Work with Dani"}, TODAY)
+    facts = result["data"]["facts"]
+    assert facts == {"last_seen": past, "next_plans": [], "open_todos": ["Email [[Work with Dani]]"],
+                     "time_spent_30d_min": 90}
+
+
+def test_read_card_without_ledger_has_empty_facts(vault, index):
+    seed(vault, "people/Dani.md", person("Dani"))
+    facts = read(index, "Dani")["data"]["facts"]
+    assert facts == {"last_seen": None, "next_plans": [], "open_todos": [], "time_spent_30d_min": 0}
+
+
+def test_create_event_with_unknown_card_is_path_not_found(vault, index, store, tmp_path):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani"))
+    events = _real_events(tmp_path)
+    agent = _agent_with_events(vault, index, store, events)
+    date = TODAY.isoformat()
+    result = agent._tool_create_event({"name": "Working", "date": date, "start_time": f"{date}T10:00:00",
+                                       "end_time": f"{date}T11:00:00", "card": "Nonesuch"})
+    assert result["ok"] is False and result["error"]["code"] == "PATH_NOT_FOUND"
+    assert "no card named" in result["error"]["message"] and "create_card" in result["error"]["message"]
+    assert events.get_events(date) == []
+
+
+def test_create_event_stores_the_card_link_and_update_event_changes_and_clears_it(vault, index, store, tmp_path):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani", aliases=["Dani sessions"]))
+    seed(vault, "activities/Band.md", activity("Band"))
+    events = _real_events(tmp_path)
+    agent = _agent_with_events(vault, index, store, events)
+    date = TODAY.isoformat()
+
+    created = agent._tool_create_event({"name": "Working", "date": date, "start_time": f"{date}T10:00:00",
+                                        "end_time": f"{date}T11:00:00", "card": "dani sessions"})
+    assert created["ok"] is True
+    event_id = created["data"]["event_id"]
+    assert events.get_events(date)[0]["card"] == "[[Work with Dani]]"
+
+    moved = agent._tool_update_event({"event_id": event_id, "date": date, "card": "Band"})
+    assert moved["ok"] is True
+    assert events.get_events(date)[0]["card"] == "[[Band]]"
+
+    bad = agent._tool_update_event({"event_id": event_id, "date": date, "card": "Nonesuch"})
+    assert bad["error"]["code"] == "PATH_NOT_FOUND"
+    assert events.get_events(date)[0]["card"] == "[[Band]]"
+
+    cleared = agent._tool_update_event({"event_id": event_id, "date": date, "card": None})
+    assert cleared["ok"] is True
+    assert "card" not in events.get_events(date)[0]
+
+
+def test_event_card_param_is_ignored_without_a_card_index(vault, tmp_path):
+    events = _real_events(tmp_path)
+    agent = AgentService(claude=MagicMock(), vault=vault, memory=MagicMock(), calendar=None, events=events)
+    date = TODAY.isoformat()
+    created = agent._tool_create_event({"name": "Working", "date": date, "start_time": f"{date}T10:00:00",
+                                        "end_time": f"{date}T11:00:00", "card": "Anything"})
+    assert created["ok"] is True
+    assert "card" not in events.get_events(date)[0]
+    updated = agent._tool_update_event({"event_id": created["data"]["event_id"], "date": date, "card": "X"})
+    assert updated["ok"] is True
+
+
+def test_event_tool_schemas_offer_card(agent):
+    for tool in ("create_event", "update_event"):
+        prop = agent.tools[tool]["schema"]["input_schema"]["properties"]["card"]
+        assert prop["type"] == "string" or prop["type"] == ["string", "null"]
+
+
+def test_delete_preview_counts_ledger_blocks(vault, index, store, tmp_path):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani"))
+    seed(vault, "activities/Rehearsal.md", activity("Rehearsal", belongs_to="[[Work with Dani]]"))
+    events = _real_events(tmp_path)
+    date = TODAY.isoformat()
+    events.save_events(date, [
+        {"id": "a", "name": "x", "start_time": f"{date}T10:00:00", "end_time": f"{date}T11:00:00",
+         "source": "manual", "card": "[[Work with Dani]]"},
+        {"id": "b", "name": "y", "start_time": f"{date}T12:00:00", "end_time": f"{date}T13:00:00",
+         "source": "manual", "card": "[[Work with Dani]]"},
+    ])
+    agent = _agent_with_events(vault, index, store, events)
+    ctx = {"vault": vault, "events": events, "cards": index}
+    for context in (agent, ctx):
+        text = render_preview("delete_card", {"name": "Work with Dani"}, context)
+        assert "Still linked from: 2 ledger blocks, Rehearsal. Those links will point at nothing; " \
+               "retiring keeps them working." in text
+    # only blocks: no card list
+    seed(vault, "activities/Solo.md", activity("Solo"))
+    events.save_events(date, [{"id": "c", "name": "z", "start_time": f"{date}T10:00:00",
+                               "end_time": f"{date}T11:00:00", "source": "manual", "card": "[[Solo]]"}])
+    assert "Still linked from: 1 ledger block. " in render_preview("delete_card", {"name": "Solo"}, ctx)

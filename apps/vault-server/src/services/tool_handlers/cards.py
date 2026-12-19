@@ -7,9 +7,11 @@ AgentService delegates by binding the index / store as the first argument.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from typing import Any
 
+from src.services.cards.facts import card_facts, linked_block_count
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore, CardWriteError
 from src.services.tool_response import ErrorCode, err, ok
@@ -73,6 +75,7 @@ def read_card(index: CardIndex, events: Any, vault: Any, params: dict, today: dt
         "belongs_to": parent,
         "belonging": [c.name for c in index.belonging_to(card.name) if c.status != "retired"],
         "linked_from": [{"field": f, "name": c.name} for f, c in index.linked_from(card.name)],
+        "facts": _json_safe(dataclasses.asdict(card_facts(card, index, events, vault, today))),
     }
     return ok(data)
 
@@ -139,9 +142,23 @@ def preview_delete_card(params: dict, ctx: Any) -> str:
         return f"Would delete card: **{name}**"
     text = f"Would delete card: **{card.name}** ({card.category})"
     linking = list(dict.fromkeys(c.name for _field, c in index.linked_from(card.name)))
-    if linking:
+    blocks = _ledger_block_count(card, index, ctx)
+    sources = []
+    if blocks:
+        sources.append(f"{blocks} ledger block{'' if blocks == 1 else 's'}")
+    sources.extend(linking)
+    if sources:
         text += (
-            f"\nStill linked from: {', '.join(linking)}. "
+            f"\nStill linked from: {', '.join(sources)}. "
             "Those links will point at nothing; retiring keeps them working."
         )
     return text
+
+
+def _ledger_block_count(card: Any, index: CardIndex, ctx: Any) -> int:
+    """Ledger blocks linking to the card, from the same window `card_facts` scans."""
+    get = ctx.get if isinstance(ctx, dict) else lambda key, default=None: getattr(ctx, key, default)
+    events, vault = get("events"), get("vault")
+    tz = getattr(vault, "tz", None)
+    today = dt.datetime.now(tz).date() if tz is not None else dt.date.today()
+    return linked_block_count(card, index, events, today)

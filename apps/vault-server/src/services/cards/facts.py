@@ -1,0 +1,169 @@
+"""A card's link from the ledger, and the facts derived from it.
+
+A ledger block carries `card: "[[Name]]"`. Nothing about the card is copied onto
+the block: last seen, next plans, time spent and open todos are read from the
+ledger and the daily notes when asked, so they cannot go stale (spec §4).
+Pure reads: nothing here writes, and a missing events file or note is skipped.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator
+
+from src.services.cards.index import CardIndex
+from src.services.cards.model import Card, name_key, wikilink_targets
+from src.services.daily_tasks import parse_all_todos
+from src.services.events_service import is_complete
+
+logger = logging.getLogger(__name__)
+
+WINDOW_DAYS = 60          # the ledger is read this far back and this far ahead
+SPENT_DAYS = 30
+TODO_NOTES = 14
+MAX_PLANS = 5
+MAX_TODOS = 5
+_WIKILINK = re.compile(r"\[\[(.*?)\]\]")
+
+
+@dataclass(frozen=True)
+class CardFacts:
+    last_seen: str | None
+    next_plans: tuple[str, ...]
+    open_todos: tuple[str, ...]
+    time_spent_30d_min: int
+
+
+def card_ref(index: CardIndex | None, *names: str | None) -> str | None:
+    """`[[<card name>]]` for the first name that resolves to exactly one card, else None."""
+    if index is None:
+        return None
+    for name in names:
+        if not name or not str(name).strip():
+            continue
+        card = index.get(str(name))
+        if card is not None:
+            return f"[[{card.name}]]"
+    return None
+
+
+def block_card(index: CardIndex | None, block: dict) -> Card | None:
+    """The card a block's `card` link points at, by name or alias, so a renamed card still owns it."""
+    if index is None:
+        return None
+    for target in wikilink_targets(block.get("card")):
+        card = index.get(target)
+        if card is not None:
+            return card
+    return None
+
+
+def _owner_lookup(index: CardIndex) -> Callable[[dict], Card | None]:
+    """`block_card` with each distinct link text resolved once: a scan reads hundreds of blocks."""
+    seen: dict[str, Card | None] = {}
+
+    def owner(block: dict) -> Card | None:
+        for target in wikilink_targets(block.get("card")):
+            if target not in seen:
+                seen[target] = index.get(target)
+            if seen[target] is not None:
+                return seen[target]
+        return None
+
+    return owner
+
+
+def _day_blocks(events: Any, day: dt.date) -> list[dict]:
+    try:
+        blocks = events.get_events(day.isoformat())
+    except Exception:
+        logger.warning("could not read events for %s", day, exc_info=True)
+        return []
+    return [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+
+
+def _linked_blocks(card: Card, index: CardIndex, events: Any, today: dt.date) -> Iterator[tuple[dt.date, dict]]:
+    """Blocks on the days within the window whose link resolves to `card`."""
+    if events is None:
+        return
+    owner = _owner_lookup(index)
+    for offset in range(-WINDOW_DAYS, WINDOW_DAYS + 1):
+        day = today + dt.timedelta(days=offset)
+        for block in _day_blocks(events, day):
+            found = owner(block)
+            if found is not None and found.path == card.path:
+                yield day, block
+
+
+def linked_block_count(card: Card, index: CardIndex, events: Any, today: dt.date) -> int:
+    """How many ledger blocks in the window link to the card, whatever their state."""
+    return sum(1 for _ in _linked_blocks(card, index, events, today))
+
+
+def _is_plan(block: dict) -> bool:
+    return block.get("intent") == "plan" or block.get("proposed") is True
+
+
+def _unsure(block: dict) -> bool:
+    return any("unsure" in str(block.get(k) or "").casefold() for k in ("name", "note"))
+
+
+def _minutes(block: dict) -> int:
+    try:
+        start = dt.datetime.fromisoformat(str(block["start_time"])).replace(tzinfo=None)
+        end = dt.datetime.fromisoformat(str(block["end_time"])).replace(tzinfo=None)
+    except (KeyError, ValueError):
+        return 0
+    return max(0, int((end - start).total_seconds() // 60))
+
+
+def _open_todos(card: Card, vault: Any, today: dt.date) -> tuple[str, ...]:
+    if vault is None:
+        return ()
+    keys = {name_key(t) for t in (card.name, *card.aliases)}
+    found: list[str] = []
+    for back in range(TODO_NOTES):
+        day = (today - dt.timedelta(days=back)).isoformat()
+        try:
+            body = vault.read_daily_note(day).get("content") or ""
+        except Exception:
+            logger.warning("could not read the daily note for %s", day, exc_info=True)
+            continue
+        for todo in parse_all_todos(body):
+            if todo.state != "unchecked":
+                continue
+            links = {name_key(t) for m in _WIKILINK.finditer(todo.text) for t in wikilink_targets(m.group(0))}
+            if links & keys:
+                found.append(todo.text)
+                if len(found) == MAX_TODOS:
+                    return tuple(found)
+    return tuple(found)
+
+
+def card_facts(card: Card, index: CardIndex, events: Any, vault: Any, today: dt.date) -> CardFacts:
+    last_seen: dt.date | None = None
+    plans: dict[dt.date, bool] = {}     # date -> any block that day says "unsure"
+    spent = 0
+    spent_from = today - dt.timedelta(days=SPENT_DAYS - 1)
+    for day, block in _linked_blocks(card, index, events, today):
+        if block.get("state") == "dismissed":
+            continue
+        plan = _is_plan(block)
+        if day <= today and not plan and (last_seen is None or day > last_seen):
+            last_seen = day
+        if day >= today and plan:
+            plans[day] = plans.get(day, False) or _unsure(block)
+        if spent_from <= day <= today and not plan and is_complete(block):
+            spent += _minutes(block)
+    next_plans = tuple(
+        day.isoformat() + (" (unsure)" if plans[day] else "")
+        for day in sorted(plans)[:MAX_PLANS]
+    )
+    return CardFacts(
+        last_seen=last_seen.isoformat() if last_seen else None,
+        next_plans=next_plans,
+        open_todos=_open_todos(card, vault, today),
+        time_spent_30d_min=spent,
+    )
