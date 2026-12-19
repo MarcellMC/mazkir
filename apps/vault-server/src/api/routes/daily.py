@@ -10,7 +10,7 @@ from src.config import settings
 from src.services.daily_tasks import parse_all_todos, is_todo_line
 from src.services.habit_completion import is_complete_today
 from src.services.day_coverage import MINUTES_PER_DAY, day_coverage, minutes_into_day
-from src.services.approval import resolve_state
+from src.services.approval import ONGOING_MAX_HOURS, resolve_state
 from src.services.gap_proposals import HISTORY_DAYS, propose_for_gap
 
 router = APIRouter(prefix="/daily", tags=["daily"], dependencies=[Depends(verify_api_key)])
@@ -269,9 +269,6 @@ def _build_incomplete(events: list[dict], date: str) -> list[DailyIncomplete]:
             source=e.get("source") or "",
         ))
     return out
-
-
-ONGOING_MAX_HOURS = 12
 
 
 def _with_ongoing(events: list[dict], previous_day: list[dict], target: str, now: datetime) -> list[dict]:

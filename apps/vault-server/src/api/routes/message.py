@@ -32,9 +32,20 @@ class AttachmentModel(BaseModel):
     title: str | None = None
 
 
+class GapModel(BaseModel):
+    """The interval a gap question asked about, as full local timestamps."""
+    start: str
+    end: str
+
+
 class ReplyContextModel(BaseModel):
     text: str
     from_role: str = Field(alias="from")  # "user" | "assistant"
+    # Set when the message answered is the bot's own "… is unaccounted — what
+    # was it?". The question's text names the interval, and the agent still
+    # re-derived the date from it and filed a 04:35 sleep on the wrong day
+    # (2026-12-18); these are the timestamps to use as they are.
+    gap: GapModel | None = None
 
     model_config = {"populate_by_name": True}
 
