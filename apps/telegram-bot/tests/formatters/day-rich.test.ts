@@ -2,6 +2,7 @@ import type { DailyResponse, DailyBlock, DailyGap } from "@mazkir/shared-types";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { buildDayRich } from "../../src/formatters/day-rich.js";
 import { plain } from "../helpers/plain.js";
+import { userText } from "../../src/formatters/telegram.js";
 
 const base = {
   date: "2026-08-29",
@@ -887,7 +888,8 @@ describe("the later half of a block split at midnight (2026-12-18)", () => {
                          source: "manual", state: "approved", continues_from: "23:00" })],
     }));
 
-    expect(out).toContain("Sleep (from 23:00)");
+    // The marker sits outside the title's direction isolate (`userText`).
+    expect(out).toContain(`${userText("Sleep")} (from 23:00)`);
     expect(out).toContain("00:00–04:35");
   });
 

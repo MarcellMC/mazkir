@@ -96,6 +96,7 @@ async def _settle_proposal(event: dict, date_str: str) -> dict:
     sync never blocks the approval; it is reported, as `create_event` does.
     """
     from src.main import get_calendar, get_vault
+    from src.services.approval import is_open
     from src.services.daily_schedule import append_schedule_entry
     from src.services.events_service import is_complete
     from src.services.interval import crosses_midnight
@@ -105,6 +106,10 @@ async def _settle_proposal(event: dict, date_str: str) -> dict:
 
     if not start:
         sync = {"ok": False, "attempted": False, "reason": "no_start_time"}
+    elif is_open(event):
+        # Begun with no end: Google's made-up end would merge back as when it
+        # finished (`approval.is_open`). Closing it syncs it.
+        sync = {"ok": False, "attempted": False, "reason": "open"}
     elif is_complete(event) and crosses_midnight(start, end):
         sync = {"ok": False, "attempted": False, "reason": "crosses_midnight"}
     elif not calendar or not getattr(calendar, "is_initialized", False):

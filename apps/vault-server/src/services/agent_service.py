@@ -1155,7 +1155,10 @@ class AgentService:
                         "List a day's events exactly as /day shows them — calendar, "
                         "timeline, timed checkboxes and scheduled habits, merged. "
                         "Each row carries `complete`: false means the block is missing "
-                        "a start or an end time. Reaches the calendar, so it is not free. "
+                        "a start or an end time; `ongoing: true` means it has begun and "
+                        "has no end yet — the block a \"done at …\" closes, with "
+                        "update_event. A block still going on from yesterday is listed "
+                        "too, under its own `date`. Reaches the calendar, so it is not free. "
                         "For a trip's stops and times, call get_trip."
                     ),
                     "input_schema": {
@@ -1219,6 +1222,12 @@ class AgentService:
                         "the ledger keeps one row per calendar day: say that, since /day "
                         "shows one day at a time and the later half starts at 00:00 — "
                         "left unsaid, that reads as a start time Mazkir lost. "
+                        "A complete block also comes back with `duration_minutes`: read "
+                        "it before you describe the block — a sleep of 2011 minutes is "
+                        "a wrong date, not a long night. A block with a start and no "
+                        "end that has already begun is open: it is not sent to Google "
+                        "(`calendar_sync.reason: \"open\"`) until update_event gives it "
+                        "an end. "
                         + _HABIT_TICK_NOTE
                     ),
                     "input_schema": {
@@ -1235,7 +1244,17 @@ class AgentService:
                                     "log tonight's sleep instead of last night's."
                                 ),
                             },
-                            "start_time": {"type": "string", "description": "Start time ISO or HH:MM"},
+                            "start_time": {
+                                "type": "string",
+                                "description": (
+                                    "Start time ISO or HH:MM. The date in a full timestamp "
+                                    "is the calendar date the clock showed, never the night "
+                                    "it belongs to: a sleep that began at 04:35 after a "
+                                    "night out on the 17th starts 2026-12-18T04:35. When "
+                                    "the message answers a question that named the times "
+                                    "(an unaccounted interval), use those timestamps as given."
+                                ),
+                            },
                             "end_time": {"type": "string", "description": "End time ISO or HH:MM"},
                             "duration_minutes": {
                                 "type": "integer",
@@ -2434,6 +2453,17 @@ class AgentService:
         if reply_to:
             from_role = reply_to.get("from", "user")
             text_parts.append(f'[Replying to {from_role}: "{reply_to["text"]}"]')
+            gap = reply_to.get("gap")
+            if gap and gap.get("start") and gap.get("end"):
+                # The bot's own gap question, with its interval as data. The
+                # question's words already named the date, and on 2026-12-18
+                # the agent still moved a 04:35 start to the day before.
+                text_parts.append(
+                    f"[That question was about the unaccounted interval "
+                    f"start_time={gap['start']} end_time={gap['end']}. Unless this "
+                    f"message gives other times, log exactly these: they already "
+                    f"carry the right calendar date, so do not re-derive it.]"
+                )
 
         if forwarded_from:
             text_parts.append(
@@ -3479,6 +3509,7 @@ class AgentService:
 
     def _tool_list_events(self, params: dict) -> dict:
         import datetime as dt
+        from src.services.approval import still_running
         from src.services.events_service import is_complete
 
         date = params.get("date", dt.date.today().isoformat())
@@ -3505,6 +3536,37 @@ class AgentService:
             if e.get("trip"):
                 # A trip block: set_trip_purpose names it, by this id.
                 summary[-1]["trip"] = e["trip"]
+            if still_running(e):
+                summary[-1]["ongoing"] = True
+
+        # A block opened yesterday and still going on is part of today, as
+        # `/day` draws it (`_with_ongoing`) — but its row lives in yesterday's
+        # file, so a list of today alone never showed it. "01:50 end of Mazkir
+        # #dev session", said at 01:52, found nothing open, and became a
+        # second block with only an end (2026-12-19). Listed under its own
+        # date, which is where update_event will find it.
+        try:
+            previous = (dt.date.fromisoformat(date) - dt.timedelta(days=1)).isoformat()
+            for e in self.events.get_events(previous):
+                if still_running(e):
+                    summary.append({
+                        "id": e["id"],
+                        "date": previous,
+                        "name": e["name"],
+                        "type": e.get("type", "unknown"),
+                        "start_time": e.get("start_time"),
+                        "end_time": None,
+                        "location": e.get("location"),
+                        "activity": e.get("activity"),
+                        "complete": False,
+                        "ongoing": True,
+                        "logical_id": e.get("logical_id"),
+                        "photo_count": len(e.get("photos", [])),
+                        "source": e.get("source"),
+                    })
+        except Exception:
+            logger.warning("list_events: reading the day before %s failed", date, exc_info=True)
+
         result = {"events": summary, "date": date}
         if degraded:
             result["degraded"] = True
@@ -3788,6 +3850,7 @@ class AgentService:
             return err(ErrorCode.EXTERNAL_FAILURE, "Events service not available")
         date = params.get("date", dt.date.today().isoformat())
 
+        from src.services.approval import is_open as _is_open
         from src.services.interval import (
             crosses_midnight, derive_interval, split_at_midnight,
         )
@@ -3854,6 +3917,12 @@ class AgentService:
             # start + default_event_duration, so this guard was refusing a
             # call that would have worked.
             calendar_sync = {"ok": False, "attempted": False, "reason": "no_start_time"}
+        elif _is_open({"start_time": start_time, "end_time": end_time}):
+            # Begun and not ended: "starting Mazkir #dev". The reminder above
+            # also has no end, but lies ahead; this one is happening now, and
+            # Google's made-up end would merge back as when it finished.
+            # `update_event` syncs it once it is closed (`approval.is_open`).
+            calendar_sync = {"ok": False, "attempted": False, "reason": "open"}
         elif proposed:
             # A suggestion the user has not accepted must not raise alerts on
             # their phone, and a dismissed one must not linger in Google.
@@ -3964,11 +4033,15 @@ class AgentService:
         result["complete"] = complete
         # The interval as it was actually stored, so the reply quotes the
         # day's record rather than the times the call meant to write. Without
-        # these the result named no timestamp at all, and "logged your sleep
-        # until 04:35" was the agent repeating its own intent — which is how
-        # a correctly stored night came back as a bug report (2026-12-18).
+        # these the result named no timestamp at all: on 2026-12-18 the agent
+        # stored a Sleep from 12-17 04:35 to 12-18 14:06 — a wrong date on the
+        # start — and replied "a solid ~9.5 hours", with nothing in front of
+        # it to say otherwise. The length is the number that gives that away.
         result["start_time"] = rows[0]["start_time"]
         result["end_time"] = rows[-1]["end_time"]
+        if complete:
+            from src.services.interval import minutes_between
+            result["duration_minutes"] = minutes_between(start_time, end_time)
         if len(created) > 1:
             # `fragments` stays a list of ids: the habit hook picks the last
             # one to tick, and the location writer turns them into refs.
@@ -4105,6 +4178,20 @@ class AgentService:
             updates["start_time"] = _normalize_time(params["start_time"])
         if "end_time" in params:
             updates["end_time"] = _normalize_time(params["end_time"])
+        # A time is checked before it is stored, as create_event's are
+        # (`derive_interval`). On 2026-12-20 the agent passed end_time "null"
+        # to take back an end it had set, and the old five-character rule
+        # anchored it into "2026-12-19Tnull:00" — stored, pinned in user_set,
+        # and unreadable by everything after.
+        from src.services.interval import is_readable_time
+        for field in ("start_time", "end_time"):
+            value = updates.get(field)
+            if value and not is_readable_time(value):
+                return err(
+                    ErrorCode.SCHEMA_INVALID,
+                    f"{field} {params[field]!r} is not a time that can be read. "
+                    "Use a 24-hour HH:MM, or a full YYYY-MM-DDTHH:MM.",
+                )
         if "location" in params:
             updates["location"] = params["location"]
         # `category` is the pre-rename name for this field; accept it for one

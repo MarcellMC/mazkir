@@ -658,9 +658,12 @@ class TestEventTools:
         events_mock.get_events.return_value = [
             {"id": "evt_abc", "name": "Lunch", "start_time": "12:00", "photos": []},
         ]
-        result = agent._tool_list_events({})
+        result = agent._tool_list_events({"date": "2026-03-04"})
         assert len(result["data"]["events"]) == 1
-        events_mock.get_events.assert_called_once()
+        # The day asked for, then the day before for anything still going on
+        # from it (2026-12-19).
+        assert [c.args[0] for c in events_mock.get_events.call_args_list] == [
+            "2026-03-04", "2026-03-03"]
 
     def test_create_event_calls_service(self, agent, mock_services):
         events_mock = mock_services[4]
@@ -1033,6 +1036,9 @@ class TestEventTools:
         events_mock = mock_services[4]
         events_mock.update_event.return_value = {"updated": True, "event_id": "evt_abc"}
         events_mock._file_path.return_value = "data/events/2026-03-04.json"
+        # A real date to anchor "13:00" to: a bare mock here made the time
+        # "<MagicMock…>T13:00:00", which update_event now refuses as unreadable.
+        events_mock.resolve_event_date.return_value = "2026-03-04"
 
         result = agent._tool_update_event({
             "event_id": "evt_abc",
@@ -3153,18 +3159,20 @@ class TestUpdateEventCalendarSync:
         agent.calendar.update_event.assert_not_awaited()
         assert result["data"]["calendar_sync"]["reason"] == "not_in_mazkir_calendar"
 
-    def test_a_block_with_a_start_but_no_end_is_synced(self, agent, mock_services):
-        """Deliberately inverted on 2026-09-12.
+    def test_a_reminder_with_a_start_but_no_end_is_synced(self, agent, mock_services):
+        """Deliberately inverted on 2026-09-12, and narrowed on 2026-12-20.
 
         This used to assert that a start-without-end block was NOT synced.
         That is the shape of every reminder — "give Matia the pill at 22:00"
         has no end — and refusing to sync it is why two reminders asked for
         on 2026-09-11 never reached Google while the agent reported success.
         `_build_event` defaults a missing end to start + the default span, so
-        there was never anything Google could not accept.
+        there was never anything Google could not accept. A reminder lies
+        ahead; one that has already begun is open, and waits (next test).
         """
         from unittest.mock import AsyncMock
-        self._wire(mock_services, self._stored(end_time=None, source_ids={}))
+        self._wire(mock_services, self._stored(
+            start_time="2999-09-08T10:00:00", end_time=None, source_ids={}))
         agent.calendar.is_initialized = True
         agent.calendar.create_event = AsyncMock(return_value="gcal_new")
 
@@ -3178,6 +3186,24 @@ class TestUpdateEventCalendarSync:
         kwargs = agent.calendar.create_event.await_args.kwargs
         assert kwargs["end_time"] is None
         assert kwargs["start_time"] == "10:00"
+
+    def test_an_open_block_waits_for_its_end(self, agent, mock_services):
+        """Begun, no end: "starting Mazkir #dev" at 23:00 (2026-12-18).
+
+        Synced, it got Google's made-up 30-minute end, the next merge read
+        23:30 back as when it finished, and "01:50 end of Mazkir #dev" had
+        nothing open to close.
+        """
+        from unittest.mock import AsyncMock
+        self._wire(mock_services, self._stored(end_time=None, source_ids={}))
+        agent.calendar.is_initialized = True
+        agent.calendar.create_event = AsyncMock(return_value="gcal_new")
+
+        result = agent._tool_update_event({"event_id": "evt_1", "name": "X"})
+
+        agent.calendar.create_event.assert_not_awaited()
+        assert result["data"]["calendar_sync"] == {
+            "ok": False, "attempted": False, "reason": "open"}
 
     def test_a_block_with_no_start_is_still_not_synced(self, agent, mock_services):
         """The narrowing has to stop somewhere: an event known only by when

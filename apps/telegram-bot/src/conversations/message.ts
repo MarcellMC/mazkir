@@ -20,6 +20,7 @@ import { buildReceiptRich } from "../formatters/receipt-rich.js";
 import { showTripAfterTypedAnswer } from "../callbacks/trip-card.js";
 import { logger } from "../logger.js";
 import { repliedToBlock, repliedToText } from "../bot-utils/rich-text.js";
+import { parseGapQuestion } from "../bot-utils/gap-question.js";
 import { buildConfirmationKeyboard } from "../keyboards/confirmation.js";
 import {
   getPendingConfirmation,
@@ -117,6 +118,11 @@ export function buildMessagePayload(msg: Message, chatId: number) {
       replyToSource = "open_question";
     }
   }
+
+  // A gap question names its interval in words, and the agent re-derived the
+  // date from them anyway (2026-12-18). Send it as data too.
+  const gap = reply_to && reply_to.from === "assistant" ? parseGapQuestion(reply_to.text) : null;
+  if (reply_to && gap) reply_to = { ...reply_to, gap };
 
   // An unsaved nudge on the block-edit pad rides along, so "nudge, then type"
   // is one edit of both the times and the activity (trips spec §6.4).

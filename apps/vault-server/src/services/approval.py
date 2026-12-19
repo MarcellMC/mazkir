@@ -70,6 +70,42 @@ def has_begun(event: dict[str, Any], now: dt.datetime) -> bool:
     return moment.replace(tzinfo=None) <= now.replace(tzinfo=None)
 
 
+# How long an open block counts as still going on. Older, it is more likely an
+# end that was never given, and `/day` lists it under "Needs a time" instead.
+ONGOING_MAX_HOURS = 12
+
+
+def is_open(event: dict[str, Any], now: dt.datetime | None = None) -> bool:
+    """Started and not yet ended: "starting Mazkir #dev" at 23:00, said at 23:00.
+
+    Distinct from a reminder, which also has a start and no end but lies
+    ahead. Google needs an end, so an open block sent there gets a made-up
+    one (`default_event_duration`), and the next merge reads it back as when
+    the block ended — the open block silently closes itself half an hour in,
+    and the "done at 01:50" meant for it has nothing open to land on
+    (2026-12-18 23:00, 2026-12-19 19:30). So an open block reaches Google
+    when it is closed, not before.
+    """
+    if not event.get("start_time") or event.get("end_time"):
+        return False
+    return has_begun(event, now or _local_now())
+
+
+def still_running(event: dict[str, Any], now: dt.datetime | None = None) -> bool:
+    """Open, and begun within `ONGOING_MAX_HOURS`: `/day` draws it up to now.
+
+    Dismissed blocks are excluded, as `/day` excludes them.
+    """
+    now = now or _local_now()
+    if not is_open(event, now) or resolve_state(event, now) == "dismissed":
+        return False
+    try:
+        start = dt.datetime.fromisoformat(str(event["start_time"])).replace(tzinfo=None)
+    except ValueError:
+        return False
+    return now.replace(tzinfo=None) - start <= dt.timedelta(hours=ONGOING_MAX_HOURS)
+
+
 def _local_now() -> dt.datetime:
     return dt.datetime.now(ZoneInfo(settings.vault_timezone)).replace(tzinfo=None)
 

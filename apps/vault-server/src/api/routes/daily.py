@@ -10,7 +10,7 @@ from src.config import settings
 from src.services.daily_tasks import parse_all_todos, is_todo_line
 from src.services.habit_completion import is_complete_today
 from src.services.day_coverage import MINUTES_PER_DAY, day_coverage, minutes_into_day
-from src.services.approval import resolve_state
+from src.services.approval import ONGOING_MAX_HOURS, resolve_state
 from src.services.gap_proposals import HISTORY_DAYS, propose_for_gap
 
 router = APIRouter(prefix="/daily", tags=["daily"], dependencies=[Depends(verify_api_key)])
@@ -275,7 +275,6 @@ def _build_incomplete(events: list[dict], date: str) -> list[DailyIncomplete]:
     return out
 
 
-ONGOING_MAX_HOURS = 12
 
 
 def _with_ongoing(events: list[dict], previous_day: list[dict], target: str, now: datetime) -> list[dict]:
@@ -314,9 +313,11 @@ def _with_continuations(events: list[dict], previous_day: list[dict]) -> list[di
     `create_event` stores a cross-midnight span as one row per calendar day
     sharing a `logical_id`, so a night's sleep is 23:00–23:59 under the first
     date and 00:00–04:35 under the second. `/day` reads one date's file, which
-    makes that second row read as a block that really started at midnight —
-    "you said 04:35, /day shows 00:00" (2026-12-18). The stored times are
-    right; what was missing was any sign that the row is a continuation.
+    makes that second row read as a block that really started at midnight.
+    The stored times are right; what was missing was any sign that the row
+    is a continuation. (The 2026-12-18 "you said 04:35, /day shows 00:00"
+    was a start stored on the wrong day, which this marker now shows too:
+    "Sleep (from 04:35)" on a row beginning 00:00.)
 
     The marker is the *previous* fragment's start, since that is the one this
     day's file cannot show. A span running over three days gives the middle

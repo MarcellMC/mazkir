@@ -60,6 +60,20 @@ def _parse(value: str) -> dt.datetime:
     return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
+def is_readable_time(value: str) -> bool:
+    """Whether `value` is a timestamp this module can work with."""
+    try:
+        _parse(value)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def minutes_between(start: str, end: str) -> int:
+    """Whole minutes from `start` to `end`, wall clock, as `derive_interval` counts them."""
+    return int((_parse(end) - _parse(start)).total_seconds() // 60)
+
+
 def _fmt(value: dt.datetime) -> str:
     return value.strftime(_FMT)
 
@@ -90,11 +104,7 @@ def derive_interval(
     # Rejecting is right here: this is the user's own words being validated,
     # and a named refusal is something the agent can act on.
     for label, value in (("start_time", start_iso), ("end_time", end_iso)):
-        if value is None:
-            continue
-        try:
-            _parse(value)
-        except (ValueError, TypeError):
+        if value is not None and not is_readable_time(value):
             return {
                 "ok": False,
                 "error": (

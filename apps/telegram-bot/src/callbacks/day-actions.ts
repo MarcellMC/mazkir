@@ -12,6 +12,7 @@ import {
   stripSuppressedProposals,
 } from "../state/dismissed-proposals.js";
 import { noteOpenQuestion } from "../state/open-question.js";
+import { gapQuestion } from "../bot-utils/gap-question.js";
 import { clearNudgeDraft, noteNudgeDraft } from "../state/nudge-draft.js";
 import { inSandbox, refreshSandboxData, sandboxRefreshBusy } from "../bot-utils/sandbox-refresh.js";
 
@@ -202,8 +203,7 @@ dayActionHandlers.callbackQuery(/^prop:edit:([^:]+):(\d+):(\d+)$/, async (ctx) =
     // one reply can finish it.
     if (String(err).includes("422")) {
       await ctx.answerCallbackQuery();
-      const question =
-        `${hhmm(start)}–${hhmm(end)} on ${date} is unaccounted — what was it?`;
+      const question = gapQuestion(date, hhmm(start), hhmm(end));
       await ctx.reply(question);
       noteOpenQuestion(ctx.chat!.id, question);
       return;
@@ -225,7 +225,7 @@ dayActionHandlers.callbackQuery(/^gap:fill:([^:]+):(\d+):(\d+)$/, async (ctx) =>
   // left the agent still needing the activity — a three-turn round trip for
   // one block, seen on 2026-09-12.
   const question =
-    `${hhmm(start)}–${hhmm(end)} on ${date} is unaccounted — what was it? ` +
+    `${gapQuestion(date, hhmm(start), hhmm(end))} ` +
     `Just the activity is enough, or say different times to change them.`;
   await ctx.reply(question);
   // Armed *after* the send, like day.ts does for the selected date: the

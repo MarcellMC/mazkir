@@ -1,10 +1,12 @@
 """A sleep logged across midnight, end to end (2026-12-18).
 
 Reported as "you said it was logged at 04:35, but in /day I see 00:00". The
-ledger was right: a cross-midnight span is stored as one row per calendar day
-(Ship 4), so a night's sleep is 23:00–23:59 under the first date and
-00:00–04:35 under the second. Three things made that read as lost data, and
-each is pinned here:
+cause of that report was a wrong date on the start (the agent stored a Sleep
+from 2026-12-17 04:35 to 12-18 14:06; see `test_open_blocks_and_gaps.py`).
+These tests pin what made a split block hard to read even when it is right:
+a cross-midnight span is stored as one row per calendar day (Ship 4), so a
+night's sleep is 23:00–23:59 under the first date and 00:00–04:35 under the
+second, and
 
   * `create_event` returned no timestamp at all, so the reply quoted the times
     the call *meant* to write rather than the ones stored, and never mentioned
