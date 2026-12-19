@@ -26,6 +26,7 @@ from src.services.hooks.habit_hook import habit_hook as _habit_hook
 from src.services.memory_service import MemoryService
 from src.services.preview import register_preview_fn, render_preview
 from src.services.skill_executor import LoopOutcome, SkillExecutor
+from src.services.tool_handlers.cards import preview_delete_card as _preview_delete_card
 from src.services.tool_handlers.coding_handoff import (
     SESSION_CHOICES as _SESSION_CHOICES,
     preview_coding_session as _preview_coding_session,
@@ -56,6 +57,7 @@ _TOOL_STAGES = {
     "list_tasks": "Checking your tasks…", "list_habits": "Checking your habits…",
     "list_goals": "Checking your goals…", "get_tokens": "Counting tokens…",
     "create_event": "Writing…", "update_event": "Writing…", "delete_event": "Writing…",
+    "read_card": "Reading a card…", "create_card": "Writing…", "update_card": "Writing…",
 }
 
 # Canonical task-priority scale (matches memory/AGENTS.md and the Telegram UI):
@@ -167,6 +169,7 @@ def _register_destructive_previews() -> None:
         return line
 
     register_preview_fn("delete_event", _preview_delete_event)
+    register_preview_fn("delete_card", _preview_delete_card)
     register_preview_fn("delete_task", _preview_delete_task)
     register_preview_fn("archive_task", _preview_archive_task)
     register_preview_fn("delete_habit", _preview_delete_habit)
@@ -267,6 +270,8 @@ class AgentService:
         *,
         skill_registry: Any = None,
         router: Any = None,
+        cards: Any = None,
+        card_store: Any = None,
     ):
         self.claude = claude
         self.vault = vault
@@ -278,6 +283,9 @@ class AgentService:
         self._current_chat_id: int | None = None
         self.skill_registry = skill_registry
         self.router = router
+        # Memory cards: the four card tools exist only when an index is given.
+        self.cards = cards
+        self.card_store = card_store
         self.max_iterations = 10
         self.pending_confirmations: dict[str, PendingAction] = {}
         # Transient: set during a streaming handle_message turn, cleared in finally.
@@ -943,7 +951,11 @@ class AgentService:
             "save_knowledge": {
                 "schema": {
                     "name": "save_knowledge",
-                    "description": "Save a knowledge note (idea, fact, or reference).",
+                    "description": (
+                        "Save a knowledge note (idea, fact, or reference). Not for facts about a "
+                        "person, group or activity: those go on a memory card (create_card or "
+                        "update_card)."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -1419,6 +1431,8 @@ class AgentService:
                 "pre_hooks": ["validate_schema"],
             },
         }
+        if self.cards is not None:
+            tools.update(self._card_tool_entries())
         from src.services.tool_registry import stamp_tool_registry
         stamp_tool_registry(tools)
         # File-tier writes touch distinct vault paths via the resolver, so they
@@ -1445,6 +1459,122 @@ class AgentService:
             if name in tools and "sync_to_calendar" not in tools[name].get("post_hooks", []):
                 tools[name].setdefault("post_hooks", []).append("sync_to_calendar")
         return tools
+
+    def _card_tool_entries(self) -> dict[str, dict]:
+        """The four memory-card tools (registered only when a card index exists)."""
+        conf = {"_confidence": {"type": "number"}, "_reasoning": {"type": "string"}}
+        return {
+            "read_card": {
+                "schema": {
+                    "name": "read_card",
+                    "description": (
+                        "Read a memory card: what Mazkir knows about a person, group or activity, "
+                        "with its links and what the ledger shows (last seen, next plans, open "
+                        "todos). Cards already loaded for this message are in the system prompt; "
+                        "use this for any other card."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Card name or alias"},
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "handler": self._tool_read_card,
+                "risk": "safe",
+                "pre_hooks": [],
+            },
+            "create_card": {
+                "schema": {
+                    "name": "create_card",
+                    "description": (
+                        "Create a memory card for a person, group or activity Mazkir should "
+                        "remember. Put a field in `inferred` only when you worked it out yourself "
+                        "rather than heard it."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "category": {
+                                "type": "string",
+                                "enum": ["activity", "place", "person", "group"],
+                                "description": "What the card is about",
+                            },
+                            "name": {"type": "string", "description": "Card title"},
+                            "fields": {
+                                "type": "object",
+                                "description": (
+                                    "Card fields: aliases, tags, status, belongs_to, inferred, "
+                                    "and the fields of its category. Links are card names."
+                                ),
+                            },
+                            "body": {"type": "string", "description": "Free text for the card"},
+                            **conf,
+                        },
+                        "required": ["category", "name"],
+                    },
+                },
+                "handler": self._tool_create_card,
+                "risk": "write",
+                "pre_hooks": ["validate_schema"],
+            },
+            "update_card": {
+                "schema": {
+                    "name": "update_card",
+                    "description": (
+                        "Change a memory card: fields, body text, status, or its name "
+                        "(`new_name`; the old name stays as an alias). When a fact changes, also "
+                        "pass `history` (\"moved studio\") so the old value is kept with its date. "
+                        "To retire a card nobody needs any more, set `status: retired`."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Card name or alias"},
+                            "fields": {"type": "object", "description": "Fields to set"},
+                            "unset": {
+                                "type": "array", "items": {"type": "string"},
+                                "description": "Fields to remove",
+                            },
+                            "body": {"type": "string", "description": "Text to add to the card"},
+                            "history": {
+                                "type": "string",
+                                "description": "What changed, kept in the card's history with today's date",
+                            },
+                            "new_name": {"type": "string", "description": "Rename the card"},
+                            **conf,
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "handler": self._tool_update_card,
+                "risk": "write",
+                "pre_hooks": ["validate_schema"],
+            },
+            "delete_card": {
+                "schema": {
+                    "name": "delete_card",
+                    "description": (
+                        "Delete a memory card. Only for a card created by mistake: for anything "
+                        "that was real, set `status: retired` with update_card instead, which "
+                        "keeps links to it working."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Card name or alias"},
+                            **conf,
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "handler": self._tool_delete_card,
+                "risk": "destructive",
+                "preview": True,
+                "pre_hooks": ["validate_schema"],
+            },
+        }
 
     def _tool_schemas(self) -> list[dict]:
         """Get tool schemas for Claude API call."""
@@ -1963,6 +2093,7 @@ class AgentService:
                                     ctx={
                                         "vault": self.vault,
                                         "events": self.events,
+                                        "cards": self.cards,
                                         "tool": tool_entry,
                                     },
                                 )
@@ -3389,6 +3520,33 @@ class AgentService:
             {"path": result["path"], "section": result["section"]},
             items=[result["path"]],
         )
+
+    # ── Memory cards ─────────────────────────────────────────────
+
+    def _card_today(self):
+        import datetime as _dt
+        return _dt.datetime.now(self.vault.tz).date()
+
+    def _card_store_or_error(self) -> dict | None:
+        if self.card_store is None:
+            return err(ErrorCode.EXTERNAL_FAILURE, "The card store is not available.")
+        return None
+
+    def _tool_read_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import read_card
+        return read_card(self.cards, self.events, self.vault, params, self._card_today())
+
+    def _tool_create_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import create_card
+        return self._card_store_or_error() or create_card(self.card_store, params, self._card_today())
+
+    def _tool_update_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import update_card
+        return self._card_store_or_error() or update_card(self.card_store, params, self._card_today())
+
+    def _tool_delete_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import delete_card
+        return self._card_store_or_error() or delete_card(self.card_store, params)
 
     def _tool_daily_add_task(self, params: dict) -> dict:
         from src.services.tool_handlers.daily import daily_add_task

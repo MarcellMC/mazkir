@@ -66,6 +66,10 @@ class TestToolRegistry:
         assert "complete_task" in destructive
         assert "complete_habit" in destructive
 
+    def test_card_tools_absent_without_cards(self, agent):
+        for name in ("read_card", "create_card", "update_card", "delete_card"):
+            assert name not in agent.tools
+
 
 class TestConfidenceGate:
     def test_safe_tools_always_pass(self, agent):
