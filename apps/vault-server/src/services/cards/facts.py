@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
+from src.services.approval import _local_now, has_begun, resolve_state
 from src.services.cards.index import CardIndex
 from src.services.cards.model import Card, name_key, wikilink_targets
 from src.services.daily_tasks import parse_all_todos
@@ -102,8 +103,20 @@ def linked_block_count(card: Card, index: CardIndex, events: Any, today: dt.date
     return sum(1 for _ in _linked_blocks(card, index, events, today))
 
 
-def _is_plan(block: dict) -> bool:
-    return block.get("intent") == "plan" or block.get("proposed") is True
+def _is_plan(block: dict, day: dt.date, today: dt.date) -> bool:
+    """Still only intent: marked plan/proposed and not confirmed.
+
+    A ✓ stores `state: "approved"` and leaves `intent`/`proposed` as they were,
+    so a plan that began and is now approved is evidence the thing happened.
+    `resolve_state` alone cannot say so: it calls a plan still ahead "approved"
+    too, which is why the confirmation only counts once the block has begun.
+    """
+    if block.get("intent") != "plan" and block.get("proposed") is not True:
+        return False
+    if day > today:
+        return True
+    now = _local_now() if day == today else dt.datetime.combine(today, dt.time.min)
+    return not (has_begun(block, now) and resolve_state(block, now) == "approved")
 
 
 def _unsure(block: dict) -> bool:
@@ -150,7 +163,7 @@ def card_facts(card: Card, index: CardIndex, events: Any, vault: Any, today: dt.
     for day, block in _linked_blocks(card, index, events, today):
         if block.get("state") == "dismissed":
             continue
-        plan = _is_plan(block)
+        plan = _is_plan(block, day, today)
         if day <= today and not plan and (last_seen is None or day > last_seen):
             last_seen = day
         if day >= today and plan:

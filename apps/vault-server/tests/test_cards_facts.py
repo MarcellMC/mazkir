@@ -141,3 +141,36 @@ def test_linked_block_count_counts_every_state_in_the_window(vault, index, event
     put(events, day(3), blk("c", day(3), "10:00", "11:00", intent="plan"))
     put(events, day(61), blk("d", day(61), "10:00", "11:00"))
     assert linked_block_count(card, index, events, TODAY) == 3
+
+
+def test_a_confirmed_past_plan_counts_as_seen_and_as_time_spent(vault, index, events):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani"))
+    card = index.get("Work with Dani")
+    put(events, day(-6),
+        blk("done", day(-6), "10:00", "11:00", intent="plan", state="approved"))
+    put(events, day(-4),
+        blk("unconfirmed", day(-4), "10:00", "12:00", intent="plan"))
+    facts = card_facts(card, index, events, vault, TODAY)
+    assert facts.last_seen == day(-6)
+    assert facts.time_spent_30d_min == 60
+    assert facts.next_plans == ()
+
+
+def test_an_approved_proposed_block_in_the_past_counts_but_a_pending_one_does_not(vault, index, events):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani"))
+    card = index.get("Work with Dani")
+    put(events, day(-5), blk("ok", day(-5), "10:00", "10:30", proposed=True, state="approved"))
+    put(events, day(-2), blk("pending", day(-2), "10:00", "12:00", proposed=True))
+    facts = card_facts(card, index, events, vault, TODAY)
+    assert facts.last_seen == day(-5)
+    assert facts.time_spent_30d_min == 30
+
+
+def test_a_plan_ahead_stays_a_plan_even_when_approved(vault, index, events):
+    seed(vault, "activities/Work with Dani.md", activity("Work with Dani"))
+    card = index.get("Work with Dani")
+    put(events, day(3), blk("ahead", day(3), "10:00", "11:00", proposed=True, state="approved"),
+        blk("ahead2", day(3), "12:00", "13:00", intent="plan", state="approved"))
+    facts = card_facts(card, index, events, vault, TODAY)
+    assert facts.next_plans == (day(3),)
+    assert facts.last_seen is None and facts.time_spent_30d_min == 0
