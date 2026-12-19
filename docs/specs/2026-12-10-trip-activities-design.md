@@ -5,7 +5,7 @@
 - `2026-12-02-trip-naming-design.md`, items 1–3 and 7;
 - `2026-12-07-trip-card-sandbox-design.md` §6, Rulings R33 and R34 in its ledger.
 
-**Status:** approved by the owner on 2026-12-10, except §5 (legs), which is still open.
+**Status:** approved by the owner on 2026-12-10, except §5 (legs), which is still open. §1, §2, §4 and §7 were tried as a sandbox prototype from 12 to 19 Dec and approved as it looked ("I like how the current prototype looks, let's implement it", 2026-12-19); what that settled is in "Built from the prototype" at the end, which wins where it differs from the sections above.
 
 **Scope now:** only the part of §3 about stops ships with the trip card branch (`feat/trip-card-sandbox`). Everything else is the next version:
 - §1, §2 and §4 to §7;
@@ -235,3 +235,57 @@ The one-message navigation and the removal of 🏠 (commit 62646d3) stay.
 7. Leg type words: Walk / Bicycle / Drive, guessed from speed (§5).
 8. Leg blocks exist only when a trip mixes types (§5).
 9. No splitting a leg on the card (Not in this change).
+
+## Built from the prototype (2026-12-19)
+
+The owner tried §1, §2, §4 and §7 in the sandbox (branch `feat/trip-activities`, kept local; revert point `proto/trip-activities-v1`) and approved them as they looked. This section records what that settled. Where it differs from the sections above, this section wins. §5 (legs) and §6 (your words) are still not built.
+
+### Server
+
+- **A stop's label is what you did, then where.** `Sauna · Sports club`. The place is "at" a place you know or named, or a map place within 20 m. Otherwise it is "near" the nearest map place. A stop nobody named stays "5 min stop near Corner Café" (2026-12-14).
+- **An activity answered at a stop names the stop**, its place a detail (`Sauna` at Sports club). Only a movement ("Dog walk" at the dog park) still names the trip's type, as on 2 Dec.
+- **A stop answered with the trip's own activity** is a place on the route (state `route`, label `· Dog park Electra`). It has no answer buttons, only ›.
+- **The options at a stop** (at most 3) come from:
+  1. what you did at this place before: your own blocks covering a past stop within 75 m by half, then past answers that name an activity, over 90 days, ranked by count, then recency;
+  2. the usual activity for the map kind of the two nearest map places (a fixed table: a café suggests Coffee, a sauna Sauna). This is code, not a model call.
+
+  The model's place guesses from the arrival question are no longer buttons. Asking that model for activities instead is the next step.
+- **The default.** The first option is a default only when it comes from your history at this place. A stop still asking with a default shows it as a pending name marked ★ (`defaulted`), until you ✓ it or pick another.
+- **A block of yours lying at least half inside the trip**, matched to nothing else, is drawn nested in the trip (`kind: "yours"`, no buttons). It counts in the trip's name. /day does not draw it a second time.
+- **The trip's name is built** from its activities when the card is drawn (§4's sentence rules: the trip's movement activity first, then the stops' and nested blocks' activities in time order). A trip with no activities is named after how it moved: Walk, Bicycle, Drive. It is not built for a name you gave (source `answer`: typed, picked on Rename, or told to the agent), nor when a block of yours is the trip (`user_block`: your words win, as since 2 Dec; this replaces §4's `user_block` row). It is also not built once the trip is approved. **Picking a Rename suggestion keeps it**, like a typed name: this replaces §4's `picked` row.
+- **✓ writes what you see.** Until ✓, the stored names stay as they were, so the agent's `get_trip` and the blocks keep the stored names. ✓ All right first stores the built name (source `built`) and names each ★ stop after its default, then approves. Proposals still reach Google only on ✓.
+- **Rename suggestions:** `POST /locations/trips/{id}/names`. It makes one model call per card version, cached on the record. The call sees activities, times, place names and past trip names, never a position. The suggestions come back as `suggested` on the card.
+
+### Bot
+
+- **Lengths, not end times.**
+  - Every trip, stop and /day row is start time, name, then the length in small text (`1h 28m`).
+  - A stop still going says `now`.
+  - An unnamed stop's label already says its length.
+  - The trip's last row is `└ ⌂ 23:10`, without the word "home".
+- **Row buttons:** › opens a stop, 〉 opens a trip, and ✎ never opens anything.
+- **✎ is one toggle on every trip screen.**
+  - Pressed, it reads "✎ Typing…" (primary), and the screen says what Mazkir is waiting for: the name, the times, or where the split is.
+  - Pressed again, it stops.
+  - It stays pressed only while that question is still the chat's open question.
+- **The card:**
+  - the map, with `[⟲] [◐]` under it, then the crumbs;
+  - the heading: the name, the date, then the length, km, the way it moved and ⌂;
+  - for a trip with no name: "What was this trip?" with up to three guesses and ✎;
+  - the tree;
+  - the bottom rows: `[✓ All right] [✕ Not right] [○ Rest were pauses]`, then `[✎] [Rename ›] [Edit ›] [↶]`.
+  - "Rest were pauses" appears only when three or more stops still ask. It pauses each of them, and ↶ takes them back one at a time.
+- **Rename** draws at once with "Looking for suggestions…". The suggestions come into the same message when the model answers. Then it shows the built name, the suggestions and ✎.
+- **Edit trip** is structure only:
+  - "Split at a stop" buttons, each with the stop's name and time;
+  - `[⇄ Join with next trip]`;
+  - `[✕ Not a trip]`.
+- **Not right** offers `[The name ›]`, `[It's two trips ›]` and `[✕ Not a trip at all]`.
+- **The stop screen:**
+  - one heading line: glyph, label, time and length;
+  - "What did you do there?" ("…are you doing…" while there);
+  - the options, `[✓ Right]` for a pending name, `[Just a pause]` and ✎, together;
+  - the "Not X?" map places;
+  - `[‹ Stop n] [Edit ›] [Stop n ›]`.
+- **The stop's Edit screen** holds Times, Split, Join with previous and Remove.
+- **Answering a stop you opened from the card** opens the next stop still asking, or the card when none is left.

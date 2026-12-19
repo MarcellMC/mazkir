@@ -304,6 +304,9 @@ export function createApiClient(baseUrl: string, apiKey: string) {
     // Trip card (spec 2026-12-07 §4).
     tripCard: (tripId: string) =>
       request<TripCard>(`/locations/trips/${encodeURIComponent(tripId)}/card`),
+    /** the card with the Rename screen's model suggestions. */
+    tripNames: (tripId: string) =>
+      request<TripCard>(`/locations/trips/${encodeURIComponent(tripId)}/names`, { method: "POST" }),
     tripsOn: (date: string) =>
       request<TripCardList>(`/locations/trips?date=${encodeURIComponent(date)}`),
     tripEdit,

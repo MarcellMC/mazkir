@@ -75,11 +75,12 @@ describe("buildDayTreeRich", () => {
 
   it("uses the same row style for blocks: glyph, time, name, icon buttons", () => {
     const out = html(day({ blocks: [block()] }));
-    expect(out).toMatch(/<td>● <tg-time[^>]*>[^<]*<\/tg-time>–<tg-time/);
+    // Its start, its name and its length; no end (owner, 2026-12-08).
+    expect(out).toMatch(/<td>● <tg-time[^>]*>[^<]*<\/tg-time>&nbsp;&nbsp;[^<]*Standup[^<]*<sub>\d/);
     expect(out).toContain("Standup");
     expect(out).toContain('data="block:approve:2026-08-29:e1" style="success">✓');
     expect(out).toContain('data="block:dismiss:2026-08-29:e1" style="danger">✕');
-    expect(out).toContain('data="block:edit:2026-08-29:e1">✎');
+    expect(out).toContain('data="block:edit:2026-08-29:e1">›');
   });
 
   it("aligns block rows with trip rows when a trip widens the table", () => {

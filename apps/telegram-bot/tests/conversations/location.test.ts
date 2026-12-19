@@ -224,7 +224,7 @@ describe("trip messages drawn as the trip card's screens, with the map", () => {
     await fire(edit(LOC));
     expect(api.tripCard).toHaveBeenCalledWith("1a2b3c4d");
     expect(richMocks.sendRichWithPhoto).toHaveBeenCalledOnce();
-    expect(sentHtml()).toContain("What's this stop?");
+    expect(sentHtml()).toContain("What did you do there?");
     expect(plain(sentHtml())).toContain("Errand run ›");                       // the breadcrumbs
     expect(api.tripMap).toHaveBeenCalledWith("1a2b3c4d", "stop", "s2", "light");
     expect(richMocks.sendRich).not.toHaveBeenCalled();
@@ -263,7 +263,7 @@ describe("trip messages drawn as the trip card's screens, with the map", () => {
     api.postLocationPoint.mockResolvedValue({ ok: true, notify: [item({ stop: "s9" })] });
     await fire(edit(LOC));
     expect(sentHtml()).toContain("✓ All right");
-    expect(sentHtml()).not.toContain("What's this stop?");
+    expect(sentHtml()).not.toContain("What did you do there?");
   });
 
   it("when the card cannot be had, the receipt goes instead, and the log has no coordinates", async () => {

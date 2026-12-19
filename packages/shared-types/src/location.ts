@@ -37,9 +37,9 @@ export interface TripCardPlace {
 
 export interface TripCardPart {
   id: string;
-  kind: "stop" | "leg";
+  kind: "stop" | "leg" | "yours";
   name: string | null;
-  state: "approved" | "pending" | "asked" | "pause" | "dismissed";
+  state: "approved" | "pending" | "asked" | "pause" | "dismissed" | "route";
   start: string; // ISO with offset
   end: string;
   depth: number;
@@ -47,6 +47,15 @@ export interface TripCardPart {
   places: TripCardPlace[];
   /** A stop with no end yet: the tracker is still there. */
   open: boolean;
+  /** What you did there (trip activities, 2026-12-19); null for a stop nobody named. */
+  activity?: string | null;
+  /** Where: a place you know or named ("at"), else the nearest map place ("by"). */
+  place?: string | null;
+  place_how?: "at" | "by";
+  /** The first option, when it comes from your history at this place. */
+  default?: string | null;
+  /** The stop shows its default as a pending name: ✓ All right stores it. */
+  defaulted?: boolean;
 }
 
 /** `GET /locations/trips/{id}/card` (trip card spec §4.1). */
@@ -62,6 +71,14 @@ export interface TripCard {
   parts: TripCardPart[];
   can_undo: boolean;
   has_map: boolean;
+  /** The name built from the activities ("Coffee and Sauna"), or how the trip moved. */
+  built?: string | null;
+  /** Where the stored name came from: `answer` (yours), `built`, `guess`, `user_block`… */
+  source?: string | null;
+  /** How the trip moved: "Walk", "Walk and bicycle". */
+  mode?: string | null;
+  /** Rename's suggestions for this card version (`POST /locations/trips/{id}/names`). */
+  suggested?: string[];
 }
 
 /** `GET /locations/trips?date=YYYY-MM-DD`. */

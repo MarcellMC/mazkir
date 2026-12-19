@@ -1111,3 +1111,63 @@ def test_undo_join_tapped_on_the_later_trip(tmp_path, monkeypatch):
     assert undo(client, deps).status_code == 200
     assert not deps.records.get(TRIP2).get("joined_into")
     assert len(stop_parts(card_of(client))) == 1 and len(stop_parts(card_of(client, TRIP2))) == 1
+
+
+# --- ✓ All right stores what the card showed (trip activities, 2026-12-19) ------------------------
+
+def test_all_right_stores_the_built_name(env):
+    client, deps = env
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    shown = client.get(f"/locations/trips/{TRIP}/card").json()
+    assert shown["name"] == "Cafe"
+    r = edit(client, v, "approve", "trip")
+    assert r.status_code == 200, r.text
+    rec = deps.records.get(TRIP)
+    assert (rec["purpose"]["name"], rec["purpose"]["source"]) == ("Cafe", "built")
+    from tests.test_location_edits import block as stored
+    assert stored(deps, rec, "trip")["name"] == "Cafe"
+    assert block_state(deps, "trip") == "approved"
+    assert r.json()["card"]["name"] == "Cafe"
+
+
+def test_all_right_names_a_stop_after_its_default(env, monkeypatch):
+    client, deps = env
+    from src.services.location import activities as act
+    real = act.stop_options
+    monkeypatch.setattr(act, "stop_options", lambda d, rec, stop: (["Sauna"], True) if stop.id == "s2" else real(d, rec, stop))
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    s2 = part(client.get(f"/locations/trips/{TRIP}/card").json(), "s2")
+    assert (s2["name"], s2["defaulted"]) == ("Sauna", True)
+    assert edit(client, v, "approve", "trip").status_code == 200
+    rec = deps.records.get(TRIP)
+    assert rec["stops"]["s2"]["name"] == "Sauna"
+    assert rec["purpose"]["name"] == "Cafe and Sauna"
+    assert block_state(deps, "stop:s2") == "approved"
+
+
+def test_a_name_you_gave_is_kept_by_all_right(env):
+    client, deps = env
+    v = edit(client, version(deps), "name_stop", "s1", name="Cafe").json()["card"]["version"]
+    v = edit(client, v, "name_trip", "trip", name="Night out").json()["card"]["version"]
+    assert edit(client, v, "approve", "trip").status_code == 200
+    purpose = deps.records.get(TRIP)["purpose"]
+    assert (purpose["name"], purpose["source"]) == ("Night out", "answer")
+
+
+def test_an_activity_at_a_stop_names_the_stop_not_the_trip(env):
+    client, deps = env
+    r = edit(client, version(deps), "name_stop", "s1", name="Sauna", place="Sports club")
+    assert r.status_code == 200, r.text
+    rec = deps.records.get(TRIP)
+    assert (rec["stops"]["s1"]["name"], rec["stops"]["s1"]["place"]) == ("Sauna", "Sports club")
+    assert (rec.get("purpose") or {}).get("source") != "stop_answer"
+    s1 = part(r.json()["card"], "s1")
+    assert (s1["activity"], s1["place"]) == ("Sauna", "Sports club")
+
+
+def test_a_movement_at_a_stop_is_still_the_trips(env):
+    client, deps = env
+    edit(client, version(deps), "name_stop", "s1", name="Dog walk", place="Dog park")
+    rec = deps.records.get(TRIP)
+    assert (rec["purpose"]["name"], rec["purpose"]["source"]) == ("Dog walk", "stop_answer")
+    assert rec["stops"]["s1"]["name"] == "Dog park"

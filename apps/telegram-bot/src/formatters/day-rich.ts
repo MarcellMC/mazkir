@@ -1,3 +1,4 @@
+import { shortDur } from "./stop-label.js";
 import type { InputFile } from "grammy";
 import type { InputRichMessage } from "@grammyjs/types";
 import type { DailyResponse, DailyBlock, DailyGap, DailyIncomplete } from "@mazkir/shared-types";
@@ -451,9 +452,10 @@ function treeBlockRow(b: DailyBlock, ahead: boolean, date: string, rails: number
   const glyph = ahead ? GLYPH_AHEAD : b.state === "approved" ? GLYPH_CONFIRMED : GLYPH_PENDING;
   const sub = b.habit_progress ? ` <sub>${escapeHtml(b.habit_progress)}</sub>` : "";
   const t = (hhmm: string) => tgTime(isoAt(date, hhmm));
-  const end = b.ongoing ? (b.end === "24:00" ? "…" : "now") : t(b.end);
-  const text = `${glyph} ${t(b.start)}–${end}  ${userText(b.title)}${sub}`;
-  const edit = button("✎", `block:edit:${date}:${b.id}`);
+  // start, title, the length in small text; no end.
+  const len = b.ongoing ? "now" : shortDur(toMinutes(b.end) - toMinutes(b.start));
+  const text = `${glyph} ${t(b.start)}  ${userText(b.title)} <sub>${len}</sub>${sub}`;
+  const edit = button("›", `block:edit:${date}:${b.id}`);
   const proposal = b.state === "pending" && SELF_AUTHORED.has(b.source);
   let bs: string[] = [];
   if (b.ongoing || (ahead && !proposal)) bs = [];
@@ -536,8 +538,11 @@ export function buildDayTreeRich(data: DailyResponse, trips: TripCard[]): InputR
       html: treeRows(t, { withButtons: true, tripButtons: true, day: data.date, depth }).join(""),
     });
   }
+  // A block of yours a drawn trip already nests ("yours:<id>", cut to 40 characters) is not drawn twice.
+  const nested = shown.flatMap((t) => t.parts.filter((p) => p.id.startsWith("yours:")).map((p) => p.id.slice(6)));
   for (const b of data.blocks) {
     if (b.trip && drawn.has(b.trip.id)) continue;
+    if (nested.some((n) => n && b.id.startsWith(n))) continue;
     const at = toMinutes(b.start);
     const ahead = at >= elapsed;
     rows.push({ at, ahead, html: treeBlockRow(b, ahead, data.date, 0, cols) });

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from src.services.approval import resolve_state
 from src.services.geo import haversine_m
+from src.services.location import activities as act
 from src.services.location.edits import trip_of
 from src.services.location.map_lookup import map_near
 from src.services.location.records import version_of
@@ -169,6 +170,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
     blocks = rec.get("blocks") or {}
     purpose = rec.get("purpose") or {}
     stops_info = rec.get("stops") or {}
+    own = act.trip_activity(purpose)
     parts: list[tuple[dt.datetime, dict[str, Any]]] = []
 
     for stop in trip.stops:
@@ -187,11 +189,29 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
         places = [{"letter": letter, "label": label,
                    "distance_m": _round10(haversine_m(stop.lat, stop.lng, lat, lng))}
                   for letter, label, lat, lng in near_places(deps, stop)] if state != "dismissed" else []
-        guesses = [o["name"] for o in info.get("options") or [] if isinstance(o, dict) and o.get("name")]
+        # What you did is the stop's name; where is its detail (trip activities, 2026-12-19).
+        place, how = act.place_label(deps, rec, stop)
+        options, has_default = (act.stop_options(deps, rec, stop)
+                                if state not in ("dismissed", "pause") else ([], False))
+        default = options[0] if has_default and options else None
+        defaulted = False
+        if state == "asked" and default:
+            # Your history here names it, pending your ✓; ✓ All right stores it.
+            name, state, defaulted = default, "pending", True
+        activity = name
+        if name and ((place and act.name_key(name) == act.name_key(place)) or act._WENT.match(name)):
+            activity = None                      # an answer that named only the place
+        elif name and own and act.name_key(name) == act.name_key(own):
+            name = activity = None               # the trip's own activity: a place on its route
+            if state != "dismissed":
+                state = "route"
+        elif name and (m := act.AT.match(name)):
+            activity = m.group(1).strip()        # "Coffee at Lev"
         parts.append((stop.start, {
             "id": stop.id, "kind": "stop", "name": name, "state": state,
             "start": _iso(stop.start, zone), "end": _iso(stop.end or horizon, zone),
-            "depth": 1, "guesses": guesses, "places": places, "open": stop.end is None}))
+            "depth": 1, "guesses": options, "places": places, "open": stop.end is None,
+            "activity": activity, "place": place, "place_how": how, "default": default, "defaulted": defaulted}))
 
     for key, ref in blocks.items():
         if not key.startswith("leg:"):
@@ -205,15 +225,53 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
             "id": key, "kind": "leg", "name": event.get("name"), "state": bstate,
             "start": _iso(start, zone), "end": _iso(end, zone), "depth": 1, "guesses": [], "places": [], "open": False}))
 
+    parts += _yours_inside(deps, rec, trip, blocks, stops_info, horizon, zone, {p["name"] for _, p in parts})
     parts.sort(key=lambda p: p[0])
     name = purpose.get("name")
+    source = purpose.get("source")
     state = _trip_state(deps, rec, cache, name, trip.back_at is None)
+    mode = act.mode_word(rec)
+    acts = [p["activity"] for _, p in parts
+            if p["kind"] in ("stop", "yours") and p.get("activity") and p["state"] not in ("dismissed", "pause")]
+    built = act.sentence(([own] if own else []) + acts) or mode
+    if built and source != "answer" and state in ("pending", "asked"):
+        # Built from what you did, until you name it yourself or ✓ it (✓ All right stores it).
+        name, state = built, "pending"
     distance = trip.distance_m or 0.0
+    names = rec.get("name_suggestions") or {}
     return {"id": rec["id"], "version": version_of(rec), "name": name, "state": state,
             "left": _iso(trip.left_at, zone), "back": _iso(trip.back_at, zone),
             "open": trip.back_at is None,
             "km": round(distance / 1000, 1) if distance else None,
+            "built": built, "source": source, "mode": mode,
+            "suggested": list(names.get("names") or []) if names.get("version") == version_of(rec) else [],
             "parts": [p for _, p in parts], "can_undo": _can_undo(rec, deps, now), "has_map": _has_map(deps, trip, fixes)}
+
+
+def _yours_inside(deps, rec, trip, blocks, stops_info, horizon, zone, taken) -> list[tuple[dt.datetime, dict[str, Any]]]:
+    """Blocks of yours lying at least half inside the trip and matched to nothing: they nest in it."""
+    from src.services.location.writer import _user_blocks
+
+    claimed = {f["event_id"] for ref in (rec.get("merged") or {}).values() for f in fragments(ref)}
+    claimed |= {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
+    claimed |= {i.get("from_block") for i in stops_info.values() if i.get("from_block")}
+    lo, hi = trip.left_at, horizon
+    out = []
+    days = sorted({lo.astimezone(zone).date().isoformat(), hi.astimezone(zone).date().isoformat()})
+    for _, e in _user_blocks(deps.events, days, rec["id"], claimed, zone):
+        if e.get("id") in claimed or not e.get("start_time") or not e.get("end_time") or e.get("name") in taken:
+            continue
+        es, ee = _aware(e["start_time"], zone), _aware(e["end_time"], zone)
+        span = (ee - es).total_seconds()
+        overlap = (min(ee, hi) - max(es, lo)).total_seconds()
+        if span <= 0 or overlap < span / 2 or overlap >= max(span, (hi - lo).total_seconds()) / 2:
+            continue                             # outside the trip, or it is the trip itself
+        out.append((es, {
+            "id": f"yours:{e['id']}"[:40], "kind": "yours", "name": e.get("name"), "state": resolve_state(e),
+            "start": _iso(es, zone), "end": _iso(ee, zone), "depth": 1, "guesses": [], "places": [],
+            "open": False, "activity": e.get("name"), "place": None, "place_how": "at",
+            "default": None, "defaulted": False}))
+    return out
 
 
 def day_cards(deps, date: dt.date) -> list[dict[str, Any]]:

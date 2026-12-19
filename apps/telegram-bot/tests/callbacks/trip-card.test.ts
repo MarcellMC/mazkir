@@ -177,7 +177,8 @@ describe("trip card taps", () => {
   });
 
   it("names the trip from tripNameGuesses", async () => {
-    api.tripCard.mockResolvedValue(card({ parts: [part({ name: "Gym" })] }));
+    // Rename's first option is the name built from what you did (trip activities, 2026-12-19).
+    api.tripCard.mockResolvedValue(card({ built: "Gym" }));
     api.tripEdit.mockResolvedValue({ ok: true, card: card({ version: 4 }), toast: "Named" });
     await fire("tc:abcdef12:3:a0:trip");
     expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", { version: 3, op: "name_trip", part: "trip", args: { name: "Gym" } });
@@ -255,7 +256,7 @@ describe("trip card taps", () => {
     vi.clearAllMocks();
     api.tripsOn.mockRejectedValue(new Error("down"));
     await fire("tc:abcdef12:3:tm:trip");
-    expect(drawn()[1]).toContain("Edit the whole trip");
+    expect(drawn()[1]).toContain("✕ Not a trip");
     expect(drawn()[1]).not.toContain(":jn:trip");
   });
 
@@ -272,7 +273,7 @@ describe("trip card taps", () => {
       card: card({ version: 4, parts: [part({ id: "s1a" }), part({ id: "s1b", name: null, state: "asked" }), part({ id: "s2" })] }),
     });
     await fire("tc:abcdef12:3:sa:p0:30");
-    expect(drawn()[1]).toContain("Stop 1 of 3");
+    expect(drawn()[1]).toContain("tc:abcdef12:4:se:p0");
     expect(drawn()[2]?.key).toBe("abcdef12-4-stop-s1a-light");
   });
 
@@ -283,7 +284,7 @@ describe("trip card taps", () => {
     expect(toastOf(ctx)).toBe("That trip changed; here it is now");
     vi.clearAllMocks();
     await fire("tc:abcdef12:3:ed:p0");
-    expect(drawn()[1]).not.toContain("Stop 1 of");
+    expect(drawn()[1]).not.toContain(":se:");
   });
 
   it("stop-only flows skip a leg: ✎, name, type-it and naming open the trip card", async () => {
@@ -317,7 +318,7 @@ describe("trip card taps", () => {
     await fire("tc:abcdef12:3:ed:p0");
     expect(api.tripEdit).not.toHaveBeenCalled();
     const [, html, photo] = drawn();
-    expect(html).toContain("Stop 1 of 2");
+    expect(html).toContain("tc:abcdef12:3:se:s1");
     expect(api.tripMap).toHaveBeenCalledWith("abcdef12", "stop", "s1", "light");
     expect(photo?.key).toBe("abcdef12-3-stop-s1-light");
   });
@@ -357,7 +358,8 @@ describe("trip card taps", () => {
     expect(getMapTheme(1)).toBe("dark");
     expect(api.tripMap).toHaveBeenCalledWith("abcdef12", "trip", null, "dark");
     expect(drawn()[2]?.key).toBe("abcdef12-3-trip--dark");
-    expect(drawn()[1]).toContain("Edit the whole trip");
+    // ◐ sits under the card's map now, so it redraws the card (owner, 2026-12-15).
+    expect(drawn()[1]).toContain("✓ All right");
   });
 
   it("✎ on the trip row draws the card in the same message (owner, 2026-12-09)", async () => {
@@ -391,7 +393,8 @@ describe("trip card taps", () => {
   it("type-it arms the open question naming the trip and the part", async () => {
     api.tripCard.mockResolvedValue(card());
     const ctx = await fire("tc:abcdef12:3:ty:p1");
-    expect(rich.editRichWithPhoto).not.toHaveBeenCalled();
+    // ✎ is a toggle now: the screen redraws with it pressed (owner, 2026-12-15).
+    expect(drawn()[1]).toContain("✎ Typing…");
     expect(toastOf(ctx)).toMatch(/next message/);
     expect(takeOpenQuestion(1)).toBe("What was stop 2? [trip abcdef12 · stop s2]");
     await fire("tc:abcdef12:3:ty:trip");
@@ -511,7 +514,7 @@ describe("an answer goes back to the screen you were in (owner, 2026-12-14)", ()
 
   it("with nowhere known to go back to, a named stop stays on its screen, as before", async () => {
     await fire("tc:abcdef12:3:a0:s2");
-    expect(drawn()[1]).toContain("Stop 2 of 2");
+    expect(drawn()[1]).toContain("tc:abcdef12:4:se:s2");
     expect(api.getDaily).not.toHaveBeenCalled();
   });
 
