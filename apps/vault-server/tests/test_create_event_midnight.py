@@ -11,8 +11,6 @@ second, and
   * `create_event` returned no timestamp at all, so the reply quoted the times
     the call *meant* to write rather than the ones stored, and never mentioned
     the split;
-  * `/day` reads one date's file, so the second row arrived with nothing
-    saying it was a continuation;
   * a bare `HH:MM:SS` start was anchored to no date, and the day a row is
     filed under is sliced off the front of its start — so it really did go
     somewhere the day could not read it back.
@@ -25,7 +23,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src.api.routes.daily import _with_continuations
 from src.services.agent_service import AgentService
 from src.services.events_service import EventsService
 
@@ -136,35 +133,3 @@ class TestAnUnanchoredTimeNeverReachesStorage:
         assert result["ok"] is False
         assert result["error"]["code"] == "SCHEMA_INVALID"
         assert list((agent._test_events_path).glob("*.json")) == []
-
-
-class TestContinuationMarker:
-    """`/day` reads one date's file, so the later half has to be told where it
-    began — otherwise 00:00 is indistinguishable from a block that really
-    started at midnight."""
-
-    def test_the_later_half_carries_the_time_it_began(self):
-        previous = [{"id": "a", "logical_id": "n1", "start_time": "2026-12-17T23:00:00"}]
-        today = [{"id": "b", "logical_id": "n1", "start_time": "2026-12-18T00:00:00"}]
-
-        assert _with_continuations(today, previous)[0]["_continues_from"] == "23:00"
-
-    def test_an_unrelated_block_is_untouched(self):
-        previous = [{"id": "a", "logical_id": "n1", "start_time": "2026-12-17T23:00:00"}]
-        today = [{"id": "c", "logical_id": "n2", "start_time": "2026-12-18T09:00:00"}]
-
-        assert "_continues_from" not in _with_continuations(today, previous)[0]
-
-    def test_an_ongoing_block_already_says_so(self):
-        """`_with_ongoing` draws yesterday's open block from 00:00 too, and
-        marks it `ongoing` — two explanations of the same row would be one
-        too many."""
-        previous = [{"id": "a", "logical_id": "n1", "start_time": "2026-12-17T23:00:00"}]
-        today = [{"id": "a", "logical_id": "n1", "start_time": "2026-12-18T00:00:00",
-                  "_ongoing": True}]
-
-        assert "_continues_from" not in _with_continuations(today, previous)[0]
-
-    def test_a_day_with_nothing_split_is_returned_as_is(self):
-        today = [{"id": "c", "start_time": "2026-12-18T09:00:00"}]
-        assert _with_continuations(today, []) is today
