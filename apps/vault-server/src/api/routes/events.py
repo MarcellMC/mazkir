@@ -570,18 +570,41 @@ async def _settle_trip_parts(date: date_type, event: dict, body: SetStateBody, d
     """✓ or ✕ on a trip's own block settles its stops and legs drawn under it (2026-12-02).
 
     Only the parts still waiting on you: one you approved or dismissed keeps
-    its state. Best-effort, like the habit tick: the trip block's own state is
-    already written.
+    its state. A block of yours the trip merged with carries the trip's stamp
+    too, marked `merged`: ✓ approves it with the trip, ✕ never dismisses it
+    (ruling R11) — it was yours before the trip, and the trip's ✕ already put
+    it back (`LocationRuntime._settle_merged`). A stamp written before the
+    marker is known by the trip record's merges. Best-effort, like the habit
+    tick: the trip block's own state is already written.
     """
     trip = event.get("trip") or {}
     if trip.get("part") != "trip":
         return
+    yours = await _merged_into(trip.get("id")) if body.state == "dismissed" else set()
     for other in day:
         mine = other.get("trip") or {}
         if (mine.get("id") != trip.get("id") or mine.get("part") == "trip"
                 or resolve_state(other) != "pending"):
             continue
+        if body.state == "dismissed" and (mine.get("merged") or other.get("id") in yours):
+            continue
         try:
             await set_event_state(date, other["id"], body)
         except HTTPException as exc:
             logger.warning("trip part %s not settled: %s", other.get("id"), exc.detail)
+
+
+async def _merged_into(trip_id: str | None) -> set[str]:
+    """The ids of every block of yours this trip ever merged with, from its record; empty without one."""
+    from src.services.location.runtime import get_runtime
+
+    rt = get_runtime()
+    if not trip_id or rt is None:
+        return set()
+    try:
+        rec = await asyncio.to_thread(rt.deps.records.get, trip_id)
+    except Exception as exc:
+        logger.warning("trip record unreadable (%s)", type(exc).__name__)
+        return set()
+    rec = rec or {}
+    return set(rec.get("ever_merged") or []) | {m.get("event_id") for m in (rec.get("merged") or {}).values()}

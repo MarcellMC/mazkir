@@ -68,7 +68,8 @@ USER_SETTABLE_FIELDS = frozenset({
 FAST_FIELDS = (
     "intent", "start_precision", "end_precision", "logical_date",
     "place_id", "place_text", "card", "habit_completion", "evidence", "tags",
-    # A location trip's block: {"id": trip id, "part": "trip" | "leg:N" | "stop:sN"}.
+    # A location trip's block: {"id": trip id, "part": "trip" | "leg:N" | "stop:sN"}; a block
+    # of yours the trip merged with carries the same stamp plus "merged": True.
     "trip",
 )
 

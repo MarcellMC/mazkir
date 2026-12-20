@@ -65,7 +65,7 @@ def test_trip_confirms_untimed_booked_plan_of_same_card(store, cards):
     [e] = events.get_events(DAY)
     assert e["id"] == plan_id and e["name"] == "Work with Dani"
     assert e["start_time"] == "2026-11-09T10:00:00" and e["end_time"] == "2026-11-09T16:00:00"
-    assert e["trip"] == {"id": rec["id"], "part": "trip"}
+    assert e["trip"] == {"id": rec["id"], "part": "trip", "merged": True}
     assert rec["merged"]["trip"]["event_id"] == plan_id and rec["blocks"] == {}
 
     # The next point reruns the writer: the plan stays merged, never adopted and renamed.
@@ -187,6 +187,63 @@ def test_a_guess_corrected_with_a_destination_gives_the_booking_back(store, card
         apply(rec, store, cards)
         _assert_booked_as_before(events, plan_id, rec)
     assert "ever_merged" in rec and plan_id in rec["ever_merged"]
+
+
+@pytest.mark.parametrize("stops", [
+    [],
+    [stop("s1", t(9, 11, 0), t(9, 12, 30))],
+    [stop("s1", t(9, 11, 0), t(9, 12, 30)), stop("s2", t(9, 13, 30), t(9, 15, 0))],
+], ids=["no-stop", "one-stop", "two-stops"])
+def test_a_corrected_guess_gives_back_a_booking_that_is_not_a_proposal(store, cards, stops):
+    """Ruling R10: a fast-lane plan (`intent: "plan"`, not proposed) merged by its card
+    came back with the times the trip filled in and stayed glued to the corrected trip."""
+    events, _ = store
+    plan_id = booked(events, proposed=False)
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), stops, purpose={**LCD, "source": "guess"}), store, cards)
+    assert rec["merged"]["trip"]["event_id"] == plan_id
+
+    rec["purpose"] = SHOPPING
+    for _ in range(3):
+        apply(rec, store, cards)
+        e = next(e for e in events.get_events(DAY) if e["id"] == plan_id)
+        assert e["start_time"] is None and e["end_time"] is None
+        assert not e.get("trip") and e.get("state") is None
+        assert e["name"] == "Work with Dani" and e["card"] == "[[Work with Dani]]"
+        assert plan_id not in {m["event_id"] for m in rec["merged"].values()}
+        assert plan_id not in {f["event_id"] for ref in rec["blocks"].values() for f in fragments(ref)}
+
+
+def test_a_merged_plan_with_no_card_keeps_merging_by_the_times_location_gave_it(store, cards):
+    """A card-less merge is not re-checked: location replaced the plan's times, and they keep it."""
+    events, _ = store
+    plan_id = events.create_event(date=DAY, name="Band practice", start_time="2026-11-09T10:00:00",
+                                  end_time="2026-11-09T14:00:00", fields={"intent": "plan"})["id"]
+    rec = apply(record(t(9, 10, 52), t(9, 15, 1), purpose={"name": "Band practice", "destination": None,
+                                                            "source": "guess"}), store, cards)
+    assert rec["merged"]["trip"]["event_id"] == plan_id
+    rec["purpose"] = {"name": "Rehearsal", "destination": None, "source": "answer"}
+    for _ in range(3):
+        apply(rec, store, cards)
+        [e] = events.get_events(DAY)
+        assert e["id"] == plan_id and rec["merged"]["trip"]["event_id"] == plan_id
+        assert e["start_time"] == "2026-11-09T10:52:00" and e["end_time"] == "2026-11-09T15:01:00"
+
+
+def test_a_merged_plan_with_no_card_is_matched_by_its_filled_times_not_its_own(store, cards):
+    """Pins that a card-less merge is never re-checked by its pre-fill times: the
+    open 10:00 plan, filled to 10:10–16:00, follows the leg home it overlaps; read
+    as it was (open at 10:00) it would jump to the leg out instead."""
+    events, _ = store
+    plan_id = events.create_event(date=DAY, name="Errands", start_time="2026-11-09T10:00:00", end_time=None,
+                                  fields={"intent": "plan"})["id"]
+    stops = [stop("s1", t(9, 11, 0), t(9, 12, 30))]
+    rec = apply(record(t(9, 10, 10), t(9, 16, 0), stops, purpose={"name": "Errands", "destination": None,
+                                                                 "source": "guess"}), store, cards)
+    assert rec["merged"]["trip"]["event_id"] == plan_id
+    rec["purpose"] = SHOPPING
+    for _ in range(2):
+        apply(rec, store, cards)
+        assert rec["merged"]["leg:s1-home"]["event_id"] == plan_id and len(events.get_events(DAY)) == 3
 
 
 def test_the_trip_worker_hands_its_cards_to_the_writer(store, cards):

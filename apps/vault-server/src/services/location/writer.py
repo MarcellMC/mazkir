@@ -281,10 +281,13 @@ def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: Z
                  merged: dict[str, dict] | None = None) -> list[tuple[str, dict]]:
     """Your blocks on the trip's days, plus proposals of a card one of the trip's blocks has.
 
-    A proposal the trip already merged with stays in while it still shares a
+    A block the trip already merged with stays in while it still shares a
     card with the trip, or else by its own times as you left them: the times
     the trip filled in would keep it attached to whatever the trip became
-    (final review #1, a corrected "Shopping" glued to a booked job).
+    (final review #1, a corrected "Shopping" glued to a booked job). That holds
+    for every proposal, and for a block of yours with a card whatever it is
+    (ruling R10: a fast-lane plan is not a proposal). One with no card is
+    left alone: location replaced a plan's times, and they are what keep it.
     """
     merged = merged or {}
     out = []
@@ -294,15 +297,15 @@ def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: Z
             if (e.get("id") in owned or e.get("state") == "dismissed"
                     or e.get("source") not in _HUMAN or (trip and trip.get("id") != trip_id)):
                 continue
-            if e.get("proposed"):
-                if trip and e.get("id") not in merged:
-                    continue                    # the trip's own block the record lost: never yours
-                if _card_path(cards, e) not in card_paths:
-                    if e.get("id") not in merged:
-                        continue
+            if e.get("proposed") and trip and e.get("id") not in merged:
+                continue                        # the trip's own block the record lost: never yours
+            if (e.get("proposed") or e.get("card")) and _card_path(cards, e) not in card_paths:
+                if e.get("id") in merged:
                     e = _before_fill(e, merged[e["id"]])
                     if not (e.get("start_time") or e.get("end_time")):
                         continue
+                elif e.get("proposed"):
+                    continue
             out.append((day, e))
     return out
 
@@ -337,7 +340,7 @@ def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
     for day in days:
         for e in events.get_events(day):
             trip = e.get("trip") or {}
-            if trip.get("id") == trip_id and e.get("proposed"):
+            if trip.get("id") == trip_id and e.get("proposed") and not trip.get("merged"):
                 found.setdefault(trip.get("part"), []).append((day, e))
     out = {}
     for part, items in found.items():
@@ -463,8 +466,13 @@ def _rekey_legs(rec: dict, specs: list[BlockSpec], events, zone: ZoneInfo) -> No
                 break
 
 
-def _trip_field(rec: dict, part: str) -> dict:
-    return {"id": rec["id"], "part": part}
+def _trip_field(rec: dict, part: str, *, merged: bool = False) -> dict:
+    """The `trip` stamp of a block: the trip's own, or (`merged`) a block of yours it merged with.
+
+    The marker is what tells the two apart wherever only the store is read:
+    ✕ on the trip's own block dismisses its parts, never yours (ruling R11).
+    """
+    return {"id": rec["id"], "part": part, **({"merged": True} if merged else {})}
 
 
 def name_stops_from_yours(rec: dict[str, Any], events, tz: str) -> list[str]:
@@ -534,7 +542,7 @@ def _merge(rec: dict, spec: BlockSpec, day: str, e: dict, previous: dict | None,
     filled_precision = dict((previous or {}).get("filled_precision") or {})
     pinned = e.get("user_set") or {}
     updates: dict[str, Any] = {}
-    fields: dict[str, Any] = {"trip": _trip_field(rec, spec.part)}
+    fields: dict[str, Any] = {"trip": _trip_field(rec, spec.part, merged=True)}
     disagree = None
     for field, value, key, precision in (("start_time", spec.start, "start_precision", spec.start_precision),
                                          ("end_time", spec.end, "end_precision", spec.end_precision)):

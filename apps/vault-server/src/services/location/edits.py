@@ -995,7 +995,7 @@ def _move_blocks(first: dict, second: dict, cut: dt.datetime, deps, zone: ZoneIn
             second.setdefault("merged", {})[part] = merged.pop(part)
             if e is not None:
                 deps.events.update_event(date=m["date"], event_id=m["event_id"],
-                                         updates={"trip": {"id": second["id"], "part": part}})
+                                         updates={"trip": {"id": second["id"], "part": part, "merged": True}})
 
 
 def _settle_legs(rec: dict, deps, places) -> None:
