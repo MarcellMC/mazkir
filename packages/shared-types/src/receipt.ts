@@ -8,7 +8,7 @@ export interface ReceiptButton {
 
 export interface ReceiptLine {
   id: number;
-  /** ✓ fact · ◌ plan · ● proposal · ? question · ✗ failed · ↶ undone · ✕ dismissed */
+  /** ✓ fact · ◌ plan · ● proposal · ○ question · ✗ failed · ↶ undone · ✕ dismissed */
   glyph: string;
   when: string;
   text: string;

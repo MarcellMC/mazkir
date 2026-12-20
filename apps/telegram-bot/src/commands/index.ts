@@ -7,3 +7,4 @@ export { tokensCommand } from "./tokens.js";
 export { calendarCommand } from "./calendar.js";
 export { syncCommand } from "./sync.js";
 export { helpCommand } from "./help.js";
+export { tryTripCommand } from "./try-trip.js";

@@ -1,6 +1,7 @@
 // Must be first import: OTel auto-instrumentation patches http/fetch at module load time.
 import "./tracing.js";
 import { bot } from "./bot.js";
+import { sandboxMenu } from "./bot-utils/sandbox-refresh.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 
@@ -15,6 +16,7 @@ async function main() {
     { command: "calendar", description: "Today's schedule" },
     { command: "sync_calendar", description: "Sync to Google Calendar" },
     { command: "help", description: "Command reference" },
+    ...sandboxMenu(), // empty outside the sandbox
   ]);
 
   // Set menu button to open Mini App (requires HTTPS)

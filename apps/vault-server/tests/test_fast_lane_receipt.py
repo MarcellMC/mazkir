@@ -56,6 +56,7 @@ def test_a_question_offers_no_buttons_and_asks_for_a_reply():
                   calendar_sync=None, text="Watched a match", reason="no time given", undo=[])
     r = render_receipt(turn(open_q), NOW)
     assert r["lines"][0]["buttons"] == []
+    assert r["lines"][0]["glyph"] == "○"            # waits for an answer; no "?" glyph (owner, 2026-12-14)
     assert r["open_question"] == "Watched a match · no time given. Reply with one."
     assert r["undo"] is None
     which = line(kind="question", outcome="question", status="question", event_id=None, calendar_sync=None,
@@ -80,7 +81,7 @@ def test_the_habit_line_is_the_game_layer():
 def test_a_fuzzy_habit_and_an_unknown_place_offer_a_tap():
     [l] = render_receipt(turn(line(habit_candidate={"path": "20-habits/dog-walk.md", "name": "Dog Walk"},
                                    place_text="the new cafe")), NOW)["lines"]
-    assert {"label": "Dog Walk?", "data": "rcpt:tabc12345:0:hb"} in l["buttons"]
+    assert {"label": "🎯 Dog Walk", "data": "rcpt:tabc12345:0:hb"} in l["buttons"]
     assert {"label": "+ place", "data": "rcpt:tabc12345:0:pl"} in l["buttons"]
 
 

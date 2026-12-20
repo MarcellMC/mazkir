@@ -107,6 +107,40 @@ describe("buildMessagePayload", () => {
     });
   });
 
+  it("sends a gap question's interval as data with the answer (2026-12-18)", () => {
+    const msg = {
+      text: "Sleep",
+      caption: undefined,
+      venue: undefined,
+      reply_to_message: {
+        text: "04:35–14:06 on 2026-12-18 is unaccounted — what was it?",
+        from: { is_bot: true },
+      },
+      forward_origin: undefined,
+    } as any;
+
+    const payload = buildMessagePayload(msg, 123);
+    expect(payload.reply_to?.gap).toEqual({
+      start: "2026-12-18T04:35:00",
+      end: "2026-12-18T14:06:00",
+    });
+  });
+
+  it("sends it for a typed answer to the held question too", async () => {
+    const { noteOpenQuestion } = await import("../../src/state/open-question.js");
+    noteOpenQuestion(124, "22:00–23:30 on 2026-12-19 is unaccounted — what was it?");
+    const msg = {
+      text: "Bar hopping", caption: undefined, venue: undefined,
+      reply_to_message: undefined, forward_origin: undefined,
+    } as any;
+
+    const payload = buildMessagePayload(msg, 124);
+    expect(payload.reply_to?.gap).toEqual({
+      start: "2026-12-19T22:00:00",
+      end: "2026-12-19T23:30:00",
+    });
+  });
+
   it("extracts reply context from user message", () => {
     const msg = {
       text: "what about this?",
@@ -277,7 +311,11 @@ describe("answering the bot's own question without a Telegram reply", () => {
 
     const payload = buildMessagePayload({ text: "Bar hopping" } as never, 123);
 
-    expect(payload.reply_to).toEqual({ text: QUESTION, from: "assistant" });
+    expect(payload.reply_to).toEqual({
+      text: QUESTION,
+      from: "assistant",
+      gap: { start: "2026-09-12T15:00:00", end: "2026-09-12T17:30:00" },
+    });
   });
 
   it("consumes it, so it cannot ride along on the next message too", async () => {
@@ -361,7 +399,11 @@ describe("the hints survive the handler's own typing indicator", () => {
     await messageHandler.middleware()(ctx, async () => {});
 
     const payload = (api.sendMessage as any).mock.calls.at(-1)?.[0];
-    expect(payload?.reply_to).toEqual({ text: QUESTION, from: "assistant" });
+    expect(payload?.reply_to).toEqual({
+      text: QUESTION,
+      from: "assistant",
+      gap: { start: "2026-09-12T15:00:00", end: "2026-09-12T17:30:00" },
+    });
   });
 });
 

@@ -331,3 +331,40 @@ class TestUpdateEventSendsRfc3339:
         from src.services.calendar_service import _with_seconds
         once = _with_seconds("2026-09-14T23:45")
         assert _with_seconds(once) == once == "2026-09-14T23:45:00"
+
+
+class TestUncancelEvent:
+    """`uncancel_event` — cancel's inverse: a trip-card undo puts a cancelled entry back (trip card §4.3)."""
+
+    def _service(self, calendar_id="cal_123"):
+        from src.services.calendar_service import CalendarService
+
+        cs = CalendarService(credentials_path=MagicMock(), token_path=MagicMock(), timezone="Asia/Jerusalem")
+        cs._initialized = True
+        cs._calendar_id = calendar_id
+        cs._service = MagicMock()
+        return cs
+
+    def test_patches_the_status_back_to_confirmed(self):
+        cs = self._service(calendar_id="cal_999")
+        patch_mock = cs._service.events.return_value.patch
+        patch_mock.return_value.execute.return_value = {}
+
+        assert asyncio.run(cs.uncancel_event(event_id="evt_1")) is True
+        assert patch_mock.call_args.kwargs["body"] == {"status": "confirmed"}
+        assert patch_mock.call_args.kwargs["calendarId"] == "cal_999"
+        assert patch_mock.call_args.kwargs["eventId"] == "evt_1"
+
+    def test_http_error_returns_false(self):
+        import httplib2
+        from googleapiclient.errors import HttpError
+
+        cs = self._service()
+        cs._service.events.return_value.patch.return_value.execute.side_effect = HttpError(
+            httplib2.Response({"status": 404}), b"not found")
+        assert asyncio.run(cs.uncancel_event(event_id="evt_1")) is False
+
+    def test_an_uninitialized_service_reports_failure(self):
+        cs = self._service()
+        cs._initialized = False
+        assert asyncio.run(cs.uncancel_event(event_id="evt_1")) is False

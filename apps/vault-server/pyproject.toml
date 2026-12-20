@@ -22,6 +22,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "replicate>=0.25.0",
     "Pillow>=10.0.0",
+    "pycairo>=1.26",
     "python-multipart>=0.0.22",
     "rapidfuzz>=3.6.0",
     "python-json-logger>=2.0.7",

@@ -73,8 +73,9 @@ def test_unknown_stop_asks_once(tmp_path):
     stopped = [e for e in evs if e.kind == "STOPPED"]
     run(deps, clock, evs[:2])
     run(deps, clock, stopped)                     # a redelivered event
-    kinds = [i["kind"] for i in deps.outbox.serve()]
-    assert kinds == ["question"]
+    served = deps.outbox.serve()
+    assert [i["kind"] for i in served] == ["question"]
+    assert (served[0]["trip_id"], served[0]["stop"]) == ("1a2b3c4d", "s1")    # the bot draws that stop
     rec = deps.records.get("1a2b3c4d")
     assert rec["stops"]["s1"]["status"] == "asked" and rec["stops"]["s1"]["asked_at"]
 
@@ -100,7 +101,7 @@ def test_stop_already_left_is_not_asked(tmp_path):
     assert rec["stops"]["s1"]["asked_at"] is None
     served = deps.outbox.serve()
     assert [i["kind"] for i in served] == ["arrival"]
-    asks = [line for line in served[0]["receipt"]["lines"] if line["glyph"] == "?"
+    asks = [line for line in served[0]["receipt"]["lines"] if line["glyph"] == "○"
             and any(":s1:" in json.dumps(b) for b in line["buttons"])]
     assert len(asks) == 1
 
@@ -129,7 +130,7 @@ def test_unanswered_stop_becomes_later_on_leaving(tmp_path):
     rec = deps.records.get("1a2b3c4d")
     assert rec["stops"]["s1"]["status"] == "later"
     arrival = next(i for i in deps.outbox.serve() if i["kind"] == "arrival")
-    assert "?" in json.dumps(arrival["receipt"])
+    assert any(line["glyph"] == "○" for line in arrival["receipt"]["lines"])
 
 
 def test_open_stop_at_back_home_becomes_later(tmp_path):
@@ -170,9 +171,10 @@ def test_a_stop_answer_names_it_and_learns_the_place(tmp_path):
     run(deps, clock, events_for(loop_with_a_stop()))
     apply_answer("1a2b3c4d", "s1", "Sauna", "Sauna on Ben Yehuda", deps)
     rec = deps.records.get("1a2b3c4d")
-    # What you did there is the trip's; where is the stop's (2026-12-02).
-    assert rec["purpose"] == {"name": "Sauna", "destination": None, "source": "stop_answer"}
-    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "Sauna on Ben Yehuda"
+    # What you did there names the stop; where is its detail (trip activities, 2026-12-19).
+    assert (rec.get("purpose") or {}).get("source") != "stop_answer"
+    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "Sauna"
+    assert rec["stops"]["s1"]["place"] == "Sauna on Ben Yehuda"
     assert "stop:s1" in rec["blocks"]
     assert any(p.name == "Sauna on Ben Yehuda" and p.lat for p in load_places(deps.places_path))
 
@@ -343,3 +345,21 @@ def test_the_span_never_carries_an_error_message(tmp_path, monkeypatch):   # pro
         handle_event(events_for(loop_with_a_stop())[0], deps)
     text = repr([(s.status.description, [e.attributes for e in s.events]) for s in exporter.get_finished_spans()])
     assert "32.08" not in text and "RuntimeError" in text
+
+
+def test_your_block_at_a_stop_names_it_and_it_is_not_asked_again(tmp_path):   # 6 Dec Sauna
+    import datetime as dt
+    from src.services.location.edits import trip_of
+    from tests.location_fixtures import ZONE
+
+    deps, clock = make_deps(tmp_path)
+    evs = events_for(loop_with_a_stop())
+    rec = run(deps, clock, evs[:2])                       # LEFT, STOPPED: the stop is asked about
+    s = trip_of(rec).stops[0]
+    local = lambda ts: ts.astimezone(ZONE).strftime("%Y-%m-%dT%H:%M:%S")
+    deps.events.create_event(date="2026-11-13", name="Coffee", start_time=local(s.start + dt.timedelta(minutes=1)),
+                             end_time=local(s.start + dt.timedelta(minutes=5)))
+    rec = run(deps, clock, evs[2:])                       # left the stop, then home
+    info = rec["stops"]["s1"]
+    assert (info["name"], info["status"]) == ("Coffee", "named") and "stop:s1" in rec["merged"]
+    assert "stop:s1" not in rec["blocks"]

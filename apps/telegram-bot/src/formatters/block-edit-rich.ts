@@ -1,7 +1,8 @@
 import type { InputFile } from "grammy";
 import type { InputRichMessage } from "@grammyjs/types";
 import type { DailyBlock } from "@mazkir/shared-types";
-import { escapeHtml } from "./telegram.js";
+import { escapeHtml, userText } from "./telegram.js";
+import { breadcrumbs, longDay } from "./breadcrumbs.js";
 
 /** Step sizes, largest first so the magnitudes align in columns with the
  *  biggest on the outside — chosen from on-device renders (spec §6.1). */
@@ -61,7 +62,8 @@ export function buildBlockEditRich(
   const length = ((toMinutes(end) - toMinutes(start)) + 1440) % 1440;
 
   const parts: string[] = [
-    `<h2>${escapeHtml(block.title)}</h2>`,
+    breadcrumbs([{ label: longDay(date), data: `day:${date}` }, { label: block.title }]),
+    `<h2>${userText(block.title)}</h2>`,
     `<p>${start} – ${end} · ${length}m · ${escapeHtml(block.source)}</p>`,
     "<table>" +
       `<tr><td>start ${start}</td>${nudgePad(block.id, date, "start", startDelta, endDelta)}</tr>` +
@@ -80,7 +82,6 @@ export function buildBlockEditRich(
         `adjsave:${date}:${block.id}:${startDelta}:${endDelta}`,
         "success",
       ) +
-      button("← back", `day:${date}`) +
     "</tg-button-row>",
     "<h3>this event</h3>",
     // Delete asks first: it removes the Google Calendar entry too, and a
@@ -89,7 +90,7 @@ export function buildBlockEditRich(
     // there (§6.3). Both carry the date, so they act on the day they were
     // drawn for rather than on today.
     confirmDelete
-      ? `<p>Delete <b>${escapeHtml(block.title)}</b>? ` +
+      ? `<p>Delete <b>${userText(block.title)}</b>? ` +
         "It also comes off Google Calendar if it is there.</p>" +
         "<tg-button-row>" +
           button("yes, delete", `evdel:yes:${date}:${block.id}`, "danger") +

@@ -12,6 +12,7 @@ leaves it (a span, a log line, the model's prompt, the vault) is built from
 from __future__ import annotations
 
 import datetime as dt
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -140,3 +141,12 @@ def safe_error(exc: BaseException) -> str:
     frames = traceback.extract_tb(exc.__traceback__)[-3:]
     where = " < ".join(f"{f.name}:{f.lineno}" for f in reversed(frames))
     return f"{type(exc).__name__} at {where}" if where else type(exc).__name__
+
+
+_POSITION = re.compile(r"\d{1,3}\.\d{3,}")
+
+
+def safe_text(text: str, fallback: str) -> str:
+    """A message for a person or a log line, or `fallback` when it holds anything that reads like a position."""
+    text = (text or "").strip()
+    return fallback if not text or _POSITION.search(text) else text

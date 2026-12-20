@@ -4,6 +4,8 @@ The decision tree `update_event` always used, in one place so the fast lane
 can run it after its receipt is on screen (fast-lane spec §7.5):
 
 - a block with no start can't be told to Google;
+- a block that has started and not ended waits until it ends, since Google
+  would invent an end that then merges back;
 - a span across midnight is left alone (Google keeps one event where Mazkir
   keeps two fragments);
 - only Mazkir's own calendar is ours to change;
@@ -28,6 +30,7 @@ def _skip(reason: str) -> dict:
 
 def sync_block(calendar: Any, events: Any, date_str: str, event_id: str) -> dict:
     """Create or update the Google entry for one block. Never raises."""
+    from src.services.approval import is_open
     from src.services.async_bridge import maybe_await
     from src.services.events_service import is_complete
     from src.services.interval import crosses_midnight
@@ -41,6 +44,10 @@ def sync_block(calendar: Any, events: Any, date_str: str, event_id: str) -> dict
         return _skip("proposed")
     if not stored.get("start_time"):
         return _skip("no_start_time")
+    if is_open(stored):
+        # Google would be handed a made-up end, which then merges back as
+        # when the block ended. Closing it syncs it (`approval.is_open`).
+        return _skip("open")
     if is_complete(stored) and crosses_midnight(stored["start_time"], stored["end_time"]):
         return _skip("crosses_midnight")
     if stored.get("source") == "photo":

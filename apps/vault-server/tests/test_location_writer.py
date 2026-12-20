@@ -469,3 +469,78 @@ def test_photo_with_no_replacement_goes_to_the_note(store):
     events_, run_tool = store
     apply_blocks(rec, plan_blocks(rec, []), run_tool=run_tool, events=events_, tz=TZ, vault=vault)
     assert "![[a.jpg]]" in vault.append_to_daily_section.call_args.kwargs["content"]
+
+
+# --- your block is what a stop was (6 Dec Sauna, trip activities spec §3) ------
+
+def apply_yours(rec, store, places=()):
+    """What the pipeline does: your blocks name the stops they are, then the plan is applied."""
+    from src.services.location.writer import name_stops_from_yours
+
+    events, _ = store
+    named = name_stops_from_yours(rec, events, TZ)
+    return apply(rec, store, places), named
+
+
+SAUNA_TRIP = {"name": "Sauna", "destination": None, "source": "guess"}
+
+
+def _sauna_day(store, named=None, name="Sauna", start="21:53", end="22:23"):
+    events, _ = store
+    mine = events.create_event(date="2026-11-06", name=name, start_time=f"2026-11-06T{start}:00",
+                               end_time=f"2026-11-06T{end}:00")
+    s1 = stop("s1", t(6, 21, 37), t(6, 22, 57))
+    rec = record(t(6, 21, 27), t(6, 23, 9), [s1], purpose=SAUNA_TRIP, named=named)
+    return mine, rec
+
+
+def test_your_block_inside_a_longer_stop_is_that_stop(store):          # 6 Dec
+    events, _ = store
+    mine, rec = _sauna_day(store, named={"s1": ("Country Club", "Country Club")})
+    rec, named = apply_yours(rec, store)
+    assert named == ["s1"]
+    info = rec["stops"]["s1"]
+    assert (info["name"], info["place"], info["status"], info["answered"]) == ("Sauna", "Country Club", "named", True)
+    assert info["from_block"] == mine["id"]
+    assert rec["merged"]["stop:s1"]["event_id"] == mine["id"] and "stop:s1" not in rec["blocks"]
+    assert rec["merged"]["stop:s1"]["disagree"] is None          # a stop is where you were: longer than what you did
+    [yours] = [e for e in events.get_events("2026-11-06") if e["id"] == mine["id"]]
+    assert (yours["start_time"], yours["end_time"]) == ("2026-11-06T21:53:00", "2026-11-06T22:23:00")
+    assert yours["trip"] == {"id": rec["id"], "part": "stop:s1"}
+    assert "trip" in rec["blocks"]                                # the trip stays, with Sauna inside it
+
+
+def test_your_block_names_an_unnamed_stop(store):
+    _, rec = _sauna_day(store)
+    rec, named = apply_yours(rec, store)
+    assert named == ["s1"] and rec["stops"]["s1"]["name"] == "Sauna" and rec["stops"]["s1"]["place"] is None
+    assert "stop:s1" in rec["merged"]
+
+
+def test_a_short_block_does_not_take_a_stop(store):                    # a phone call during the sauna
+    _, rec = _sauna_day(store, named={"s1": ("Country Club", "Country Club")}, name="Phone call",
+                        start="22:00", end="22:10")
+    rec, named = apply_yours(rec, store)
+    assert named == [] and rec["stops"]["s1"]["name"] == "Country Club" and rec["merged"] == {}
+
+
+def test_a_block_the_length_of_the_trip_is_the_trip_not_its_stop(store):
+    _, rec = _sauna_day(store, named={"s1": ("Country Club", "Country Club")}, name="Dog walk",
+                        start="21:27", end="23:09")
+    rec, named = apply_yours(rec, store)
+    assert named == [] and rec["stops"]["s1"]["name"] == "Country Club"
+    assert set(rec["merged"]) == {"trip"}
+
+
+def test_a_stop_you_named_as_an_activity_keeps_your_answer(store):
+    _, rec = _sauna_day(store, named={"s1": ("Coffee", "Cafe Blue")})
+    rec["stops"]["s1"]["answered"] = True
+    rec, named = apply_yours(rec, store)
+    assert named == [] and rec["stops"]["s1"]["name"] == "Coffee"
+
+
+def test_naming_a_stop_from_your_block_is_idempotent(store):
+    _, rec = _sauna_day(store)
+    rec, _ = apply_yours(rec, store)
+    rec, named = apply_yours(rec, store)
+    assert named == [] and rec["stops"]["s1"]["name"] == "Sauna" and "stop:s1" in rec["merged"]

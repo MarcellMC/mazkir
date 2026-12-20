@@ -21,6 +21,27 @@ export function escapeHtml(text: string): string {
     .replaceAll(">", "&gt;");
 }
 
+// A left-to-right mark, then a first-strong isolate around the text (U+200E,
+// U+2068 … U+2069; invisible in a diff). Telegram takes a line's direction from
+// its first strong letter, and our rows start with symbols and times, which
+// have none: a Hebrew name turned the whole line right-to-left, moving ┌ to the
+// right edge and showing a crumb's › as ‹ (owner, 2026-12-14). The mark makes
+// the line left-to-right; the isolate keeps the name's own direction inside it
+// and its neighbours out of it. The week bar's LRI…PDI showed isolates work.
+const LRM = "\u200e";
+const FSI = "\u2068";
+const PDI = "\u2069";
+
+/** User-written text (a name, a place, a title), escaped and isolated. */
+export function userText(text: string): string {
+  return `${LRM}${FSI}${escapeHtml(text)}${PDI}`;
+}
+
+/** A line whose words come from elsewhere (a receipt line), kept left-to-right. */
+export function ltrLine(html: string): string {
+  return `${LRM}${html}`;
+}
+
 export function progressBar(percent: number, length = 10): string {
   const filled = Math.round((percent / 100) * length);
   return "█".repeat(filled) + "░".repeat(length - filled);

@@ -1,6 +1,6 @@
 import { Composer } from "grammy";
 import { api } from "../api/client.js";
-import { buildDayRich } from "../formatters/day-rich.js";
+import { renderDay } from "../bot-utils/day-view.js";
 import { buildBlockEditRich } from "../formatters/block-edit-rich.js";
 import { editRich } from "../bot-utils/send-rich.js";
 import { buildNavKeyboard } from "../keyboards/nav.js";
@@ -12,7 +12,9 @@ import {
   stripSuppressedProposals,
 } from "../state/dismissed-proposals.js";
 import { noteOpenQuestion } from "../state/open-question.js";
+import { gapQuestion } from "../bot-utils/gap-question.js";
 import { clearNudgeDraft, noteNudgeDraft } from "../state/nudge-draft.js";
+import { inSandbox, refreshSandboxData, sandboxRefreshBusy } from "../bot-utils/sandbox-refresh.js";
 
 export const dayActionHandlers = new Composer();
 
@@ -26,14 +28,14 @@ export function hhmm(minutes: number): string {
 /** Re-render the day in place. Every action ends here, because the day view IS
  *  the feedback — a toast alone leaves stale glyphs and stale numbers on
  *  screen. */
-async function rerender(ctx: any, date: string): Promise<void> {
+export async function rerender(ctx: any, date: string): Promise<void> {
   const fresh = await api.getDaily(date);
   // Drop the proposals this chat has waved away. Without this, ✕ recomputes
   // and redraws the very row it just dismissed (spec §4.3 writes nothing by
   // design), so the tap read as broken.
   const data = stripSuppressedProposals(ctx.chat!.id, fresh);
   setSelectedDate(ctx.chat!.id, data.date);
-  await editRich(ctx, buildDayRich(data), { reply_markup: buildNavKeyboard("day") });
+  await editRich(ctx, await renderDay(data), { reply_markup: buildNavKeyboard("day") });
   noteDayView(ctx.chat!.id);
 }
 
@@ -67,6 +69,7 @@ async function toastFailure(ctx: any, err: unknown, what: string): Promise<void>
 // "refresh:2026-09-10" is parsed as a date.
 dayActionHandlers.callbackQuery(/^day:refresh:(.+)$/, async (ctx) => {
   const date = ctx.match[1]!;
+  if (inSandbox()) return refreshSandbox(ctx, date);
   try {
     await rerender(ctx, date);
     // After, not before: this used to report "Refreshed" and then fail, which
@@ -76,6 +79,22 @@ dayActionHandlers.callbackQuery(/^day:refresh:(.+)$/, async (ctx) => {
     await toastFailure(ctx, err, "Refresh");
   }
 });
+
+/** Sandbox only: ⟲ first copies the live data in again and restarts the sandbox
+ *  server (seconds), then redraws. The query is answered up front, so a failure
+ *  after that is a message rather than a toast. */
+async function refreshSandbox(ctx: any, date: string): Promise<void> {
+  if (sandboxRefreshBusy()) return void (await ctx.answerCallbackQuery({ text: "Already refreshing…" }));
+  await ctx.answerCallbackQuery({ text: "⏳ Copying live data into the sandbox…" });
+  const r = await refreshSandboxData();
+  if (!r.ok) return void (await ctx.reply(`✕ Sandbox refresh failed: ${r.why}`));
+  try {
+    await rerender(ctx, date);
+  } catch (err) {
+    markActiveSpanError(err);
+    await ctx.reply("✕ The data was copied, but redrawing the day failed. Send /day.");
+  }
+}
 
 dayActionHandlers.callbackQuery(/^day:approveall:(.+)$/, async (ctx) => {
   const date = ctx.match[1]!;
@@ -184,8 +203,7 @@ dayActionHandlers.callbackQuery(/^prop:edit:([^:]+):(\d+):(\d+)$/, async (ctx) =
     // one reply can finish it.
     if (String(err).includes("422")) {
       await ctx.answerCallbackQuery();
-      const question =
-        `${hhmm(start)}–${hhmm(end)} on ${date} is unaccounted — what was it?`;
+      const question = gapQuestion(date, hhmm(start), hhmm(end));
       await ctx.reply(question);
       noteOpenQuestion(ctx.chat!.id, question);
       return;
@@ -207,7 +225,7 @@ dayActionHandlers.callbackQuery(/^gap:fill:([^:]+):(\d+):(\d+)$/, async (ctx) =>
   // left the agent still needing the activity — a three-turn round trip for
   // one block, seen on 2026-09-12.
   const question =
-    `${hhmm(start)}–${hhmm(end)} on ${date} is unaccounted — what was it? ` +
+    `${gapQuestion(date, hhmm(start), hhmm(end))} ` +
     `Just the activity is enough, or say different times to change them.`;
   await ctx.reply(question);
   // Armed *after* the send, like day.ts does for the selected date: the

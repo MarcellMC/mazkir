@@ -31,6 +31,10 @@ export interface ReplyContext {
   text: string;
   /** Whether the original was from user or assistant (bot) */
   from: "user" | "assistant";
+  /** The interval, as full local timestamps, when the message answered is
+   *  the bot's own gap question ("04:35–14:06 on 2026-12-18 is unaccounted").
+   *  Its words named the date and the agent still re-derived it (2026-12-18). */
+  gap?: { start: string; end: string };
 }
 
 export interface ForwardContext {

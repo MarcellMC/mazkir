@@ -24,6 +24,8 @@ from src.services.hooks.validate_schema import validate_schema as _validate_sche
 from src.services.hooks.audit_log import audit_log as _audit_log_hook
 from src.services.hooks.sync_to_calendar import sync_to_calendar as _sync_to_calendar_hook
 from src.services.hooks.habit_hook import habit_hook as _habit_hook
+from src.services.hooks.trip_version import trip_version_hook as _trip_version_hook
+from src.services.hooks.your_block import your_block_hook as _your_block_hook
 from src.services.memory_service import MemoryService
 from src.services.preview import register_preview_fn, render_preview
 from src.services.skill_executor import LoopOutcome, SkillExecutor
@@ -299,6 +301,8 @@ class AgentService:
         register_hook("audit_log", _audit_log_hook)
         register_hook("sync_to_calendar", _sync_to_calendar_hook)
         register_hook("habit_hook", _habit_hook)
+        register_hook("trip_version", _trip_version_hook)
+        register_hook("your_block", _your_block_hook)
         # Register preview functions for destructive tools (idempotent)
         _register_destructive_previews()
         # Instantiate the skill loop orchestrator when skills are enabled.
@@ -542,7 +546,11 @@ class AgentService:
                         "distances, which blocks they became, and whether it is still open. Call it "
                         "before answering anything about a trip, and never ask the user for a time "
                         "the trip has. With neither argument, the latest trip. Places are short "
-                        "handles (m1, place:x) for find_visit / edit_trip."
+                        "handles (m1, place:x) for find_visit / edit_trip. It also returns `now`, "
+                        "where the user is right now from their live location: at home unless a "
+                        "trip is in progress, else the stop they are at or where they were last "
+                        "seen moving. Call it when asked where they are; never say you cannot see "
+                        "their location."
                     ),
                     "input_schema": {
                         "type": "object",
@@ -613,7 +621,8 @@ class AgentService:
                         "set_stop_times(stop_id, start?, end?) a time the user stated · "
                         "remove_stop(stop_id) · split_trip(at: a stop id, its start or end, or a time; "
                         "stop_side?, purpose_to?: first|second) · join_trips(other_trip_id) two adjacent "
-                        "closed trips · restore_block(part) a dismissed block back as a proposal. "
+                        "closed trips · restore_block(part) a dismissed block back as a proposal · "
+                        "end_trip_at(stop_id) the trip ended on reaching that stop. "
                         "Times are ISO with offset, or HH:MM on the trip's own day. An approved block is updated in "
                         "place. A result `cancelled` lists approved blocks the edit removed: tell the "
                         "user. Read get_trip first."
@@ -624,7 +633,8 @@ class AgentService:
                             "trip_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
                             "op": {"type": "string", "enum": [
                                 "name_trip", "name_stop", "add_stop", "split_stop", "merge_stops",
-                                "set_stop_times", "remove_stop", "split_trip", "join_trips", "restore_block"]},
+                                "set_stop_times", "remove_stop", "split_trip", "join_trips", "restore_block",
+                                "end_trip_at"]},
                             "name": {"type": "string"},
                             "destination": {"type": "string", "description": "name_trip: where the trip went"},
                             "stop_id": {"type": "string"},
@@ -637,7 +647,7 @@ class AgentService:
                             "stop_side": {"type": "string", "enum": ["first", "second"]},
                             "purpose_to": {"type": "string", "enum": ["first", "second"]},
                             "other_trip_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
-                            "part": {"type": "string", "description": "restore_block: stop:s2, leg:s1-s2, trip"},
+                            "part": {"type": "string", "description": "restore_block: stop:s2, leg:s1-s2, trip (a trip with legs: every dismissed part)"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
                         },
@@ -1185,7 +1195,10 @@ class AgentService:
                         "List a day's events exactly as /day shows them — calendar, "
                         "timeline, timed checkboxes and scheduled habits, merged. "
                         "Each row carries `complete`: false means the block is missing "
-                        "a start or an end time. Reaches the calendar, so it is not free. "
+                        "a start or an end time; `ongoing: true` means it has begun and "
+                        "has no end yet — the block a \"done at …\" closes, with "
+                        "update_event. A block still going on from yesterday is listed "
+                        "too, under its own `date`. Reaches the calendar, so it is not free. "
                         "For a trip's stops and times, call get_trip."
                     ),
                     "input_schema": {
@@ -1243,6 +1256,18 @@ class AgentService:
                         "if `ok` is false, say what did happen (it is saved in Mazkir) and "
                         "why it did not reach Google. Claiming a sync the result does not "
                         "confirm is how a reminder silently went missing for a month. "
+                        "Report the times from the result's `start_time` / `end_time`, "
+                        "not from what you meant to write. A span that crossed midnight "
+                        "comes back with `split_across_days` and a `days` list, because "
+                        "the ledger keeps one row per calendar day: say that, since /day "
+                        "shows one day at a time and the later half starts at 00:00 — "
+                        "left unsaid, that reads as a start time Mazkir lost. "
+                        "A complete block also comes back with `duration_minutes`: read "
+                        "it before you describe the block — a sleep of 2011 minutes is "
+                        "a wrong date, not a long night. A block with a start and no "
+                        "end that has already begun is open: it is not sent to Google "
+                        "(`calendar_sync.reason: \"open\"`) until update_event gives it "
+                        "an end. "
                         + _HABIT_TICK_NOTE
                     ),
                     "input_schema": {
@@ -1259,7 +1284,17 @@ class AgentService:
                                     "log tonight's sleep instead of last night's."
                                 ),
                             },
-                            "start_time": {"type": "string", "description": "Start time ISO or HH:MM"},
+                            "start_time": {
+                                "type": "string",
+                                "description": (
+                                    "Start time ISO or HH:MM. The date in a full timestamp "
+                                    "is the calendar date the clock showed, never the night "
+                                    "it belongs to: a sleep that began at 04:35 after a "
+                                    "night out on the 17th starts 2026-12-18T04:35. When "
+                                    "the message answers a question that named the times "
+                                    "(an unaccounted interval), use those timestamps as given."
+                                ),
+                            },
                             "end_time": {"type": "string", "description": "End time ISO or HH:MM"},
                             "duration_minutes": {
                                 "type": "integer",
@@ -1334,7 +1369,7 @@ class AgentService:
                 "handler": self._tool_create_event,
                 "risk": "write",
                 "pre_hooks": ["validate_schema"],
-                "post_hooks": ["habit_hook"],
+                "post_hooks": ["habit_hook", "your_block"],
             },
             "update_event": {
                 "schema": {
@@ -1425,7 +1460,7 @@ class AgentService:
                 "handler": self._tool_update_event,
                 "risk": "write",
                 "pre_hooks": ["validate_schema"],
-                "post_hooks": ["habit_hook"],
+                "post_hooks": ["habit_hook", "trip_version", "your_block"],
             },
             "delete_event": {
                 "schema": {
@@ -1465,6 +1500,7 @@ class AgentService:
                 "handler": self._tool_delete_event,
                 "risk": "destructive",
                 "pre_hooks": ["validate_schema"],
+                "post_hooks": ["trip_version"],
             },
         }
         if self.cards is not None:
@@ -2593,6 +2629,17 @@ class AgentService:
         if reply_to:
             from_role = reply_to.get("from", "user")
             text_parts.append(f'[Replying to {from_role}: "{reply_to["text"]}"]')
+            gap = reply_to.get("gap")
+            if gap and gap.get("start") and gap.get("end"):
+                # The bot's own gap question, with its interval as data. The
+                # question's words already named the date, and on 2026-12-18
+                # the agent still moved a 04:35 start to the day before.
+                text_parts.append(
+                    f"[That question was about the unaccounted interval "
+                    f"start_time={gap['start']} end_time={gap['end']}. Unless this "
+                    f"message gives other times, log exactly these: they already "
+                    f"carry the right calendar date, so do not re-derive it.]"
+                )
 
         if forwarded_from:
             text_parts.append(
@@ -2763,6 +2810,16 @@ class AgentService:
                 ])
         except Exception as e:
             logger.debug(f"Could not list incomplete blocks: {e}")
+
+        # Where the user is now (2026-12-13): home unless a trip is in progress. Without
+        # this line the agent told the owner it could not see a live share it was getting.
+        try:
+            from src.services.location import now as location_now, runtime as location_runtime
+            rt = location_runtime.get_runtime()
+            if rt is not None:
+                parts.extend(["", location_now.context_line(rt, self._current_chat_id or 0)])
+        except Exception as e:
+            logger.debug(f"Could not describe where the user is: {type(e).__name__}")
 
         selected = getattr(self, "_selected_date", None)
         if selected and selected != now.strftime("%Y-%m-%d"):
@@ -3668,6 +3725,7 @@ class AgentService:
 
     def _tool_list_events(self, params: dict) -> dict:
         import datetime as dt
+        from src.services.approval import still_running
         from src.services.events_service import is_complete
 
         date = params.get("date", dt.date.today().isoformat())
@@ -3694,6 +3752,37 @@ class AgentService:
             if e.get("trip"):
                 # A trip block: set_trip_purpose names it, by this id.
                 summary[-1]["trip"] = e["trip"]
+            if still_running(e):
+                summary[-1]["ongoing"] = True
+
+        # A block opened yesterday and still going on is part of today, as
+        # `/day` draws it (`_with_ongoing`) — but its row lives in yesterday's
+        # file, so a list of today alone never showed it. "01:50 end of Mazkir
+        # #dev session", said at 01:52, found nothing open, and became a
+        # second block with only an end (2026-12-19). Listed under its own
+        # date, which is where update_event will find it.
+        try:
+            previous = (dt.date.fromisoformat(date) - dt.timedelta(days=1)).isoformat()
+            for e in self.events.get_events(previous):
+                if still_running(e):
+                    summary.append({
+                        "id": e["id"],
+                        "date": previous,
+                        "name": e["name"],
+                        "type": e.get("type", "unknown"),
+                        "start_time": e.get("start_time"),
+                        "end_time": None,
+                        "location": e.get("location"),
+                        "activity": e.get("activity"),
+                        "complete": False,
+                        "ongoing": True,
+                        "logical_id": e.get("logical_id"),
+                        "photo_count": len(e.get("photos", [])),
+                        "source": e.get("source"),
+                    })
+        except Exception:
+            logger.warning("list_events: reading the day before %s failed", date, exc_info=True)
+
         result = {"events": summary, "date": date}
         if degraded:
             result["degraded"] = True
@@ -3816,9 +3905,16 @@ class AgentService:
         rt = location_runtime.get_runtime()
         if rt is None:
             return err(ErrorCode.STATE_CONFLICT, self._TRIPS_OFF)
+        from src.services.location import now as location_now
+        chat = self._current_chat_id or 0
         try:
-            return ok(view.get_trip(rt.deps, rt.handles, self._current_chat_id or 0,
-                                    trip_id=params.get("trip_id"), date=params.get("date")))
+            where = location_now.where_now(rt, chat)
+        except Exception as exc:
+            logger.debug(f"Could not describe where the user is: {type(exc).__name__}")
+            where = None
+        try:
+            return ok(view.get_trip(rt.deps, rt.handles, chat,
+                                    trip_id=params.get("trip_id"), date=params.get("date"), now=where))
         except KeyError:
             return err(ErrorCode.PATH_NOT_FOUND, "No such trip", details={"trip_id": params.get("trip_id")})
         except ValueError as exc:
@@ -3859,18 +3955,34 @@ class AgentService:
         rt = location_runtime.get_runtime()
         if rt is None:
             return err(ErrorCode.STATE_CONFLICT, self._TRIPS_OFF)
-        chat_id = self._current_chat_id or 0
+        from src.services.location.model import safe_error, safe_text
+
+        # `_fast.card`: the trip card's own call (run_tool only). It has no chat
+        # and no turn: no handles, nothing drawn, and no read-back of the trip,
+        # which would be read for whichever chat a concurrent turn has set.
+        card_call = bool((params.get("_fast") or {}).get("card"))
+        chat_id = 0 if card_call else (self._current_chat_id or 0)
         trip_id, op = params["trip_id"], params["op"]
         args = {k: v for k, v in params.items()
                 if k not in ("trip_id", "op", "_confidence", "_reasoning", "_fast") and v is not None}
         try:
             result = edits.apply_edit(trip_id, op, args, rt.deps,
-                                      resolve=lambda h: rt.handles.resolve(chat_id, h))
+                                      resolve=None if card_call else (lambda h: rt.handles.resolve(chat_id, h)),
+                                      osm=(params.get("_fast") or {}).get("osm") if card_call else None)
         except KeyError as exc:
             msg = "search again" if exc.args and exc.args[0] == "search again" else "No such trip or stop"
             return err(ErrorCode.PATH_NOT_FOUND, msg, details={"trip_id": trip_id, "stop_id": args.get("stop_id")})
         except ValueError as exc:
-            return err(ErrorCode.STATE_CONFLICT, str(exc))
+            # The message is shown and logged: never one that quotes a position.
+            return err(ErrorCode.STATE_CONFLICT, safe_text(str(exc), "That edit cannot be made"))
+        except Exception as exc:
+            # Caught here rather than by the executor, which logs the message and its traceback.
+            logger.error("edit_trip failed: %s", safe_error(exc))
+            return err(ErrorCode.EXTERNAL_FAILURE, "The edit failed")
+
+        if card_call:
+            return ok({"shown_to_user": False, **({"conflict": result["conflict"]} if result.get("conflict") else {}),
+                       **({"cancelled": list(result["cancelled"])} if result.get("cancelled") else {})})
 
         # The edit is saved from here on: nothing below may report it as failed.
         kept = result.get("trip_id") or trip_id
@@ -3975,6 +4087,7 @@ class AgentService:
             return card_error
         date = params.get("date", dt.date.today().isoformat())
 
+        from src.services.approval import is_open as _is_open
         from src.services.interval import (
             crosses_midnight, derive_interval, split_at_midnight,
         )
@@ -4044,6 +4157,12 @@ class AgentService:
             # start + default_event_duration, so this guard was refusing a
             # call that would have worked.
             calendar_sync = {"ok": False, "attempted": False, "reason": "no_start_time"}
+        elif _is_open({"start_time": start_time, "end_time": end_time}):
+            # Begun and not ended: "starting Mazkir #dev". The reminder above
+            # also has no end, but lies ahead; this one is happening now, and
+            # Google's made-up end would merge back as when it finished.
+            # `update_event` syncs it once it is closed (`approval.is_open`).
+            calendar_sync = {"ok": False, "attempted": False, "reason": "open"}
         elif proposed:
             # A suggestion the user has not accepted must not raise alerts on
             # their phone, and a dismissed one must not linger in Google.
@@ -4122,6 +4241,7 @@ class AgentService:
 
         created = []
         items = []
+        rows = []
         for frag_start, frag_end in fragments:
             frag_date = (frag_start or frag_end or f"{date}T00:00:00")[:10]
             frag = self.events.create_event(
@@ -4141,13 +4261,38 @@ class AgentService:
             )
             created.append(frag)
             items.append(frag["path"])
+            rows.append({
+                "event_id": frag["id"],
+                "date": frag_date,
+                "start_time": frag_start,
+                "end_time": frag_end,
+            })
 
         result = dict(created[0])
         result["event_id"] = result.pop("id")
         result["complete"] = complete
+        # The interval as it was actually stored, so the reply quotes the
+        # day's record rather than the times the call meant to write. Without
+        # these the result named no timestamp at all: on 2026-12-18 the agent
+        # stored a Sleep from 12-17 04:35 to 12-18 14:06 — a wrong date on the
+        # start — and replied "a solid ~9.5 hours", with nothing in front of
+        # it to say otherwise. The length is the number that gives that away.
+        result["start_time"] = rows[0]["start_time"]
+        result["end_time"] = rows[-1]["end_time"]
+        if complete:
+            from src.services.interval import minutes_between
+            result["duration_minutes"] = minutes_between(start_time, end_time)
         if len(created) > 1:
+            # `fragments` stays a list of ids: the habit hook picks the last
+            # one to tick, and the location writer turns them into refs.
             result["fragments"] = [c["id"] for c in created]
             result["logical_id"] = logical_id
+            result["split_across_days"] = True
+            # One entry per stored row, so the agent can say where each half
+            # went: a night's sleep is 23:00–23:59 under the first date and
+            # 00:00–04:35 under the second, and /day — which reads one date's
+            # file — shows the second half beginning at 00:00.
+            result["days"] = rows
         result["calendar_sync"] = calendar_sync
         if proposed:
             result["proposed"] = True
@@ -4258,11 +4403,17 @@ class AgentService:
                 params[field] = moved.strftime("%Y-%m-%dT%H:%M:%S")
 
         def _normalize_time(t: str | None) -> str | None:
+            # One rule, shared with create_event: a bare clock time of any
+            # shape ("4:35", "04:35", "23:00:00") is anchored to the date the
+            # event lives on. This used to anchor only a five-character value,
+            # so "23:00:00" was stored as a naked time with no date — and a
+            # start with no date is a row no day can read back.
             if not t:
+                # Preserved rather than normalized: an explicit None or "" is
+                # a caller clearing the field, not a time to anchor.
                 return t
-            if "T" not in t and len(t) <= 5:
-                return f"{date}T{t}:00"
-            return t
+            from src.services.interval import normalize_time
+            return normalize_time(t, date)
 
         updates = {}
         if "name" in params:
@@ -4271,6 +4422,20 @@ class AgentService:
             updates["start_time"] = _normalize_time(params["start_time"])
         if "end_time" in params:
             updates["end_time"] = _normalize_time(params["end_time"])
+        # A time is checked before it is stored, as create_event's are
+        # (`derive_interval`). On 2026-12-20 the agent passed end_time "null"
+        # to take back an end it had set, and the old five-character rule
+        # anchored it into "2026-12-19Tnull:00" — stored, pinned in user_set,
+        # and unreadable by everything after.
+        from src.services.interval import is_readable_time
+        for field in ("start_time", "end_time"):
+            value = updates.get(field)
+            if value and not is_readable_time(value):
+                return err(
+                    ErrorCode.SCHEMA_INVALID,
+                    f"{field} {params[field]!r} is not a time that can be read. "
+                    "Use a 24-hour HH:MM, or a full YYYY-MM-DDTHH:MM.",
+                )
         if "location" in params:
             updates["location"] = params["location"]
         # `category` is the pre-rename name for this field; accept it for one
@@ -4522,6 +4687,9 @@ class AgentService:
             return err(ErrorCode.PATH_NOT_FOUND, result["error"], details={"event_id": event_id})
 
         result["calendar_sync"] = calendar_sync
+        if isinstance(event.get("trip"), dict) and event["trip"].get("id"):
+            # Which trip lost a part: the trip_version hook bumps its card's version.
+            result["trip"] = {"id": event["trip"]["id"], "part": event["trip"].get("part")}
         # An event derived from a daily-note checkbox or a scheduled habit is
         # regenerated by MergerService on every read, so deleting the row only
         # clears it until the next one. The agent must not promise otherwise;

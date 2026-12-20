@@ -3,11 +3,20 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const api = vi.hoisted(() => ({
   getDaily: vi.fn(), setBlockState: vi.fn(), approveAll: vi.fn(),
   fillGap: vi.fn(), patchEvent: vi.fn(), deleteEvent: vi.fn(), cancelEvent: vi.fn(),
+  // The trip card is on by default (2026-12-10), so /day also lists the day's trips.
+  tripsOn: vi.fn(async () => ({ trips: [] })),
 }));
 vi.mock("../../src/api/client.js", () => ({ api }));
 
 const richMocks = vi.hoisted(() => ({ editRich: vi.fn(), sendRich: vi.fn() }));
 vi.mock("../../src/bot-utils/send-rich.js", () => richMocks);
+
+const sandbox = vi.hoisted(() => ({
+  inSandbox: vi.fn(() => false),
+  sandboxRefreshBusy: vi.fn(() => false),
+  refreshSandboxData: vi.fn(async () => ({ ok: true, why: "" })),
+}));
+vi.mock("../../src/bot-utils/sandbox-refresh.js", () => sandbox);
 
 import { dayActionHandlers } from "../../src/callbacks/day-actions.js";
 import { noteNudgeDraft, resetNudgeDrafts, takeNudgeDraft } from "../../src/state/nudge-draft.js";
@@ -153,6 +162,45 @@ describe("refresh", () => {
 
     expect(api.getDaily).toHaveBeenCalledWith("2026-09-10");
     expect(richMocks.editRich).toHaveBeenCalled();
+  });
+
+  it("on the live bot it only redraws: no data is copied", async () => {
+    await fire("day:refresh:2026-09-10");
+    expect(sandbox.refreshSandboxData).not.toHaveBeenCalled();
+  });
+
+  it("in the sandbox it copies the live data in again first, then redraws", async () => {
+    sandbox.inSandbox.mockReturnValueOnce(true);
+    api.getDaily.mockImplementation(async () => {
+      expect(sandbox.refreshSandboxData).toHaveBeenCalled();     // the redraw reads the fresh copy
+      return emptyDay;
+    });
+
+    const ctx = await fire("day:refresh:2026-09-10");
+
+    expect(ctx.answerCallbackQuery.mock.calls[0][0].text).toContain("Copying live data");
+    expect(api.getDaily).toHaveBeenCalledWith("2026-09-10");
+    expect(richMocks.editRich).toHaveBeenCalled();
+  });
+
+  it("in the sandbox a failed copy says so and leaves the day as it was", async () => {
+    sandbox.inSandbox.mockReturnValueOnce(true);
+    sandbox.refreshSandboxData.mockResolvedValueOnce({ ok: false, why: "sandbox refused: port 8001 is already in use" });
+
+    const ctx = await fire("day:refresh:2026-09-10");
+
+    expect(ctx.reply.mock.calls[0][0]).toContain("port 8001");
+    expect(api.getDaily).not.toHaveBeenCalled();
+  });
+
+  it("in the sandbox a second tap while copying starts nothing", async () => {
+    sandbox.inSandbox.mockReturnValueOnce(true);
+    sandbox.sandboxRefreshBusy.mockReturnValueOnce(true);
+
+    const ctx = await fire("day:refresh:2026-09-10");
+
+    expect(ctx.answerCallbackQuery.mock.calls[0][0].text).toContain("Already");
+    expect(sandbox.refreshSandboxData).not.toHaveBeenCalled();
   });
 
   it("reports a failed refresh as a failure, not as success", async () => {
@@ -354,10 +402,11 @@ describe("dismissing a proposal makes it go away", () => {
     // Asserted on the rendered markup, not on the store: the bug was that
     // the row came back on screen, so the screen is what has to be checked.
     // Before the fix this still contained "Sleep?".
-    expect(renderedHtml()).not.toContain("Sleep?");
+    // The tree /day (on by default) draws a guess as a marked name, the classic one as "Name?".
+    expect(renderedHtml()).not.toContain("Sleep");
     // The untouched gap still offers its own guess — otherwise this would
     // also pass if proposals had simply stopped rendering altogether.
-    expect(renderedHtml()).toContain("Gym?");
+    expect(renderedHtml()).toContain("Gym");
   });
 
   it("leaves a different chat's view alone", async () => {

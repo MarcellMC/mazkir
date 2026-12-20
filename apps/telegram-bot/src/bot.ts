@@ -12,6 +12,7 @@ import {
   calendarCommand,
   syncCommand,
   helpCommand,
+  tryTripCommand,
 } from "./commands/index.js";
 import { callbackHandlers } from "./callbacks/index.js";
 import { messageHandler } from "./conversations/message.js";
@@ -142,6 +143,7 @@ bot.use(tokensCommand);
 bot.use(calendarCommand);
 bot.use(syncCommand);
 bot.use(helpCommand);
+bot.use(tryTripCommand);
 
 // Callbacks (inline keyboard buttons)
 bot.use(callbackHandlers);

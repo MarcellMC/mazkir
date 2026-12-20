@@ -16,7 +16,23 @@ def test_outbox_serves_until_acked_then_drops_after_three(tmp_path):
 def test_serve_shape(tmp_path):
     ob = Outbox(tmp_path / "outbox.json")
     i = ob.add("arrival", {"text": "a"}, "1a2b3c4d")
-    assert ob.serve() == [{"id": i, "kind": "arrival", "receipt": {"text": "a"}}]
+    assert ob.serve() == [{"id": i, "kind": "arrival", "receipt": {"text": "a"}, "trip_id": "1a2b3c4d", "stop": None}]
+
+
+def test_a_question_names_its_stop(tmp_path):
+    ob = Outbox(tmp_path / "outbox.json")
+    ob.add("question", {"text": "q"}, "t1", key="q:t1:s2", stop="s2")
+    [item] = ob.serve()
+    assert (item["trip_id"], item["stop"]) == ("t1", "s2")
+
+
+def test_an_old_item_without_stop_serves_none(tmp_path):
+    import json
+    path = tmp_path / "outbox.json"
+    path.write_text(json.dumps({"items": [{"id": "x1", "kind": "question", "receipt": {"text": "q"},
+                                           "trip_id": "t1", "served": 0, "key": "q:t1:s1"}], "done_keys": []}))
+    [item] = Outbox(path).serve()
+    assert item["stop"] is None and item["trip_id"] == "t1"
 
 
 def test_outbox_survives_a_restart(tmp_path):
