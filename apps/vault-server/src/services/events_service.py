@@ -67,8 +67,9 @@ USER_SETTABLE_FIELDS = frozenset({
 # is optional: rows written before A2 lack them and keep their meaning.
 FAST_FIELDS = (
     "intent", "start_precision", "end_precision", "logical_date",
-    "place_id", "place_text", "project", "habit_completion", "evidence", "tags",
-    # A location trip's block: {"id": trip id, "part": "trip" | "leg:N" | "stop:sN"}.
+    "place_id", "place_text", "card", "habit_completion", "evidence", "tags",
+    # A location trip's block: {"id": trip id, "part": "trip" | "leg:N" | "stop:sN"}; a block
+    # of yours the trip merged with carries the same stamp plus "merged": True.
     "trip",
 )
 
@@ -413,6 +414,8 @@ class EventsService:
                         pass
 
             event.update(updates)
+            if "card" in updates and updates["card"] is None:
+                event.pop("card", None)   # an explicit null unlinks the block from its card
 
             # Provenance. Revert first, then pin: naming a field in both
             # reverts it and pins the new value, which is the only reading

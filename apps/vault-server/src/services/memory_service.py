@@ -26,6 +26,10 @@ class ConversationContext:
     # The tool record for the newest reply, which has no following user
     # message in history; `handle_message` prefixes it to the incoming one.
     trailing_trace: str = ""
+    # Memory cards the code chose for this message, rendered for the prompt.
+    cards: str = ""
+    # Paths of the cards in `cards`, so a later pick does not load one twice.
+    card_paths: tuple[str, ...] = ()
 
 
 class MemoryService:

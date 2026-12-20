@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from opentelemetry.trace import Status, StatusCode
 
+from src.services.cards.index import CardIndex
 from src.services.fast_lane.places import (PAUSE_KIND, add_pause_spot, learn_place, load_places, match_place,
                                            nearest)
 from src.services.geo import haversine_m
@@ -75,6 +76,7 @@ class TripDeps:
     map_index: Path | None = None      # the local map copy (map spec); None: no map, stops asked as before
     raw_dir: Path | None = None        # data/locations/raw: the points an edit's stop centre comes from
     calendar: Any = None               # CalendarService: an edit cancels the Google entry of a block it drops
+    cards: CardIndex | None = None     # memory cards: a plan of the trip's card is the trip (writer `_match`)
     # The runtime's tracker letting its open trip go at a stop (end_trip_at at the stop you are at):
     # (tracker trip id, tracker stop id, record id) -> done. None: no tracker.
     end_trip_in_stay: Callable[[str, str, str], bool] | None = None
@@ -338,7 +340,7 @@ def _apply(rec: dict, deps: TripDeps, places) -> None:
     for sid in name_stops_from_yours(rec, deps.events, deps.tz):
         deps.outbox.withdraw(question_key(rec["id"], sid))
     apply_blocks(rec, plan_blocks(rec, places), run_tool=deps.run_tool, events=deps.events, tz=deps.tz,
-                 vault=deps.vault)
+                 vault=deps.vault, cards=deps.cards)
 
 
 def _refresh_arrival(rec: dict, deps: TripDeps) -> None:

@@ -506,7 +506,7 @@ def test_your_block_inside_a_longer_stop_is_that_stop(store):          # 6 Dec
     assert rec["merged"]["stop:s1"]["disagree"] is None          # a stop is where you were: longer than what you did
     [yours] = [e for e in events.get_events("2026-11-06") if e["id"] == mine["id"]]
     assert (yours["start_time"], yours["end_time"]) == ("2026-11-06T21:53:00", "2026-11-06T22:23:00")
-    assert yours["trip"] == {"id": rec["id"], "part": "stop:s1"}
+    assert yours["trip"] == {"id": rec["id"], "part": "stop:s1", "merged": True}
     assert "trip" in rec["blocks"]                                # the trip stays, with Sauna inside it
 
 

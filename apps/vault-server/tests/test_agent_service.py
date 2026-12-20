@@ -66,6 +66,23 @@ class TestToolRegistry:
         assert "complete_task" in destructive
         assert "complete_habit" in destructive
 
+    def test_card_tools_absent_without_cards(self, agent):
+        for name in ("read_card", "create_card", "update_card", "delete_card"):
+            assert name not in agent.tools
+
+
+class TestCardPromptSections:
+    def test_no_cards_means_no_card_headings(self, agent):
+        from src.services.memory_service import ConversationContext
+        assert "## Memory cards" not in agent._build_static_prefix()
+        system = agent._build_system_prompt(ConversationContext([], "", "No data.", ""))
+        assert "Memory cards" not in system
+
+    def test_loaded_cards_reach_the_system_prompt(self, agent):
+        from src.services.memory_service import ConversationContext
+        ctx = ConversationContext([], "", "No data.", "", cards="### Dani (person)")
+        assert "## Memory cards loaded for this message\n### Dani (person)" in agent._build_system_prompt(ctx)
+
 
 class TestConfidenceGate:
     def test_safe_tools_always_pass(self, agent):

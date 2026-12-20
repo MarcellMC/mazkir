@@ -1,6 +1,7 @@
 """Agent loop with tool-use, confidence gate, and confirmation flow."""
 
 import base64
+import dataclasses
 import json
 import logging
 import time
@@ -28,6 +29,7 @@ from src.services.hooks.your_block import your_block_hook as _your_block_hook
 from src.services.memory_service import MemoryService
 from src.services.preview import register_preview_fn, render_preview
 from src.services.skill_executor import LoopOutcome, SkillExecutor
+from src.services.tool_handlers.cards import preview_delete_card as _preview_delete_card
 from src.services.tool_handlers.coding_handoff import (
     SESSION_CHOICES as _SESSION_CHOICES,
     preview_coding_session as _preview_coding_session,
@@ -58,6 +60,7 @@ _TOOL_STAGES = {
     "list_tasks": "Checking your tasks…", "list_habits": "Checking your habits…",
     "list_goals": "Checking your goals…", "get_tokens": "Counting tokens…",
     "create_event": "Writing…", "update_event": "Writing…", "delete_event": "Writing…",
+    "read_card": "Reading a card…", "create_card": "Writing…", "update_card": "Writing…",
 }
 
 # Canonical task-priority scale (matches memory/AGENTS.md and the Telegram UI):
@@ -169,6 +172,7 @@ def _register_destructive_previews() -> None:
         return line
 
     register_preview_fn("delete_event", _preview_delete_event)
+    register_preview_fn("delete_card", _preview_delete_card)
     register_preview_fn("delete_task", _preview_delete_task)
     register_preview_fn("archive_task", _preview_archive_task)
     register_preview_fn("delete_habit", _preview_delete_habit)
@@ -269,6 +273,8 @@ class AgentService:
         *,
         skill_registry: Any = None,
         router: Any = None,
+        cards: Any = None,
+        card_store: Any = None,
     ):
         self.claude = claude
         self.vault = vault
@@ -280,6 +286,9 @@ class AgentService:
         self._current_chat_id: int | None = None
         self.skill_registry = skill_registry
         self.router = router
+        # Memory cards: the four card tools exist only when an index is given.
+        self.cards = cards
+        self.card_store = card_store
         self.max_iterations = 10
         self.pending_confirmations: dict[str, PendingAction] = {}
         # Transient: set during a streaming handle_message turn, cleared in finally.
@@ -306,9 +315,36 @@ class AgentService:
                 run_loop=lambda *a, **kw: self._run_loop(*a, **kw),
                 build_base_system_prompt=self._build_system_prompt,
                 build_static_prefix=self._build_static_prefix,
+                cards=self.cards,
+                add_cards=self._add_router_cards,
             )
         else:
             self._skill_executor = None
+
+    def _add_router_cards(self, context: Any, names: Any) -> Any:
+        """Add the cards the router named to those code loaded, once each. Never raises."""
+        try:
+            import datetime as _dt
+            from src.services.cards.context import render_cards
+            have = set(context.card_paths)
+            fresh = []
+            for name in names:
+                card = self.cards.get(name)
+                if card is not None and card.path not in have:
+                    have.add(card.path)
+                    fresh.append(card)
+            if not fresh:
+                return context
+            today = _dt.datetime.now(self.vault.tz).date()
+            section = render_cards(self.cards, self.events, self.vault, fresh, today)
+            return dataclasses.replace(
+                context,
+                cards="\n\n".join(p for p in (context.cards, section) if p),
+                card_paths=tuple(context.card_paths) + tuple(c.path for c in fresh),
+            )
+        except Exception:
+            logger.warning("could not add the router's cards", exc_info=True)
+            return context
 
     # ── Tool Registry ────────────────────────────────────────────
 
@@ -953,7 +989,11 @@ class AgentService:
             "save_knowledge": {
                 "schema": {
                     "name": "save_knowledge",
-                    "description": "Save a knowledge note (idea, fact, or reference).",
+                    "description": (
+                        "Save a knowledge note (idea, fact, or reference). Not for facts about a "
+                        "person, group or activity: those go on a memory card (create_card or "
+                        "update_card)."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -1305,6 +1345,10 @@ class AgentService:
                             "photo_path": {"type": "string", "description": "Path to photo (optional)"},
                             "caption": {"type": "string", "description": "Photo caption (optional)"},
                             "wikilinks": {"type": "array", "items": {"type": "string"}, "description": "Wikilinks (optional)"},
+                            "card": {
+                                "type": "string",
+                                "description": "A memory card this block belongs to (its name or alias). Optional.",
+                            },
                             "proposed": {
                                 "type": "boolean",
                                 "description": (
@@ -1396,6 +1440,10 @@ class AgentService:
                                     "Not the event's life category."
                                 ),
                             },
+                            "card": {
+                                "type": ["string", "null"],
+                                "description": "A memory card this block belongs to (its name or alias). Optional. Send null to remove the link.",
+                            },
                             "revert_fields": {
                                 "type": "array", "items": {"type": "string"},
                                 "description": (
@@ -1455,6 +1503,8 @@ class AgentService:
                 "post_hooks": ["trip_version"],
             },
         }
+        if self.cards is not None:
+            tools.update(self._card_tool_entries())
         from src.services.tool_registry import stamp_tool_registry
         stamp_tool_registry(tools)
         # File-tier writes touch distinct vault paths via the resolver, so they
@@ -1481,6 +1531,122 @@ class AgentService:
             if name in tools and "sync_to_calendar" not in tools[name].get("post_hooks", []):
                 tools[name].setdefault("post_hooks", []).append("sync_to_calendar")
         return tools
+
+    def _card_tool_entries(self) -> dict[str, dict]:
+        """The four memory-card tools (registered only when a card index exists)."""
+        conf = {"_confidence": {"type": "number"}, "_reasoning": {"type": "string"}}
+        return {
+            "read_card": {
+                "schema": {
+                    "name": "read_card",
+                    "description": (
+                        "Read a memory card: what Mazkir knows about a person, group or activity, "
+                        "with its links and what the ledger shows (last seen, next plans, open "
+                        "todos). Cards already loaded for this message are in the system prompt; "
+                        "use this for any other card."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Card name or alias"},
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "handler": self._tool_read_card,
+                "risk": "safe",
+                "pre_hooks": [],
+            },
+            "create_card": {
+                "schema": {
+                    "name": "create_card",
+                    "description": (
+                        "Create a memory card for a person, group or activity Mazkir should "
+                        "remember. Put a field in `inferred` only when you worked it out yourself "
+                        "rather than heard it."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "category": {
+                                "type": "string",
+                                "enum": ["activity", "place", "person", "group"],
+                                "description": "What the card is about",
+                            },
+                            "name": {"type": "string", "description": "Card title"},
+                            "fields": {
+                                "type": "object",
+                                "description": (
+                                    "Card fields: aliases, tags, status, belongs_to, inferred, "
+                                    "and the fields of its category. Links are card names."
+                                ),
+                            },
+                            "body": {"type": "string", "description": "Free text for the card"},
+                            **conf,
+                        },
+                        "required": ["category", "name"],
+                    },
+                },
+                "handler": self._tool_create_card,
+                "risk": "write",
+                "pre_hooks": ["validate_schema"],
+            },
+            "update_card": {
+                "schema": {
+                    "name": "update_card",
+                    "description": (
+                        "Change a memory card: fields, body text, status, or its name "
+                        "(`new_name`; the old name stays as an alias). When a fact changes, also "
+                        "pass `history` (\"moved studio\") so the old value is kept with its date. "
+                        "To retire a card nobody needs any more, set `status: retired`."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Card name or alias"},
+                            "fields": {"type": "object", "description": "Fields to set"},
+                            "unset": {
+                                "type": "array", "items": {"type": "string"},
+                                "description": "Fields to remove",
+                            },
+                            "body": {"type": "string", "description": "Text to add to the card"},
+                            "history": {
+                                "type": "string",
+                                "description": "What changed, kept in the card's history with today's date",
+                            },
+                            "new_name": {"type": "string", "description": "Rename the card"},
+                            **conf,
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "handler": self._tool_update_card,
+                "risk": "write",
+                "pre_hooks": ["validate_schema"],
+            },
+            "delete_card": {
+                "schema": {
+                    "name": "delete_card",
+                    "description": (
+                        "Delete a memory card. Only for a card created by mistake: for anything "
+                        "that was real, set `status: retired` with update_card instead, which "
+                        "keeps links to it working."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Card name or alias"},
+                            **conf,
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "handler": self._tool_delete_card,
+                "risk": "destructive",
+                "preview": True,
+                "pre_hooks": ["validate_schema"],
+            },
+        }
 
     def _tool_schemas(self) -> list[dict]:
         """Get tool schemas for Claude API call."""
@@ -1610,6 +1776,15 @@ class AgentService:
             "vault.snapshot.compute_ms",
             int((time.perf_counter() - t0) * 1000),
         )
+        if self.cards is not None:
+            import datetime as _dt
+            from src.services.cards.context import loaded_cards
+            section, paths = loaded_cards(
+                self.cards, self.events, self.vault,
+                text=text, reply_text=(reply_to or {}).get("text"),
+                now=_dt.datetime.now(self.vault.tz),
+            )
+            context = dataclasses.replace(context, cards=section, card_paths=paths)
 
         messages = []
         if context.summary:
@@ -1999,6 +2174,7 @@ class AgentService:
                                     ctx={
                                         "vault": self.vault,
                                         "events": self.events,
+                                        "cards": self.cards,
                                         "tool": tool_entry,
                                     },
                                 )
@@ -2577,6 +2753,16 @@ class AgentService:
             parts.append(skill.system_prompt)
             parts.append("")
         parts.extend(self._static_guidelines())
+        card_lines = self.cards.index_lines() if self.cards is not None else []
+        if card_lines:
+            parts.extend([
+                "",
+                "## Memory cards",
+                "Cards are what Mazkir remembers about the owner. Fields listed as guessed are "
+                "Mazkir's guesses; anything the owner says replaces them. Use read_card for a card "
+                "not loaded below, create_card or update_card to change what Mazkir remembers.",
+                *card_lines,
+            ])
         return "\n".join(parts)
 
     def _build_system_prompt(self, context) -> str:
@@ -2598,6 +2784,9 @@ class AgentService:
 
         if context.knowledge:
             parts.extend(["", "## Relevant knowledge", context.knowledge])
+
+        if getattr(context, "cards", ""):
+            parts.extend(["", "## Memory cards loaded for this message", context.cards])
 
         # Push, not pull. The agent will not call a tool to discover
         # something it does not know to look for — that is Bug B — so
@@ -3447,6 +3636,33 @@ class AgentService:
             items=[result["path"]],
         )
 
+    # ── Memory cards ─────────────────────────────────────────────
+
+    def _card_today(self):
+        import datetime as _dt
+        return _dt.datetime.now(self.vault.tz).date()
+
+    def _card_store_or_error(self) -> dict | None:
+        if self.card_store is None:
+            return err(ErrorCode.EXTERNAL_FAILURE, "The card store is not available.")
+        return None
+
+    def _tool_read_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import read_card
+        return read_card(self.cards, self.events, self.vault, params, self._card_today())
+
+    def _tool_create_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import create_card
+        return self._card_store_or_error() or create_card(self.card_store, params, self._card_today())
+
+    def _tool_update_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import update_card
+        return self._card_store_or_error() or update_card(self.card_store, params, self._card_today())
+
+    def _tool_delete_card(self, params: dict) -> dict:
+        from src.services.tool_handlers.cards import delete_card
+        return self._card_store_or_error() or delete_card(self.card_store, params)
+
     def _tool_daily_add_task(self, params: dict) -> dict:
         from src.services.tool_handlers.daily import daily_add_task
         return daily_add_task(self.vault, params)
@@ -3844,10 +4060,31 @@ class AgentService:
         except ValueError as exc:
             return err(ErrorCode.STATE_CONFLICT, str(exc))
 
+    def _event_card_link(self, params: dict) -> tuple[str | None, dict | None]:
+        """`(link, error)` for an event tool's `card` param.
+
+        With no card index the param is ignored. A name that resolves to no
+        single card is an error, since writing it would link the block to nothing.
+        """
+        name = params.get("card")
+        if self.cards is None or not name:
+            return None, None
+        from src.services.cards.facts import card_ref
+        link = card_ref(self.cards, name)
+        if link is None:
+            return None, err(
+                ErrorCode.PATH_NOT_FOUND,
+                f"no card named {name!r}; create it with create_card first",
+            )
+        return link, None
+
     def _tool_create_event(self, params: dict) -> dict:
         import datetime as dt
         if not self.events:
             return err(ErrorCode.EXTERNAL_FAILURE, "Events service not available")
+        card_link, card_error = self._event_card_link(params)
+        if card_error:
+            return card_error
         date = params.get("date", dt.date.today().isoformat())
 
         from src.services.approval import is_open as _is_open
@@ -3883,6 +4120,9 @@ class AgentService:
         # The fast lane's hidden argument (spec §9.1, §7.5): the block's own
         # fields, and whether Google waits until the receipt has been shown.
         fast = params.get("_fast") or {}
+        fields = dict(fast.get("fields") or {})
+        if card_link:
+            fields["card"] = card_link
 
         # Extract HH:MM for GCal (strip date prefix if present)
         def _extract_hhmm(iso_time: str | None) -> str | None:
@@ -4017,7 +4257,7 @@ class AgentService:
                 source_ids=source_ids,
                 logical_id=logical_id,
                 proposed=proposed,
-                fields=fast.get("fields"),
+                fields=fields,
             )
             created.append(frag)
             items.append(frag["path"])
@@ -4103,6 +4343,10 @@ class AgentService:
             return err(ErrorCode.EXTERNAL_FAILURE, "Events service not available")
 
         from src.services.events_service import USER_SETTABLE_FIELDS
+
+        card_link, card_error = self._event_card_link(params)
+        if card_error:
+            return card_error
 
         resolved = self._resolve_reference(params)
         if not resolved["ok"]:
@@ -4273,6 +4517,12 @@ class AgentService:
                 updates[key] = value
         if fast.get("state") in ("approved", "dismissed"):
             updates["state"] = fast["state"]
+        # The tool's own `card` param wins over a fast-lane field; null unlinks.
+        if self.cards is not None and "card" in params:
+            if params["card"] is None:
+                updates["card"] = None
+            elif card_link:
+                updates["card"] = card_link
 
         # Every field the user names in an edit is a field they have now
         # claimed: without pinning, the next merge puts the source's value

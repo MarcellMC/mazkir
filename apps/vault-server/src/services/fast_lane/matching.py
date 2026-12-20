@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from src.services.block_resolver import resolve_block
+from src.services.cards.facts import block_card
+from src.services.cards.index import CardIndex
 
 SAME_PLAN_WINDOW = dt.timedelta(hours=2)
 OVERLAP_SHARE = 0.5
@@ -93,11 +95,28 @@ def find_target(reference: str, *, reply_text: str | None, selected: list[dict],
     return pick(list(later), NAMED) if later else None
 
 
-def same_activity(name: str | None, tags, block: dict) -> bool:
+def _card_path(cards: CardIndex | None, card: str | None) -> str | None:
+    """The file of the card a `[[Name]]` link resolves to, by name or alias; None when none does."""
+    found = block_card(cards, {"card": card}) if card else None
+    return found.path if found is not None else None
+
+
+def _same_card(path: str | None, block: dict, cards: CardIndex | None) -> bool:
+    if path is None:
+        return False
+    found = block_card(cards, block)
+    return found is not None and found.path == path
+
+
+def same_activity(name: str | None, tags, block: dict, card: str | None = None,
+                  cards: CardIndex | None = None) -> bool:
+    """Same name, same activity tag, or the same card: "Work with Dani" and "LCD setup" when both link to it."""
     if name and resolve_block(_bare(name), [block]).get("ok"):
         return True
     activity = _norm(block.get("activity"))
-    return bool(activity) and activity in {_norm(t) for t in tags or ()}
+    if activity and activity in {_norm(t) for t in tags or ()}:
+        return True
+    return _same_card(_card_path(cards, card), block, cards)
 
 
 def _is_plan(block: dict) -> bool:
@@ -121,23 +140,51 @@ def _share(block: dict, start, end, tz) -> float:
     return overlap / shortest if overlap > 0 and shortest > 0 else 0.0
 
 
+def _booked(path: str | None, blocks: list[dict], moment: dt.datetime, cards: CardIndex | None,
+            logical_date: dt.date | None = None) -> dict | None:
+    """An untimed plan or proposal of the record's card: a booked day, done.
+
+    With the record's logical day known, only a plan on that day: "finished
+    at 04:00" on the 17th ends the night job booked for the 16th, not the one
+    booked for the 17th. Without it, the latest day not after the moment.
+    """
+    if path is None:
+        return None
+    booked = [b for b in blocks if _is_plan(b) and not b.get("start_time") and _same_card(path, b, cards)]
+    if logical_date is not None:
+        return next((b for b in booked if b.get("date") == logical_date.isoformat()), None)
+    day = moment.date().isoformat()
+    booked = [b for b in booked if str(b.get("date") or "") <= day]
+    return max(booked, key=lambda b: str(b.get("date") or ""), default=None)
+
+
 def match_record(name: str | None, tags, start: dt.datetime | None, end: dt.datetime | None,
-                 candidates: list[dict], tz, intent: str = "record") -> Match:
+                 candidates: list[dict], tz, intent: str = "record", card: str | None = None,
+                 cards: CardIndex | None = None, logical_date: dt.date | None = None) -> Match:
     """Spec §7.1, in order: close, confirm, update, Sleep, close-the-other, create.
 
     A plan only moves a plan or proposal of its activity within ±2 h, so it
     never adds a second one (revised 2026-10-03); it touches no record.
+    A record first confirms, and a plan first moves, an untimed plan of its
+    card on its logical day (memory cards): a booked day has no time to be
+    within 2 h of.
     """
     blocks = [b for b in candidates if b.get("state") != "dismissed"]
-    same = [b for b in blocks if same_activity(name, tags, b)]
+    path = _card_path(cards, card)
+    same = [b for b in blocks if same_activity(name, tags, b) or _same_card(path, b, cards)]
+    moment = start or end
     if intent == "plan":
+        # A time for a day already booked for its card gives the booking that time.
+        if moment is not None and (booked := _booked(path, same, moment, cards, logical_date)) is not None:
+            return Match("move", booked)
         if start is not None:
             for b in same:
                 bs = instant(b.get("start_time"), tz)
                 if _is_plan(b) and bs is not None and abs(bs - start) <= SAME_PLAN_WINDOW:
                     return Match("move", b)
         return Match("create")
-    moment = start or end
+    if moment is not None and (booked := _booked(path, same, moment, cards, logical_date)) is not None:
+        return Match("confirm", booked)
     if end is not None:
         for b in same:
             bs = instant(b.get("start_time"), tz)

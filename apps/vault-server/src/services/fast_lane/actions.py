@@ -16,6 +16,8 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
+from src.services.cards.facts import card_ref
+from src.services.cards.index import CardIndex
 from src.services.fast_lane.contract import ACTIVITY_TAGS, FAST_OPS, Clause, ParseResult
 from src.services.fast_lane.habits import match_habit
 from src.services.fast_lane.matching import instant, match_record
@@ -66,10 +68,16 @@ class PlanInputs:
     habits: list[dict] = field(default_factory=list)
     places: list[Place] = field(default_factory=list)
     todos: list[str] = field(default_factory=list)   # today's open todos; a scheduled one starts with its time
+    cards: CardIndex | None = None                   # memory cards: a block names the one it belongs to
 
 
 def _wire(moment: dt.datetime | None) -> str | None:
     return to_wire(moment) if moment is not None else None
+
+
+def _card(c: Clause, inputs: PlanInputs) -> str | None:
+    """The card a clause's block belongs to: its project words first, then its name."""
+    return card_ref(inputs.cards, c.project, c.name)
 
 
 def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) -> dict[str, Any]:
@@ -79,7 +87,7 @@ def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) ->
         "logical_date": p.logical_date.isoformat() if p.logical_date else None,
         "place_id": place.id if place else None,
         "place_text": c.place if c.place and place is None else None,
-        "project": c.project,
+        "card": _card(c, inputs),   # the parsed project words stay input only
         "evidence": {"text": c.evidence, "message_id": inputs.message_id},
         "tags": list(c.tags) or None,   # #green is the owner's reserved tag, kept for his analysis
     }
@@ -162,18 +170,21 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
         return [PlannedLine("block", "proposal", name, steps=(_create(c, p, inputs, proposed=True),),
                             reason=r.reason, **common)]
     tz = inputs.now.tzinfo
+    card = _card(c, inputs)
     precision = {"start_precision": p.start_precision, "end_precision": p.end_precision}
     if r.outcome == "plan":
         # A plan moves a plan or proposal of its activity within ±2 h rather than
         # adding a second (§7.1, revised 2026-10-03); a proposal it moves is approved.
-        m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, intent="plan")
+        m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, intent="plan",
+                         card=card, cards=inputs.cards, logical_date=p.logical_date)
         if m.kind == "move":
             step = _update(m.block, start=_wire(p.start), end=_wire(p.end),
                            fields={"intent": "plan", **precision},
                            state="approved" if m.block.get("proposed") else None)
             return [PlannedLine("edit", "plan", m.block.get("name") or name, steps=(step,), **common)]
         return [PlannedLine("block", "plan", name, steps=(_create(c, p, inputs),), **common)]
-    m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz)
+    m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, card=card, cards=inputs.cards,
+                     logical_date=p.logical_date)
     if m.kind == "close":
         opened = instant(m.block.get("start_time"), tz)
         earlier = p.start is not None and opened is not None and p.start < opened

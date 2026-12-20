@@ -118,10 +118,13 @@ class ClaudeService:
         user_msg: str,
         recent_messages: list[dict],
         skill_catalog: list[dict],
+        card_lines: list[str] | None = None,
+        card_names: list[str] | None = None,
     ) -> dict:
         """Call Haiku with a structured prompt asking for a single skill name.
 
-        Returns {"skill": <name>, "reason": <short string>}.
+        Returns {"skill": <name>, "reason": <short string>}, plus "cards" (up to
+        3 of `card_names`, which the schema holds to real names) when cards exist.
         """
         catalog_lines = "\n".join(
             f"- {s['name']}: {s['description']}\n  use when: {s['when_to_use']}"
@@ -133,6 +136,11 @@ class ClaudeService:
             f"Available skills:\n{catalog_lines}\n\n"
             "Pick the single best match. When uncertain, pick 'mazkir'."
         )
+        if card_names:
+            system += (
+                "\n\nMemory cards (pick up to 3 the message is about, directly or "
+                "indirectly, or none):\n" + "\n".join(card_lines or [])
+            )
 
         # The conversation is quoted inside one user message, not replayed as
         # turns. Replayed as turns, the router sits mid-chat in the assistant's
@@ -148,9 +156,22 @@ class ClaudeService:
             if transcript else user_msg
         )
 
+        properties = {
+            "skill": {
+                "type": "string",
+                "enum": [s["name"] for s in skill_catalog],
+            },
+            "reason": {"type": "string"},
+        }
+        required = ["skill", "reason"]
+        if card_names:
+            # An empty enum is invalid JSON schema, so no cards means no property.
+            properties["cards"] = {"type": "array", "items": {"type": "string", "enum": card_names}}
+            required.append("cards")
+
         response = self.client.messages.create(
             model="claude-haiku-4-5-20251001",
-            max_tokens=128,
+            max_tokens=192 if card_names else 128,
             system=system,
             messages=[{"role": "user", "content": content}],
             # Structured output: the reply is valid JSON naming a real skill,
@@ -161,14 +182,8 @@ class ClaudeService:
                     "type": "json_schema",
                     "schema": {
                         "type": "object",
-                        "properties": {
-                            "skill": {
-                                "type": "string",
-                                "enum": [s["name"] for s in skill_catalog],
-                            },
-                            "reason": {"type": "string"},
-                        },
-                        "required": ["skill", "reason"],
+                        "properties": properties,
+                        "required": required,
                         "additionalProperties": False,
                     },
                 },

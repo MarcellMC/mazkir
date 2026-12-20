@@ -13,6 +13,8 @@ from src.tracing_setup import configure_tracing, instrument_fastapi
 from src.services.vault_service import VaultService
 from src.services.claude_service import ClaudeService
 from src.services.calendar_service import CalendarService
+from src.services.cards.index import CardIndex
+from src.services.cards.store import CardStore
 from src.services.memory_service import MemoryService
 from src.services.agent_service import AgentService
 from src.services.skill_registry import SkillRegistry
@@ -35,6 +37,7 @@ vault: VaultService | None = None
 claude: ClaudeService | None = None
 calendar: CalendarService | None = None
 memory: MemoryService | None = None
+cards: CardIndex | None = None
 agent: AgentService | None = None
 timeline: "TimelineService | None" = None
 generation: "GenerationService | None" = None
@@ -97,7 +100,7 @@ async def _location_clock_loop(runtime, notifier: "TelegramNotifier", interval_s
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global vault, claude, calendar, memory, agent, timeline, generation, imagery, events, notes
+    global vault, claude, calendar, memory, cards, agent, timeline, generation, imagery, events, notes
     global coding_tasks, _coding_tasks_poller_task, _location_clock_task
 
     sandbox_guard.enforce(settings)
@@ -119,6 +122,11 @@ async def lifespan(app: FastAPI):
     memory.window_size = settings.conversation_window_size
     memory.initialize()
     logger.info("Memory service initialized")
+
+    # Memory cards: the index reads 20-cards/ (absent folder is fine), the store writes it.
+    cards = CardIndex(settings.vault_path)
+    card_store = CardStore(vault, cards)
+    logger.info("Card index initialized: %d card(s)", len(cards.all(include_retired=True)))
 
     if settings.enable_calendar_sync:
         calendar_include = [c.strip() for c in settings.google_calendar_include.split(",") if c.strip()] or None
@@ -187,6 +195,8 @@ async def lifespan(app: FastAPI):
             skill_registry=skill_registry,
             router=router_service,
             coding_tasks=coding_tasks,
+            cards=cards,
+            card_store=card_store,
         )
         memory._claude = claude
         logger.info("Agent service initialized")
@@ -238,7 +248,7 @@ async def lifespan(app: FastAPI):
             from src.logging_setup import emit_location_trips
             from src.services.location.runtime import build_runtime, set_runtime
             location_runtime = build_runtime(settings, agent=agent, events=events, vault=vault,
-                                             claude=claude, log=emit_location_trips)
+                                             claude=claude, log=emit_location_trips, cards=cards)
             set_runtime(location_runtime)
             map_updater = None
             if settings.location_map == "on":
@@ -297,6 +307,10 @@ def get_calendar() -> CalendarService | None:
 
 def get_memory() -> MemoryService | None:
     return memory
+
+
+def get_cards() -> CardIndex | None:
+    return cards
 
 
 def get_agent() -> AgentService | None:

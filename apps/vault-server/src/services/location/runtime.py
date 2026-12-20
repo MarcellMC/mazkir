@@ -432,6 +432,29 @@ class LocationRuntime:
                 confirm = "trip" in parts
             return self._settle_parts(rec, parts, action, out, keep_approved=False, confirm=confirm)
 
+    def settle_merges(self, trip_id: str, action: str) -> list[tuple[str, str]]:
+        """✓ (`ok`) or ✕ (`no`) on the trip's own block in /day, for the blocks of yours it merged with.
+
+        What ✓ All/✕ All does to them (ruling R12): ✓ keeps what location
+        filled, ✕ puts your block back and stops location filling it again.
+        A merge settled before is left as it was. Returns the blocks the route
+        must push to Google, after its approvals; nothing when the trip is
+        gone or was joined into another.
+        """
+        syncs: list[tuple[str, str]] = []
+        with self.deps.records.lock_for(trip_id):
+            rec = self.deps.records.get(trip_id)
+            if rec is None or rec.get("joined_into"):
+                return syncs
+            pending = [m for m in (rec.get("merged") or {}).values() if not m.get("confirmed")]
+            if not pending:
+                return syncs
+            for merged in pending:
+                if self._settle_merged(merged, action):
+                    syncs.append((merged["date"], merged["event_id"]))
+            self.deps.records.save(rec)
+        return syncs
+
     def _settle_parts(self, rec: dict, parts: list[str], action: str, out: dict[str, Any], *,
                       keep_approved: bool, confirm: bool) -> dict[str, Any]:
         state = "approved" if action == "ok" else "dismissed"
@@ -450,6 +473,11 @@ class LocationRuntime:
             if merged and not merged.get("confirmed"):
                 if self._settle_merged(merged, action):
                     out["syncs"].append((merged["date"], merged["event_id"]))
+                # A block of yours still waiting (a booked day's proposal, a plan
+                # once begun): ✓ on the trip is ✓ on it too, through the route's
+                # set_event_state like a trip part. ✕ only puts it back.
+                if action == "ok" and self._pending(merged):
+                    out["approvals"].append((merged["date"], merged["event_id"], "approved"))
         if action == "ok" and confirm:
             rec["confirmed"] = True
         self.deps.records.save(rec)
@@ -458,6 +486,11 @@ class LocationRuntime:
         if kept:
             out["toast"] = "Dismissed the rest — kept what you ✓'d."
         return out
+
+    def _pending(self, merged: dict) -> bool:
+        event = next((e for e in self.deps.events.get_events(merged["date"]) if e.get("id") == merged["event_id"]),
+                     None)
+        return event is not None and resolve_state(event) == "pending"
 
     def _all_approved(self, ref: dict) -> bool:
         for frag in fragments(ref):
@@ -495,7 +528,7 @@ def _answered(rec: dict, name: str, glyph: str = "✓") -> dict[str, Any]:
     return {"turn_id": rec["id"], "lines": [line], "undo": None, "open_question": None, "text": f"{glyph} {name}"}
 
 
-def build_runtime(settings, *, agent, events, vault, claude, log) -> LocationRuntime:
+def build_runtime(settings, *, agent, events, vault, claude, log, cards=None) -> LocationRuntime:
     data = Path(settings.events_data_path).parent
     deps = TripDeps(
         records=None, outbox=None, places_path=data / "places.json", labels_dir=data / "eval" / "location",
@@ -507,6 +540,7 @@ def build_runtime(settings, *, agent, events, vault, claude, log) -> LocationRun
         derived_dir=Path(settings.location_data_path) / "derived",
         raw_dir=Path(settings.location_data_path) / "raw",
         calendar=getattr(agent, "calendar", None),
+        cards=cards,
     )
     if settings.location_map == "on":
         from src.services.location.map_update import index_path

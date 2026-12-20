@@ -18,18 +18,24 @@ The rules that matter most:
   never overwritten. Your later block absorbs a trip block already written.
 - **Your edits stand.** A field you pinned with ✎ is never written again, and
   a block you dismissed or deleted is left alone.
+- **A shared card is the same activity** (memory cards). A plan or proposal of
+  the trip's card on its day is the trip even when the names differ, the
+  times barely overlap, or it has no time at all (a booked day).
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from src.services.approval import resolve_state
+from src.services.cards.facts import block_card, card_ref
+from src.services.cards.index import CardIndex
 from src.services.fast_lane.actions import STATED
+from src.services.fast_lane.matching import SAME_PLAN_WINDOW
 from src.services.fast_lane.places import Place, match_place
 from src.services.location.guess import _metres
 from src.services.photo_notes import embed_photos_in_note
@@ -45,6 +51,7 @@ REKEY_WINDOW_S = 60
 MERGE_WINDOW = dt.timedelta(minutes=15)
 DISAGREE = dt.timedelta(minutes=15)
 MERGE_OVERLAP = 0.5
+CARD_PLAN_SCORE = 0.75                  # a plan of the same card: below an overlap that is also near
 STOP_SHARE = 0.25      # a block of yours must cover this much of a stop to be what the stop was
 _MODE_WORDS = {"walk": "Walk", "ride": "Ride", "vehicle": "Drive"}
 _HUMAN = ("manual", "photo")
@@ -62,6 +69,7 @@ class BlockSpec:
     end_precision: str | None
     place_id: str | None = None
     place_text: str | None = None
+    card: str | None = None             # `[[Name]]` of the card its name resolves to; set by apply_blocks
 
 
 # --- planning -----------------------------------------------------------------
@@ -247,16 +255,83 @@ def fragments(ref: dict) -> list[dict]:
     return ref.get("fragments") or [{"date": ref["date"], "event_id": ref["event_id"]}]
 
 
-def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: ZoneInfo) -> list[tuple[str, dict]]:
+def _card_path(cards: CardIndex | None, block: dict) -> str | None:
+    """The file of the card a block (or spec) links to, so an alias or an old name is the same card."""
+    found = block_card(cards, block)
+    return found.path if found is not None else None
+
+
+def _before_fill(e: dict, merged: dict | None) -> dict:
+    """The block as it was before this trip filled its times in; a time you pinned since is yours."""
+    if not merged:
+        return e
+    pinned = e.get("user_set") or {}
+    view = dict(e)
+    for field, value in (merged.get("filled") or {}).items():
+        if field not in pinned:
+            view[field] = value
+            key = field.replace("_time", "_precision")
+            if key in (merged.get("filled_precision") or {}):
+                view[key] = merged["filled_precision"][key]
+    return view
+
+
+def _user_blocks(events, days: list[str], trip_id: str, owned: set[str], zone: ZoneInfo,
+                 cards: CardIndex | None = None, card_paths: frozenset[str] = frozenset(),
+                 merged: dict[str, dict] | None = None) -> list[tuple[str, dict]]:
+    """Your blocks on the trip's days, plus proposals of a card one of the trip's blocks has.
+
+    A block the trip already merged with stays in while it still shares a
+    card with the trip, or else by its own times as you left them: the times
+    the trip filled in would keep it attached to whatever the trip became
+    (final review #1, a corrected "Shopping" glued to a booked job). That holds
+    for every proposal, and for a block of yours with a card whatever it is
+    (ruling R10: a fast-lane plan is not a proposal). One with no card is
+    left alone: location replaced a plan's times, and they are what keep it.
+    """
+    merged = merged or {}
     out = []
     for day in days:
         for e in events.get_events(day):
             trip = e.get("trip") or {}
-            if (e.get("id") in owned or e.get("proposed") or e.get("state") == "dismissed"
+            if (e.get("id") in owned or e.get("state") == "dismissed"
                     or e.get("source") not in _HUMAN or (trip and trip.get("id") != trip_id)):
                 continue
+            if e.get("proposed") and trip and e.get("id") not in merged:
+                continue                        # the trip's own block the record lost: never yours
+            if (e.get("proposed") or e.get("card")) and _card_path(cards, e) not in card_paths:
+                if e.get("id") in merged:
+                    e = _before_fill(e, merged[e["id"]])
+                    if not (e.get("start_time") or e.get("end_time")):
+                        continue
+                elif e.get("proposed"):
+                    continue
             out.append((day, e))
     return out
+
+
+def _let_go(events, m: dict, trip_id: str) -> None:
+    """A block of yours the trip no longer merges with goes back as you left it.
+
+    What location filled is put back and the trip's stamp comes off, so a
+    later run can neither adopt it as the trip's own block (and delete it)
+    nor keep it attached by times that were the trip's. Straight to the
+    store, as ✕ does (`LocationRuntime._settle_merged`): the value to put
+    back is often "no time yet". A field you pinned since stays yours, and a
+    merge you already settled with ✓ or ✕ is left as you settled it.
+    """
+    if m.get("confirmed"):
+        return
+    day = events.resolve_event_date(m["event_id"], m["date"])
+    e = _find(events, day, m["event_id"]) if day else None
+    if e is None:
+        return                                  # you deleted it
+    before = _before_fill(e, m)
+    restore = {k: v for k, v in before.items() if k not in e or e[k] != v}
+    if (e.get("trip") or {}).get("id") == trip_id:
+        restore["trip"] = None
+    if restore:
+        events.update_event(date=day, event_id=m["event_id"], updates=restore)
 
 
 def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
@@ -265,7 +340,7 @@ def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
     for day in days:
         for e in events.get_events(day):
             trip = e.get("trip") or {}
-            if trip.get("id") == trip_id and e.get("proposed"):
+            if trip.get("id") == trip_id and e.get("proposed") and not trip.get("merged"):
                 found.setdefault(trip.get("part"), []).append((day, e))
     out = {}
     for part, items in found.items():
@@ -275,24 +350,41 @@ def _owned_in_store(events, days: list[str], trip_id: str) -> dict[str, dict]:
     return out
 
 
+def _same_card_plan(s: BlockSpec, path: str | None, day: str, e: dict, cards: CardIndex | None,
+                    zone: ZoneInfo) -> bool:
+    """A plan or proposal of the spec's card, on its day, untimed or starting within 2 h of it."""
+    if path is None or not (_is_plan(e, zone) or e.get("proposed")) or _card_path(cards, e) != path:
+        return False
+    if day != s.start.astimezone(zone).date().isoformat():
+        return False
+    start = _parse(e.get("start_time"), zone)
+    return start is None or abs(start - s.start) <= SAME_PLAN_WINDOW
+
+
 def _match(specs: list[BlockSpec], users: list[tuple[str, dict]], zone: ZoneInfo,
-           claimed: dict[str, str] | None = None) -> dict[str, tuple[str, dict]]:
+           claimed: dict[str, str] | None = None,
+           cards: CardIndex | None = None) -> dict[str, tuple[str, dict]]:
     """Each user block to the one spec it most plausibly is; each spec gets at most one.
 
     `_trip_fit` decides, plus `claimed`: a stop that a block of yours named
-    (`name_stops_from_yours`, part -> event id) is that block.
+    (`name_stops_from_yours`, part -> event id) is that block. A plan of the
+    spec's card (memory cards), timed or not, scores 0.75, so a real overlap
+    that is also near still wins a tie.
     """
     claimed = claimed or {}
     pairs = []
     for s in specs:
         si = _interval(s.start, s.end)
+        path = _card_path(cards, {"card": s.card}) if s.card else None
         for day, e in users:
+            score = CARD_PLAN_SCORE if _same_card_plan(s, path, day, e, cards, zone) else None
             ui = _interval(_parse(e.get("start_time"), zone), _parse(e.get("end_time"), zone))
-            if ui is None:
-                continue
-            score = _trip_fit(ui, si, not e.get("end_time"))
-            if claimed.get(s.part) == e.get("id"):
-                score = max(score or 0.0, _overlap_ratio(ui, si))
+            if ui is not None:
+                fit = _trip_fit(ui, si, not e.get("end_time"))
+                if fit is not None:
+                    score = max(score or 0.0, fit)
+                if claimed.get(s.part) == e.get("id"):
+                    score = max(score or 0.0, _overlap_ratio(ui, si))
             if score is not None:
                 pairs.append((score, s.part, day, e))
     pairs.sort(key=lambda p: -p[0])
@@ -374,8 +466,13 @@ def _rekey_legs(rec: dict, specs: list[BlockSpec], events, zone: ZoneInfo) -> No
                 break
 
 
-def _trip_field(rec: dict, part: str) -> dict:
-    return {"id": rec["id"], "part": part}
+def _trip_field(rec: dict, part: str, *, merged: bool = False) -> dict:
+    """The `trip` stamp of a block: the trip's own, or (`merged`) a block of yours it merged with.
+
+    The marker is what tells the two apart wherever only the store is read:
+    ✕ on the trip's own block dismisses its parts, never yours (ruling R11).
+    """
+    return {"id": rec["id"], "part": part, **({"merged": True} if merged else {})}
 
 
 def name_stops_from_yours(rec: dict[str, Any], events, tz: str) -> list[str]:
@@ -441,11 +538,25 @@ def _is_plan(e: dict, zone: ZoneInfo) -> bool:
 def _merge(rec: dict, spec: BlockSpec, day: str, e: dict, previous: dict | None, run_tool, zone) -> dict:
     if previous and previous.get("rejected"):
         return previous                        # you said ✕: location fills nothing here again
+    if previous and previous.get("confirmed"):
+        # You said ✓: the times it kept are yours now, so location fills
+        # nothing again and nothing waits on a ✓ to reach Google. The record
+        # keeps the ✓, or ✕ on the trip in /day would put the block back.
+        stamp = _trip_field(rec, spec.part, merged=True)
+        if e.get("trip") != stamp:
+            # The stamp only: no time changes, so there is nothing to push.
+            result = run_tool("update_event", {"event_id": e["id"], "date": day,
+                                               "_fast": {"inferred": True, "defer_calendar_sync": True,
+                                                         "fields": {"trip": stamp}}})
+            if not result.get("ok"):
+                logger.warning("location writer: restamping a block failed: %s",
+                               (result.get("error") or {}).get("code"))
+        return {**previous, "date": day, "event_id": e["id"]}
     filled = dict((previous or {}).get("filled") or {})
     filled_precision = dict((previous or {}).get("filled_precision") or {})
     pinned = e.get("user_set") or {}
     updates: dict[str, Any] = {}
-    fields: dict[str, Any] = {"trip": _trip_field(rec, spec.part)}
+    fields: dict[str, Any] = {"trip": _trip_field(rec, spec.part, merged=True)}
     disagree = None
     for field, value, key, precision in (("start_time", spec.start, "start_precision", spec.start_precision),
                                          ("end_time", spec.end, "end_precision", spec.end_precision)):
@@ -488,6 +599,8 @@ def _create(rec: dict, spec: BlockSpec, run_tool, events, zone, photos: list[dic
         fields["place_id"] = spec.place_id
     if spec.place_text:
         fields["place_text"] = spec.place_text
+    if spec.card:
+        fields["card"] = spec.card
     params: dict[str, Any] = {"name": spec.name, "date": spec.start.astimezone(zone).date().isoformat(),
                               "start_time": _local(spec.start, zone), "proposed": True,
                               "_fast": {"fields": fields}}
@@ -504,13 +617,29 @@ def _create(rec: dict, spec: BlockSpec, run_tool, events, zone, photos: list[dic
     if data.get("fragments"):
         ref["fragments"] = [{"date": events.resolve_event_date(i, params["date"]) or params["date"], "event_id": i}
                             for i in data["fragments"]]
+    if spec.card:
+        ref["card"] = spec.card                # what the trip linked, so a later rename can change only that
     first = (ref.get("fragments") or [ref])[0]
     _carry_photos(events, first["date"], first["event_id"], photos or [])
     return ref
 
 
+def _card_update(spec: BlockSpec, ref: dict, e: dict) -> tuple[bool, str | None]:
+    """(change it?, the card) for a trip block whose name now resolves to another card, or to none.
+
+    Only a card the trip itself wrote (or none) is replaced: one you linked
+    or pinned stays.
+    """
+    current = e.get("card")
+    if current == spec.card or "card" in (e.get("user_set") or {}):
+        return False, None
+    if current is not None and current != ref.get("card"):
+        return False, None
+    return True, spec.card
+
+
 def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
-                  carry: list[dict] | None = None) -> dict | None:
+                  carry: list[dict] | None = None, cards_known: bool = False) -> dict | None:
     """Bring a trip-owned block up to date. Returns the ref to keep, or None to recreate it.
 
     A block still wholly Mazkir's guess is recreated when its shape changes
@@ -541,6 +670,7 @@ def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
             carry.extend(photos)
         return None
 
+    relinked = False
     for i, (frag, e) in enumerate(loaded):
         own_pins = e.get("user_set") or {}
         updates: dict[str, Any] = {}
@@ -555,34 +685,50 @@ def _update_owned(rec: dict, spec: BlockSpec, ref: dict, events, run_tool, zone,
                 and (not split or spec.end.astimezone(zone).date().isoformat() == frag["date"])):
             updates["end_time"] = _local(spec.end, zone)
             fields["end_precision"] = spec.end_precision or "location"
-        if updates:
+        relink, card = _card_update(spec, ref, e) if cards_known else (False, None)
+        if relink:
+            fields["card"] = card
+            relinked = True
+        if updates or relink:
             params = {"event_id": e["id"], "date": frag["date"], **updates,
                       "_fast": {"inferred": True, "fields": fields}}
             result = run_tool("update_event", params)
             if not result.get("ok"):
                 logger.warning("location writer: updating a block failed: %s",
                                (result.get("error") or {}).get("code"))
+    if relinked:
+        ref = {k: v for k, v in ref.items() if k != "card"}
+        if spec.card:
+            ref["card"] = spec.card
     return ref
 
 
 def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Callable[[str, dict], dict],
-                 events, tz: str, vault=None) -> dict[str, Any]:
+                 events, tz: str, vault=None, cards: CardIndex | None = None) -> dict[str, Any]:
     zone = ZoneInfo(tz)
+    specs = [replace(s, card=card_ref(cards, s.name)) for s in specs]
     blocks: dict[str, dict] = dict(rec.get("blocks") or {})
     previous_merged: dict[str, dict] = dict(rec.get("merged") or {})
     days = _days(specs, rec, zone)
     # Blocks this trip wrote that its record does not know (a crash between
-    # the write and the save) are adopted rather than written twice.
+    # the write and the save) are adopted rather than written twice. A
+    # proposal of yours it merged with carries its `trip` too: it stays yours.
     held = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
+    # Every block of yours this trip ever merged with, not only last run's: a
+    # merge that dropped must never come back as the trip's own (final review #1).
+    ever_merged = set(rec.get("ever_merged") or []) | {m["event_id"] for m in previous_merged.values()}
+    held |= ever_merged
     for part, ref in _owned_in_store(events, days, rec["id"]).items():
         if part not in blocks and not any(f["event_id"] in held for f in fragments(ref)):
             blocks[part] = ref
     _rekey_legs({"blocks": blocks}, specs, events, zone)
     owned = {f["event_id"] for ref in blocks.values() for f in fragments(ref)}
+    card_paths = frozenset(p for s in specs if s.card and (p := _card_path(cards, {"card": s.card})))
     claimed = {f"stop:{sid}": info["from_block"] for sid, info in (rec.get("stops") or {}).items()
                if info.get("from_block")}
-    matches = _match(specs, _user_blocks(events, days, rec["id"], owned, zone), zone, claimed)
     by_event = {m["event_id"]: m for m in previous_merged.values()}
+    users = _user_blocks(events, days, rec["id"], owned, zone, cards, card_paths, by_event)
+    matches = _match(specs, users, zone, claimed, cards)
 
     # A pending part that left the plan goes before the new blocks are made; its
     # photos go to the planned block that replaces it (spec §9), else to the note.
@@ -615,6 +761,8 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
         carried: list[dict] = []
         if spec.part in matches:
             day, e = matches[spec.part]
+            if e["id"] in by_event:             # matched as it was before the fill: merge into it as stored
+                e = _find(events, day, e["id"]) or e
             if spec.part in blocks and not blocks[spec.part].get("gone"):
                 photos = _delete_if_pending(events, blocks[spec.part])
                 if photos is not None:
@@ -624,7 +772,7 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
             continue
         ref = blocks.get(spec.part)
         if ref is not None:
-            kept = _update_owned(rec, spec, ref, events, run_tool, zone, carried)
+            kept = _update_owned(rec, spec, ref, events, run_tool, zone, carried, cards_known=cards is not None)
             if kept is not None:
                 blocks[spec.part] = kept
                 continue
@@ -644,6 +792,11 @@ def apply_blocks(rec: dict[str, Any], specs: list[BlockSpec], *, run_tool: Calla
             ref = blocks[part]
             if ref.get("gone") or _delete_if_pending(events, ref) is not None:
                 blocks.pop(part)
+    still = {m["event_id"] for m in merged.values()}
+    for m in previous_merged.values():
+        if m["event_id"] not in still and m["event_id"] not in owned:
+            _let_go(events, m, rec["id"])
     rec["blocks"] = blocks
     rec["merged"] = merged
+    rec["ever_merged"] = sorted(ever_merged | still)
     return rec

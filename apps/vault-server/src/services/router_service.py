@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 from opentelemetry import trace
 
@@ -23,6 +24,10 @@ _tracer = trace.get_tracer("mazkir.router")
 class RouterDecision:
     skill: str
     reason: str
+    # Cards the router judged the message to be about (spec §11): real names only.
+    cards: tuple[str, ...] = ()
+
+MAX_ROUTER_CARDS = 3
 
 
 class RouterService:
@@ -30,12 +35,19 @@ class RouterService:
         self.claude = claude
         self.fallback_skill = fallback_skill
 
-    def pick(self, user_msg: str, recent_messages: list[dict], skills: list[Skill]) -> RouterDecision:
-        """The skill for this message, as its own `router.pick` span (fast-lane spec §11.1)."""
+    def pick(
+        self, user_msg: str, recent_messages: list[dict], skills: list[Skill],
+        cards: Any = None,
+    ) -> RouterDecision:
+        """The skill for this message, as its own `router.pick` span (fast-lane spec §11.1).
+
+        With a card index the same call also names up to 3 cards the message is about.
+        """
         with _tracer.start_as_current_span("router.pick") as span:
-            decision = self._pick(user_msg, recent_messages, skills)
+            decision = self._pick(user_msg, recent_messages, skills, cards)
             span.set_attribute("router.skill", decision.skill)
             span.set_attribute("router.reason", decision.reason[:200])
+            span.set_attribute("router.cards", ", ".join(decision.cards))
             return decision
 
     def _pick(
@@ -43,6 +55,7 @@ class RouterService:
         user_msg: str,
         recent_messages: list[dict],
         skills: list[Skill],
+        cards: Any = None,
     ) -> RouterDecision:
         catalog = [
             {
@@ -54,12 +67,33 @@ class RouterService:
         ]
         known = {s.name for s in skills}
 
+        extra: dict[str, Any] = {}
+        if cards is not None:
+            try:
+                extra = {"card_lines": cards.index_lines(), "card_names": cards.names()}
+            except Exception:
+                logger.warning("could not list cards for the router", exc_info=True)
+
         try:
-            choice = self.claude.create_router_choice(
-                user_msg=user_msg,
-                recent_messages=recent_messages,
-                skill_catalog=catalog,
-            )
+            try:
+                choice = self.claude.create_router_choice(
+                    user_msg=user_msg,
+                    recent_messages=recent_messages,
+                    skill_catalog=catalog,
+                    **extra,
+                )
+            except Exception as e:
+                if not extra.get("card_names"):
+                    raise                       # no cards were sent: nothing to drop
+                # Cards must never take routing down: a card set the API
+                # refuses (or a slow call it made) gets one retry without them.
+                logger.warning("Router call with cards failed (%s) — retrying without cards", e)
+                extra = {}
+                choice = self.claude.create_router_choice(
+                    user_msg=user_msg,
+                    recent_messages=recent_messages,
+                    skill_catalog=catalog,
+                )
         except Exception as e:
             # ERROR, not WARNING: the fallback skill may lack the tools this
             # message needs, and a skill without the tool is where a reply
@@ -91,4 +125,23 @@ class RouterService:
                 "reason": reason,
             },
         )
-        return RouterDecision(skill=picked, reason=reason)
+        return RouterDecision(skill=picked, reason=reason,
+                              cards=self._real_cards(choice, cards) if extra else ())
+
+    @staticmethod
+    def _real_cards(choice: dict, cards: Any) -> tuple[str, ...]:
+        """The first 3 named cards that still resolve; the enum is a request, this is the check."""
+        names = choice.get("cards")
+        if cards is None or not isinstance(names, list):
+            return ()
+        kept: list[str] = []
+        for name in names:
+            try:
+                found = isinstance(name, str) and cards.get(name) is not None
+            except Exception:
+                found = False
+            if found and name not in kept:
+                kept.append(name)
+            if len(kept) == MAX_ROUTER_CARDS:
+                break
+        return tuple(kept)
