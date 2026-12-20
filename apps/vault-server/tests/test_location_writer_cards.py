@@ -384,3 +384,18 @@ def test_a_merge_you_settled_is_not_undone_when_it_drops(store, cards):
         apply(rec, store, cards)
     e = next(e for e in events.get_events(DAY) if e["id"] == plan_id)
     assert e["start_time"] == "2026-11-09T10:00:00" and e["trip"]["id"] == rec["id"]
+
+
+def test_a_merge_you_approved_is_never_filled_again(store, cards):
+    """Its times are yours once ✓'d: a later run carries the ✓ and leaves them alone."""
+    events, _ = store
+    plan_id = booked(events)
+    rec = apply(record(t(9, 10, 0), t(9, 16, 0), purpose=LCD), store, cards)
+    rec["merged"]["trip"]["confirmed"] = True           # ✓ kept what location filled
+    later = record(t(9, 10, 30), t(9, 17, 0), purpose=LCD)
+    later.update(merged=rec["merged"], ever_merged=rec["ever_merged"], blocks=rec["blocks"])
+    later = apply(later, store, cards)
+    e = next(e for e in events.get_events(DAY) if e["id"] == plan_id)
+    assert e["start_time"] == "2026-11-09T10:00:00" and e["end_time"] == "2026-11-09T16:00:00"
+    assert later["merged"]["trip"]["confirmed"] is True and later["merged"]["trip"]["event_id"] == plan_id
+    assert later["merged"]["trip"]["filled"] == rec["merged"]["trip"]["filled"]

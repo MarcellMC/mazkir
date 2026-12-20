@@ -211,3 +211,62 @@ def test_with_the_runtime_a_trip_written_stop_still_follows_the_trip(env, state)
     stop_id = fragments(rec["blocks"]["stop:s1"])[0]["event_id"]
     settle(env, trip_id, state)
     assert resolve_state(by_id(env, stop_id)) == state
+
+
+def rerun_writer(env, rt, trip_id):
+    """The next point: the writer runs over the stored record, as the worker does."""
+    with rt.deps.records.lock_for(trip_id):
+        rec = rt.deps.records.get(trip_id)
+        apply(rec, env)
+        rt.deps.records.save(rec)
+    return rec
+
+
+def tap(env, rt, trip_id, parts, action):
+    out = rt.settle_parts(trip_id, parts, action, confirm=False)
+    for day, event_id, state in out["approvals"]:
+        asyncio.run(events_route.set_event_state(dt.date.fromisoformat(day), event_id,
+                                                 events_route.SetStateBody(state=state)))
+
+
+def test_a_booking_you_approved_on_its_line_survives_a_rerun_and_the_trip_dismissed(env):
+    """Review: the writer rebuilt the merge without `confirmed`, so ✕ in /day wiped a booking you had ✓'d."""
+    rec, plan_id, trip_id = booked_trip(env)
+    rt = with_runtime(env, rec)
+    tap(env, rt, rec["id"], ["stop:s1"], "ok")
+    assert resolve_state(by_id(env, plan_id)) == "approved"
+    again = rerun_writer(env, rt, rec["id"])
+    assert again["merged"]["stop:s1"]["confirmed"] is True and again["merged"]["stop:s1"]["event_id"] == plan_id
+    settle(env, trip_id, "dismissed")
+    booking = by_id(env, plan_id)
+    assert booking["start_time"] == "2026-11-09T11:00:00" and booking["end_time"] == "2026-11-09T15:00:00"
+    assert resolve_state(booking) == "approved"
+    assert "rejected" not in rt.deps.records.get(rec["id"])["merged"]["stop:s1"]
+
+
+def test_a_booking_you_put_back_on_its_line_stays_back_when_the_trip_is_approved(env):
+    rec, plan_id, trip_id = booked_trip(env)
+    rt = with_runtime(env, rec)
+    tap(env, rt, rec["id"], ["stop:s1"], "no")
+    assert by_id(env, plan_id)["start_time"] is None
+    rerun_writer(env, rt, rec["id"])
+    syncs = count_syncs(env)
+    settle(env, trip_id, "approved")
+    assert by_id(env, plan_id)["start_time"] is None and by_id(env, plan_id)["end_time"] is None
+    assert rt.deps.records.get(rec["id"])["merged"]["stop:s1"]["rejected"] is True
+    assert syncs == []
+
+
+def test_a_failed_push_after_the_cascade_does_not_fail_the_approval(env):
+    from src.services import calendar_push
+
+    rec, plan_id, trip_id = booked_trip(env)
+    with_runtime(env, rec)
+
+    def boom(*args):
+        raise RuntimeError("store unreadable")
+
+    env.monkeypatch.setattr(calendar_push, "sync_block", boom)
+    settle(env, trip_id, "approved")                    # no exception reaches the route
+    assert resolve_state(by_id(env, trip_id)) == "approved"
+    assert resolve_state(by_id(env, plan_id)) == "approved"

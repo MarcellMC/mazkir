@@ -538,6 +538,20 @@ def _is_plan(e: dict, zone: ZoneInfo) -> bool:
 def _merge(rec: dict, spec: BlockSpec, day: str, e: dict, previous: dict | None, run_tool, zone) -> dict:
     if previous and previous.get("rejected"):
         return previous                        # you said ✕: location fills nothing here again
+    if previous and previous.get("confirmed"):
+        # You said ✓: the times it kept are yours now, so location fills
+        # nothing again and nothing waits on a ✓ to reach Google. The record
+        # keeps the ✓, or ✕ on the trip in /day would put the block back.
+        stamp = _trip_field(rec, spec.part, merged=True)
+        if e.get("trip") != stamp:
+            # The stamp only: no time changes, so there is nothing to push.
+            result = run_tool("update_event", {"event_id": e["id"], "date": day,
+                                               "_fast": {"inferred": True, "defer_calendar_sync": True,
+                                                         "fields": {"trip": stamp}}})
+            if not result.get("ok"):
+                logger.warning("location writer: restamping a block failed: %s",
+                               (result.get("error") or {}).get("code"))
+        return {**previous, "date": day, "event_id": e["id"]}
     filled = dict((previous or {}).get("filled") or {})
     filled_precision = dict((previous or {}).get("filled_precision") or {})
     pinned = e.get("user_set") or {}

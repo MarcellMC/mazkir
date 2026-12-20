@@ -602,7 +602,10 @@ async def _settle_trip_parts(date: date_type, event: dict, body: SetStateBody, d
         from src.main import get_calendar, get_events as get_events_svc
         from src.services.calendar_push import sync_block
         for on, event_id in syncs:
-            await asyncio.to_thread(sync_block, get_calendar(), get_events_svc(), on, event_id)
+            try:
+                await asyncio.to_thread(sync_block, get_calendar(), get_events_svc(), on, event_id)
+            except Exception as exc:
+                logger.warning("merged block %s not pushed to Google (%s)", event_id, type(exc).__name__)
 
 
 async def _settle_merges(trip_id: str | None, action: str) -> list[tuple[str, str]]:
