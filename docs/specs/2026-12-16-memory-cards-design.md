@@ -300,19 +300,36 @@ The ledger answers "where did the time go"; `## Completion Log` answers "did it 
 different facts (a bare tick has no block, and a block may tick nothing), so both stay. The log
 stays in the vault, which is versioned.
 
-### 9.6 Where tasks surface: only when the owner looks (decided 2026-12-20)
+### 9.6 Where tasks surface: only when the owner looks (decided 2026-12-20, designed 2026-12-21)
 
-Mazkir does not message the owner first about tasks. Heads-ups, follow-ups and stale tasks appear
-when the owner opens `/tasks`, which gains two sections above the list by priority:
+Mazkir does not message the owner first about tasks. Everything shows when the owner opens `/tasks`.
+Scheduled notifications (a daily message) belong to a future time-awareness spec. The screens were
+settled with the owner in the sandbox, over ten rounds of a prototype. The full anatomy, routes and
+callback scheme are in `docs/plans/notes/2026-12-21-tasks-ui-spike.md`.
 
-- **Coming up:** tasks inside their heads-up window, and cards whose `state.follow_up` is today or
-  past.
-- **Needs a decision:** stale tasks (§9.2) and repeating tasks with a missed cycle (§9.4), each
-  with *Done*, *New date*, *Pause* and *Drop* (for a repeating task, *Skip this cycle* in place of
-  *Drop*).
-
-The agent also sees both sections in its context when tasks come up. Scheduled notifications (a
-daily message) belong to a future time-awareness spec.
+- **The list** has five sections, in this order: *Coming up* (inside the heads-up window, or a
+  `state.follow_up` that has arrived), *Needs a decision* (overdue, then idle 30+ days), *Everything
+  else* (by priority), *Done today*, and *Dropped* (today's drops).
+  - **A row** is a `○` bullet in its own cell, then the name with a small second line aligned under
+    it (`22 Dec · tomorrow`, `19 Nov · 32 days overdue`, `idle 78 days`, plus priority in words when
+    it isn't normal: top, high, low, someday), then `[✓] [✕] [ › ]`.
+  - **Done rows** show `●`; **dropped rows** show a struck name and `[↶]` to bring the task back.
+  - **After ✓ or ✕**, one line at the top offers `[↶ Undo]`. ✕ drops (status `retired`), it never
+    deletes.
+- **The task screen**, top to bottom:
+  - `[Tasks ›]`;
+  - the title;
+  - one small line (`◷`/`○`/`▲` · due · relative · priority);
+  - at most two state rows, *Waiting on* and *Next*;
+  - the first lines of the notes as rich text, with links taken out;
+  - `[✓ Done] [✕ Delete]`;
+  - `‹ n of N ›`;
+  - **LINKS** at the very bottom, one button per linked note.
+- **A linked note** opens in the same message as rich text, with breadcrumbs and *Back to task*.
+- **Symbols** are text symbols that shrink with small text: `◷` coming up, `○` idle or pending, `▲`
+  overdue, `●` done. Never emoji: Android draws emoji, including `⚠`, at full size inside small text.
+- **A new date, pause or skip** is a conversation with the agent (`update_task`, `complete_task`),
+  not a button.
 
 ## 10. Build order (approach B)
 

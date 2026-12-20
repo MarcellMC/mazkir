@@ -59,6 +59,8 @@ step 4, §6 (schema).
    still gives buttons that reach the right task. [Task 7]
 5. **A task card hand-edited in Obsidian** with the old `due_date:` and no `due:` is read as its
    deadline, never written back as `due_date`. [Task 2]
+6. **Undoing ✓ on a repeating task** puts back the previous `due` and removes today's Completion Log
+   line, not just the status. [Task 2]
 
 ---
 
@@ -160,8 +162,10 @@ def test_weekly_weekday_and_bad_rules():
   - `new_date` needs `new_due`.
   - `resume` → `active`.
   - Any other action is `SCHEMA_INVALID`.
-- `board(*, today) -> dict` returns `{coming_up, needs_decision, repeating, by_priority}`. Each
-  item is `{name, slug, priority, due, reason}`:
+- `board(*, today) -> dict` returns `{today, coming_up, needs_decision, by_priority, repeating, done_today, dropped}`. Each
+  active item is `{name, slug, priority, due, reason, kind, days, repeating}`, where `kind` is one of
+  `coming_up`, `overdue`, `missed`, `idle` and `other`, and `days` is the count shown. `done_today`
+  and `dropped` are `[{name, slug, priority}]` for tasks set `done` or `retired` today:
   - **`needs_decision`:** active tasks past due (reason `"overdue"`), or untouched for `STALE_DAYS`
     with no due (`"idle"`), going by `updated`. Repeating tasks with a missed due get reason
     `"missed"`.
@@ -169,7 +173,15 @@ def test_weekly_weekday_and_bad_rules():
     category whose `state.follow_up <= today`, with reasons `"due"` / `"follow_up"`. Nothing
     already in `needs_decision`.
   - **`repeating`:** repeating tasks before their heads-up.
-  - **`by_priority`:** all active tasks.
+  - **`by_priority`:** active tasks not in the two sections above.
+  - **`done_today` / `dropped`:** tasks whose `done` is today, or which were retired today (the date
+    is recorded in a `## History` line, or as `retired` set with `updated` today).
+- `undo(name, action: "done" | "drop", *, today, prev_due=None) -> dict`:
+  - **done, one-off:** back to `active`, `done` removed, tokens taken back;
+  - **done, repeating:** the last Completion Log line for today is removed, `due` goes back to
+    `prev_due`, and tokens are taken back;
+  - **drop:** back to `active`.
+  - `complete()` returns `prev_due` so the caller can pass it back.
 - `needs_sync() -> list[dict]`: legacy dicts of active tasks with a due date and no
   `google_event_id`.
 
@@ -188,6 +200,8 @@ def test_weekly_weekday_and_bad_rules():
   - `test_decide_drop_retires`.
   - `test_legacy_due_date_is_read_not_written` (Review Focus 5).
   - `test_done_task_in_index_for_14_days_then_not`.
+  - `test_undo_repeating_restores_previous_due_and_log`.
+  - `test_board_done_today_and_dropped`.
 - [ ] **Step 2: Run them and check they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run them and check they pass**, then `tests/test_cards*`.
@@ -310,18 +324,33 @@ def test_weekly_weekday_and_bad_rules():
 - Modify: `apps/vault-server/src/api/routes/tasks.py`; `packages/shared-types/src/tasks.ts`
 - Test: `apps/vault-server/tests/test_tasks_routes_cards.py`
 
-**Interfaces:**
-- **`GET /tasks`:** unchanged shape (now backed by cards); `due_date` carries `due`.
-- **`GET /tasks/board`:** `book.board(today)`. Shared type `TaskBoard { coming_up: BoardItem[]; needs_decision: BoardItem[]; repeating: BoardItem[]; by_priority: BoardItem[] }`,
-  with `BoardItem { name; slug; priority; due?: string; reason?: string; repeating?: boolean }`.
-- **`POST /tasks/{slug}/decide`:** body `{action: "done"|"pause"|"drop"|"skip"|"resume"|"new_date", new_due?: "YYYY-MM-DD"}`
-  → `{ok: true, name, toast}`. The slug is any unique prefix of the filename stem. An unknown slug
-  gives 404, and a `CardWriteError` gives 409 with its message.
-- **`PATCH /tasks/{name}` (complete)** goes through the book; a calendar entry is still marked
-  complete as today.
+**Interfaces:** follow `docs/plans/notes/2026-12-21-tasks-ui-spike.md` ("Server routes"),
+backed by the `TaskBook` instead of the legacy files:
+- **`GET /tasks`:** unchanged shape; `due_date` carries `due`.
+- **`GET /tasks/board`:** `book.board(today)`. Shared types `TaskBoard` and `BoardItem` mirror Task
+  2's shapes.
+- **`GET /tasks/{slug}`:** the existing detail, plus `state` (the card's `state` dict or null) and
+  `links: [{target, label}]`. Each label is the link's alias, else the note's frontmatter `name`, else
+  the filename in words.
+- **`GET /tasks/{slug}/links/{i}`:** `{name, content}` for the i-th distinct wikilink (embeds skipped),
+  resolved as `read_knowledge` does; 404 when missing.
+- **`POST /tasks/{slug}/decide`:** `{action: "done"|"drop"|"pause"|"resume"|"skip"|"new_date", new_due?}`
+  → `{ok, name, toast, undo?: {action, prev_due?}}`.
+- **`POST /tasks/{slug}/undo`:** `{action, prev_due?}` → `{ok, toast: "↶ Undone"}`. Stateless: the bot
+  holds the last action.
+- **`POST /tasks/{slug}/restore`:** a `retired` task back to `active` (the DROPPED row's ↶), with toast
+  `↶ Back`; 409 when it was not retired.
+- **`PATCH /tasks/{name}` (complete)** goes through the book.
+
+Slugs are filename stems, resolved by exact match, then unique prefix. An unknown slug gives 404, and
+a `CardWriteError` gives 409 with its message.
 
 - [ ] **Step 1: Write the failing tests:**
   - `test_board_route_sections`.
+  - `test_undo_done_and_drop`.
+  - `test_restore_dropped`.
+  - `test_detail_has_state_and_link_labels`.
+  - `test_link_route_resolves_by_name`.
   - `test_decide_routes_each_action`.
   - `test_decide_prefix_slug`.
   - `test_unknown_slug_404`.
@@ -335,38 +364,36 @@ def test_weekly_weekday_and_bad_rules():
 ### Task 7: `/tasks` in the bot
 
 **Files:**
-- Modify:
-  - `apps/telegram-bot/src/api/client.ts` (`taskBoard`, `decideTask`);
-  - `apps/telegram-bot/src/formatters/tasks-rich.ts`;
-  - `apps/telegram-bot/src/commands/tasks.ts`;
-  - `apps/telegram-bot/src/callbacks/index.ts`.
-- Test: `apps/telegram-bot/tests/formatters/tasks-rich.test.ts`, `apps/telegram-bot/tests/callbacks/tasks-decide.test.ts`
+- Port from `spike/tasks-board` (reviewed as new code, onto the Task 6 API):
+  - `apps/telegram-bot/src/formatters/task-screens-rich.ts`;
+  - `apps/telegram-bot/src/formatters/md-rich.ts`, with `tests/formatters/md-rich.test.ts`;
+  - `apps/telegram-bot/src/callbacks/task-screens.ts`;
+  - the `api/client.ts` methods.
+- Modify: `apps/telegram-bot/src/commands/tasks.ts`, `apps/telegram-bot/src/callbacks/index.ts`
+- Test: `apps/telegram-bot/tests/formatters/task-screens-rich.test.ts`, `apps/telegram-bot/tests/callbacks/task-screens.test.ts`
 
-**Interfaces:**
-- **`/tasks` renders from `taskBoard()`:**
-  - *Coming up* first: each line `name · due <date>`, or `· follow up`.
-  - Then *Needs a decision*: each line `name · <reason>`, with in-body buttons
-    `[✓ Done] [📅 New date] [⏸ Pause] [✕ Drop]`. A repeating task shows `[⏭ Skip]` in place of
-    Drop.
-  - Then the existing numbered list by priority, with its existing detail view.
-  - Empty sections are left out.
-- **Callback data:** `tk:<a>:<slug>` with `a` ∈ `d n p x s`. The slug is truncated to fit 64
-  bytes, measured in UTF-8 bytes and cut on a character boundary (Review Focus 4). The server
-  resolves the prefix.
-- **`New date`** sends "New due date for <name>? (e.g. 2027-01-15 or 'next Friday')" and arms the
-  open question (`state/open-question.ts`). The answer goes to the agent, which calls
-  `update_task`. No date parsing in the bot.
-- **After any decision** the message is redrawn in place (`editRich`), with a toast.
+**Interfaces:** the screens, symbols and callback data are exactly as described in
+`docs/plans/notes/2026-12-21-tasks-ui-spike.md` (list variant F; the task screen; the note screen;
+undo; `tb:` callbacks), with one change: the overdue glyph on the task screen's small line is `▲`
+(U+25B2), never `⚠︎`.
+- **Undo memory** stays in the bot, per chat, for 10 minutes, one level. It holds `{slug, action, prev_due}`
+  from the decide response, and `tb:u` posts it to `/tasks/{slug}/undo`.
+- **Removed from the old screens:** the numbered list and the old detail view. `task:view`,
+  `task:done` and `nav:tasks` redraw the new list.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `renders sections and omits empty ones`.
+  - `list renders the five sections in order and omits empty ones`.
+  - `row has bullet cell, title with aligned details, and ✓ ✕ › pills`.
+  - `no emoji glyph in any details or small line`: assert that none of `⚠ ⏰ 🔴` appear.
   - `callback data fits 64 bytes for a long Hebrew name`.
-  - `decide callback calls the API and redraws`.
-  - `new date arms the open question`.
+  - `task screen order: breadcrumbs, title, small line, state, quote, actions, nav, LINKS last`.
+  - `undo banner after done, and undo posts the remembered action`.
+  - `dropped row ↶ calls restore`.
+  - `link button opens the note screen with Back to task`.
 - [ ] **Step 2: Run them and check they fail.**
-- [ ] **Step 3: Implement.**
+- [ ] **Step 3: Port and adapt.**
 - [ ] **Step 4: Run the bot suite.**
-- [ ] **Step 5: Commit** with `feat(bot): /tasks shows what is coming up and what needs a decision`.
+- [ ] **Step 5: Commit** with `feat(bot): /tasks as settled in the sandbox`.
 
 ---
 
