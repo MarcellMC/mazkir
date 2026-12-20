@@ -234,7 +234,7 @@ state:
   refs: {request: "<number>"}
 ```
 
-`follow_up` surfaces the card on that day (morning view, `/day`). `waiting_on` feeds a "waiting on
+`follow_up` puts the card under *Coming up* in `/tasks` from that day (§9.6). `waiting_on` feeds a "waiting on
 others" list. A message mentioning the card lets the agent move the stage, and the owner's words
 count as confirmation. Waiting is a field, never a status.
 
@@ -272,13 +272,13 @@ carry it.
 A context trigger (§11) also surfaces linked open todos. For example, a todo linking a friend's
 card comes up with a plan or trip to that friend's place.
 
-**Stale tasks:** active and past due, or untouched for 30 days with no due date. Mazkir asks: done,
-new date, pause or drop.
+**Stale tasks:** active and past due, or untouched for 30 days with no due date. They are listed
+under *Needs a decision* in `/tasks` (§9.6), with done, new date, pause and drop.
 
 ### 9.3 Deadlines
 
 The card stores one date, `due`. The heads-up is a rule in code: a few days before `due`, earlier
-for higher priority, shown in `/tasks` and the morning view. `heads_up: 7d` on a card overrides
+for higher priority, shown under *Coming up* in `/tasks` (§9.6). `heads_up: 7d` on a card overrides
 the lead. Because warnings are derived, the rule can grow later without touching any card, for
 example to the owner's earlier "blackline / redline / orangeline" idea, or to a "start by" date
 from remaining work and free time.
@@ -292,13 +292,27 @@ A chore that comes back is **one task card with `repeat:`**, for example
 - It never reaches `done`; it ends only when paused or retired.
 - `/tasks` shows it from its heads-up onwards, and lists it under *Repeating* before that.
 - A missed cycle waits: when `due` passes undone, it stays overdue and Mazkir asks (done, skip this
-  cycle, new date). It never moves on by itself.
+  cycle, new date) under *Needs a decision*. It never moves on by itself.
 
 ### 9.5 Completions and time
 
 The ledger answers "where did the time go"; `## Completion Log` answers "did it count". These are
 different facts (a bare tick has no block, and a block may tick nothing), so both stay. The log
 stays in the vault, which is versioned.
+
+### 9.6 Where tasks surface: only when the owner looks (decided 2026-12-20)
+
+Mazkir does not message the owner first about tasks. Heads-ups, follow-ups and stale tasks appear
+when the owner opens `/tasks`, which gains two sections above the list by priority:
+
+- **Coming up:** tasks inside their heads-up window, and cards whose `state.follow_up` is today or
+  past.
+- **Needs a decision:** stale tasks (§9.2) and repeating tasks with a missed cycle (§9.4), each
+  with *Done*, *New date*, *Pause* and *Drop* (for a repeating task, *Skip this cycle* in place of
+  *Drop*).
+
+The agent also sees both sections in its context when tasks come up. Scheduled notifications (a
+daily message) belong to a future time-awareness spec.
 
 ## 10. Build order (approach B)
 
