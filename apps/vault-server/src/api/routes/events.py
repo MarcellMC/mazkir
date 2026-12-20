@@ -571,17 +571,21 @@ async def _settle_trip_parts(date: date_type, event: dict, body: SetStateBody, d
 
     Only the parts still waiting on you: one you approved or dismissed keeps
     its state. A block of yours the trip merged with carries the trip's stamp
-    too, marked `merged`: ✓ approves it with the trip, ✕ never dismisses it
-    (ruling R11) — it was yours before the trip. ✕ here only spares it: it
-    keeps the times location filled in, which only ✕ All on the arrival
-    message or Not right on the trip card put back
-    (`LocationRuntime._settle_merged`). A stamp written before the
-    marker is known by the trip record's merges. Best-effort, like the habit
-    tick: the trip block's own state is already written.
+    too, marked `merged`, and is settled as ✓ All/✕ All on the arrival
+    message settles it (ruling R12, `LocationRuntime.settle_merges`): ✓ keeps
+    the times location filled in, approves it with the trip if it was still
+    waiting, and pushes it to Google after the approvals; ✕ puts back what
+    location filled and stops it filling that block again, but never
+    dismisses it (ruling R11) — it was yours before the trip. A merge already
+    settled (by ✓ All, say) is left alone. A stamp written before the
+    marker is known by the trip record's merges. With the trip runtime down
+    the merges stay as they are. Best-effort, like the habit tick: the trip
+    block's own state is already written.
     """
     trip = event.get("trip") or {}
     if trip.get("part") != "trip":
         return
+    syncs = await _settle_merges(trip.get("id"), "ok" if body.state == "approved" else "no")
     yours = await _merged_into(trip.get("id")) if body.state == "dismissed" else set()
     for other in day:
         mine = other.get("trip") or {}
@@ -594,6 +598,25 @@ async def _settle_trip_parts(date: date_type, event: dict, body: SetStateBody, d
             await set_event_state(date, other["id"], body)
         except HTTPException as exc:
             logger.warning("trip part %s not settled: %s", other.get("id"), exc.detail)
+    if syncs:
+        from src.main import get_calendar, get_events as get_events_svc
+        from src.services.calendar_push import sync_block
+        for on, event_id in syncs:
+            await asyncio.to_thread(sync_block, get_calendar(), get_events_svc(), on, event_id)
+
+
+async def _settle_merges(trip_id: str | None, action: str) -> list[tuple[str, str]]:
+    """The trip's unconfirmed merges settled by the runtime; the blocks to push to Google. Never raises."""
+    from src.services.location.runtime import get_runtime
+
+    rt = get_runtime()
+    if not trip_id or rt is None:
+        return []
+    try:
+        return await asyncio.to_thread(rt.settle_merges, trip_id, action)
+    except Exception as exc:
+        logger.warning("trip merges not settled (%s)", type(exc).__name__)
+        return []
 
 
 async def _merged_into(trip_id: str | None) -> set[str]:

@@ -22,7 +22,6 @@ from src.services.approval import resolve_state
 from src.services.cards.index import CardIndex
 from src.services.events_service import EventsService
 from src.services.location import runtime as runtime_mod
-from src.services.location.records import TripRecords
 from src.services.location.writer import apply_blocks, fragments, plan_blocks
 from src.services.vault_service import VaultService
 from tests.location_fixtures import TZ, t
@@ -115,9 +114,7 @@ def test_a_stamp_written_before_the_marker_is_known_by_the_trip_record(env):
     """A booking stamped before this fix carries no marker: the record's merges say it is yours."""
     rec, plan_id, trip_id = booked_trip(env)
     env.events.update_event(date=DAY, event_id=plan_id, updates={"trip": {"id": rec["id"], "part": "stop:s1"}})
-    records = TripRecords(env.tmp / "loc")
-    records.save(rec)
-    env.monkeypatch.setattr(runtime_mod, "_runtime", SimpleNamespace(deps=SimpleNamespace(records=records)))
+    with_runtime(env, rec)
     settle(env, trip_id, "dismissed")
     assert resolve_state(by_id(env, plan_id)) == "pending"
     assert by_id(env, plan_id)["photos"]
@@ -130,3 +127,87 @@ def test_a_trip_written_stop_is_still_dismissed_with_the_trip(env):
     settle(env, trip_id, "dismissed")
     assert by_id(env, stop_id)["state"] == "dismissed"
     assert by_id(env, plan_id).get("state") is None and "trip" not in by_id(env, plan_id)
+
+
+# --- ✓/✕ in /day settles the trip's merges, as ✓ All/✕ All does (ruling R12) ---------------
+
+def with_runtime(env, rec):
+    """A real trip runtime over the env's store, holding `rec`, and installed as the server's."""
+    from src.services.location.runtime import LocationRuntime
+    from tests.location_pipeline_fixtures import make_deps
+
+    deps, _ = make_deps(env.tmp / "rt")
+    deps.events, deps.run_tool, deps.cards = env.events, env.run_tool, env.cards
+    rt = LocationRuntime(env.tmp / "rt" / "loc", deps, synchronous=True)
+    deps.records.save(rec)
+    env.monkeypatch.setattr(runtime_mod, "_runtime", rt)
+    return rt
+
+
+def count_syncs(env):
+    from src.services import calendar_push
+
+    calls = []
+    env.monkeypatch.setattr(calendar_push, "sync_block",
+                            lambda calendar, events, day, event_id: calls.append((day, event_id)) or {})
+    return calls
+
+
+def test_dismissing_the_trip_in_day_puts_your_booking_back(env):
+    rec, plan_id, trip_id = booked_trip(env)
+    assert by_id(env, plan_id)["start_time"] == "2026-11-09T11:00:00"      # location filled it
+    rt = with_runtime(env, rec)
+    settle(env, trip_id, "dismissed")
+    booking = by_id(env, plan_id)
+    assert booking["start_time"] is None and booking["end_time"] is None
+    assert booking.get("state") != "dismissed" and resolve_state(booking) == "pending"
+    merge = rt.deps.records.get(rec["id"])["merged"]["stop:s1"]
+    assert merge["confirmed"] is True and merge["rejected"] is True
+    # The next point reruns the writer: it does not fill the booking again.
+    with rt.deps.records.lock_for(rec["id"]):
+        again = rt.deps.records.get(rec["id"])
+        apply(again, env)
+        rt.deps.records.save(again)
+    assert by_id(env, plan_id)["start_time"] is None and by_id(env, plan_id)["end_time"] is None
+    assert rt.deps.records.get(rec["id"])["merged"]["stop:s1"]["rejected"] is True
+
+
+def test_approving_the_trip_in_day_confirms_the_merge_and_syncs_your_booking_once(env):
+    rec, plan_id, trip_id = booked_trip(env)
+    rt = with_runtime(env, rec)
+    syncs = count_syncs(env)
+    settle(env, trip_id, "approved")
+    booking = by_id(env, plan_id)
+    assert resolve_state(booking) == "approved"
+    assert booking["start_precision"] == "exact" and booking["end_precision"] == "exact"
+    assert rt.deps.records.get(rec["id"])["merged"]["stop:s1"]["confirmed"] is True
+    assert syncs == [(DAY, plan_id)]
+
+
+def test_without_the_runtime_dismissing_the_trip_still_spares_your_booking(env):
+    rec, plan_id, trip_id = booked_trip(env)
+    syncs = count_syncs(env)
+    settle(env, trip_id, "dismissed")                  # env leaves the runtime down
+    booking = by_id(env, plan_id)
+    assert resolve_state(booking) == "pending" and booking["start_time"] == "2026-11-09T11:00:00"
+    assert syncs == []
+
+
+def test_a_merge_settled_before_is_not_touched_again(env):
+    rec, plan_id, trip_id = booked_trip(env)
+    rec["merged"]["stop:s1"]["confirmed"] = True       # ✓ All kept what location filled, earlier
+    rt = with_runtime(env, rec)
+    syncs = count_syncs(env)
+    settle(env, trip_id, "dismissed")
+    assert by_id(env, plan_id)["start_time"] == "2026-11-09T11:00:00"
+    assert "rejected" not in rt.deps.records.get(rec["id"])["merged"]["stop:s1"]
+    assert syncs == []
+
+
+@pytest.mark.parametrize("state", ["dismissed", "approved"])
+def test_with_the_runtime_a_trip_written_stop_still_follows_the_trip(env, state):
+    rec, plan_id, trip_id = booked_trip(env, stop_name="Cafe")
+    with_runtime(env, rec)
+    stop_id = fragments(rec["blocks"]["stop:s1"])[0]["event_id"]
+    settle(env, trip_id, state)
+    assert resolve_state(by_id(env, stop_id)) == state

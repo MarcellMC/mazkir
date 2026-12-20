@@ -432,6 +432,29 @@ class LocationRuntime:
                 confirm = "trip" in parts
             return self._settle_parts(rec, parts, action, out, keep_approved=False, confirm=confirm)
 
+    def settle_merges(self, trip_id: str, action: str) -> list[tuple[str, str]]:
+        """✓ (`ok`) or ✕ (`no`) on the trip's own block in /day, for the blocks of yours it merged with.
+
+        What ✓ All/✕ All does to them (ruling R12): ✓ keeps what location
+        filled, ✕ puts your block back and stops location filling it again.
+        A merge settled before is left as it was. Returns the blocks the route
+        must push to Google, after its approvals; nothing when the trip is
+        gone or was joined into another.
+        """
+        syncs: list[tuple[str, str]] = []
+        with self.deps.records.lock_for(trip_id):
+            rec = self.deps.records.get(trip_id)
+            if rec is None or rec.get("joined_into"):
+                return syncs
+            pending = [m for m in (rec.get("merged") or {}).values() if not m.get("confirmed")]
+            if not pending:
+                return syncs
+            for merged in pending:
+                if self._settle_merged(merged, action):
+                    syncs.append((merged["date"], merged["event_id"]))
+            self.deps.records.save(rec)
+        return syncs
+
     def _settle_parts(self, rec: dict, parts: list[str], action: str, out: dict[str, Any], *,
                       keep_approved: bool, confirm: bool) -> dict[str, Any]:
         state = "approved" if action == "ok" else "dismissed"
