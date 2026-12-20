@@ -572,8 +572,10 @@ async def _settle_trip_parts(date: date_type, event: dict, body: SetStateBody, d
     Only the parts still waiting on you: one you approved or dismissed keeps
     its state. A block of yours the trip merged with carries the trip's stamp
     too, marked `merged`: ✓ approves it with the trip, ✕ never dismisses it
-    (ruling R11) — it was yours before the trip, and the trip's ✕ already put
-    it back (`LocationRuntime._settle_merged`). A stamp written before the
+    (ruling R11) — it was yours before the trip. ✕ here only spares it: it
+    keeps the times location filled in, which only ✕ All on the arrival
+    message or Not right on the trip card put back
+    (`LocationRuntime._settle_merged`). A stamp written before the
     marker is known by the trip record's merges. Best-effort, like the habit
     tick: the trip block's own state is already written.
     """
