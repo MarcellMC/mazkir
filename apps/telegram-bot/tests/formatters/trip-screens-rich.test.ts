@@ -78,6 +78,16 @@ describe("trip screen breadcrumbs", () => {
     const h = plain(stopScreen(card({ name: "Errands around the old city" }), 0).html);
     expect(h.split("<hr/>")[1]).toContain(">‹ Errands aroun…</tg-button>");
   });
+  it("the stop screen's back step cuts the trip name by grapheme, never inside an emoji or a letter's marks", () => {
+    const backStep = (name: string) => {
+      const nav = plain(stopScreen(card({ name }), 0).html).split("<hr/>")[1]!;
+      return [...nav.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]!)[1]!;
+    };
+    // A family emoji is one grapheme of five code points (👨 ZWJ 👩 ZWJ 👧), the 11th of 16.
+    expect(backStep("Walk with 👨‍👩‍👧 kids")).toBe("‹ Walk with 👨‍👩‍👧 k…");
+    // שָׁ is one grapheme of three code points (a letter and two marks), the 13th.
+    expect(backStep("Walk to the שָׁלוֹם park")).toBe("‹ Walk to the שָׁ…");
+  });
   it("a dismissed stop offers ↶ It was a stop, centred, and keeps the nav row", () => {
     const c = card({ parts: [part({ state: "dismissed" }), part({ id: "s2" })] });
     const [body, nav] = plain(stopScreen(c, 0).html).split("<hr/>");

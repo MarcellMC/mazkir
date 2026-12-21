@@ -42,7 +42,7 @@ import { escapeHtml, userText } from "./telegram.js";
 import { stopLabelHtml, stopTitle, shortDur, spanMin } from "./stop-label.js";
 import { button, cellButtons } from "./rich-buttons.js";
 import { btn, cb, stopLabel, tgTime, typeToggle } from "./trip-tree.js";
-import { breadcrumbCell, breadcrumbs, longDay } from "./breadcrumbs.js";
+import { breadcrumbCell, breadcrumbs, longDay, short } from "./breadcrumbs.js";
 import type { Crumb } from "./breadcrumbs.js";
 
 export interface TripScreen {
@@ -111,7 +111,7 @@ function tripCrumbs(card: TripCard, opts: { stop?: number; leaf?: string; tripMa
   const trip = card.name ?? "Trip";
   const path: Crumb[] = [
     { label: longDay(day), data: `day:${day}` },
-    { label: opts.tripMax ? clipLabel(trip, opts.tripMax) : trip, data: cb(card, "bk") },
+    { label: opts.tripMax ? short(trip, opts.tripMax) : trip, data: cb(card, "bk") },
   ];
   if (opts.stop !== undefined) {
     const p = card.parts[opts.stop];
@@ -188,11 +188,6 @@ function placeButtons(card: TripCard, p: TripCardPart, i: number): string[][] {
   return rows;
 }
 
-function clipLabel(s: string, max: number): string {
-  const chars = [...s];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : s;
-}
-
 /** A stop-screen row of text, in a cell like the pill rows, so every row starts at one left edge. */
 const textRow = (html: string) => `<tr><td>${html}</td></tr>`;
 const pillRow = (bs: string[], align = "") =>
@@ -266,13 +261,16 @@ function stopNav(card: TripCard, i: number): string {
   const at = stops.indexOf(i);
   const prev = at > 0 ? stops[at - 1]! : -1;
   const next = at >= 0 && at < stops.length - 1 ? stops[at + 1]! : -1;
+  // The leaf stands for this screen: breadcrumbCell drops a path's last step, so
+  // without it the trip's own step would be dropped instead. The day step always
+  // has data, so the cell is never empty.
   const back = breadcrumbCell(tripCrumbs(card, { leaf: "Stop", tripMax: 14 }));
   const pager = [
     prev >= 0 ? btn(card, "‹", "ed", stopTok(card, prev)) : "",
     button(`${at + 1} of ${stops.length}`, "noop"),
     next >= 0 ? btn(card, "›", "ed", stopTok(card, next)) : "",
   ].filter(Boolean).join("");
-  return `<table><tr>${back || "<td></td>"}<td align="right"><tg-button-row>${pager}</tg-button-row></td></tr></table>`;
+  return `<table><tr>${back}<td align="right"><tg-button-row>${pager}</tg-button-row></td></tr></table>`;
 }
 
 /** The stop's own fixes, one level under its screen. */

@@ -9,11 +9,11 @@ export interface Crumb {
 
 const MAX = 18;
 
-/** Cut to MAX characters as the reader counts them, so an emoji or a letter
+/** Cut to `max` characters as the reader counts them, so an emoji or a letter
  *  with its marks is never split in half. */
-function short(s: string): string {
+export function short(s: string, max = MAX): string {
   const chars = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)].map((g) => g.segment);
-  return chars.length > MAX ? `${chars.slice(0, MAX - 1).join("").trimEnd()}…` : s;
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : s;
 }
 
 /** A calendar day as the breadcrumbs name it: `Sun 6 Dec`. */
