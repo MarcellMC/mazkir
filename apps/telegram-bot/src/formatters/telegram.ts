@@ -9,7 +9,7 @@ import type {
  *  stripEmptySections, formatTime) plus the views that are still classic
  *  HTML `parse_mode` messages — /calendar, /tokens, and the agent's NL reply.
  *
- *  The task, habit and goal formatters moved to tasks-rich.ts,
+ *  The task, habit and goal formatters moved to task-screens-rich.ts,
  *  habits-rich.ts and goals-rich.ts. They had to: their in-view buttons now
  *  render in the message body as `<tg-button-row>` elements, which only a
  *  rich message can carry. */
@@ -59,7 +59,7 @@ export function formatTime(isoString: string): string {
 
 /** Drop the "# Title" heading and `## Section` blocks with no real content
  * (template boilerplate like an empty Description or a lone `- [ ]`).
- * Shared by the task and goal detail views in tasks-rich.ts / goals-rich.ts. */
+ * Used by the goal detail view in goals-rich.ts. */
 export function stripEmptySections(content: string): string {
   const withoutTitle = content.replace(/^#\s+.*\n?/, "");
   const blocks = withoutTitle.split(/^(?=##\s)/m);

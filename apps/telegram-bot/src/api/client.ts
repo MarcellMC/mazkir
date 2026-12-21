@@ -1,7 +1,13 @@
 import type {
   DailyResponse,
   Task,
+  TaskBoard,
+  TaskDecision,
+  TaskDecisionResult,
   TaskDetail,
+  TaskNote,
+  TaskToast,
+  TaskUndo,
   Habit,
   Goal,
   GoalDetail,
@@ -241,6 +247,23 @@ export function createApiClient(baseUrl: string, apiKey: string) {
         method: "PATCH",
         body: JSON.stringify({ completed: true }),
       }),
+    /** /tasks in sections (memory cards spec §9.6). */
+    taskBoard: () => request<TaskBoard>("/tasks/board"),
+    decideTask: (slug: string, decision: TaskDecision) =>
+      request<TaskDecisionResult>(`/tasks/${encodeURIComponent(slug)}/decide`, {
+        method: "POST",
+        body: JSON.stringify(decision),
+      }),
+    /** Take back a ✓ or ✕: `undo` is what the decide response held. */
+    undoTask: (slug: string, undo: TaskUndo) =>
+      request<TaskToast>(`/tasks/${encodeURIComponent(slug)}/undo`, {
+        method: "POST",
+        body: JSON.stringify(undo),
+      }),
+    restoreTask: (slug: string) =>
+      request<TaskToast>(`/tasks/${encodeURIComponent(slug)}/restore`, { method: "POST" }),
+    taskLink: (slug: string, i: number) =>
+      request<TaskNote>(`/tasks/${encodeURIComponent(slug)}/links/${i}`),
 
     // Habits
     listHabits: () => request<Habit[]>("/habits"),
