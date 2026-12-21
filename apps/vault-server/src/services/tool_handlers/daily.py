@@ -188,6 +188,8 @@ def daily_rollover(vault: Any, params: dict) -> dict:
     # A todo that keeps rolling over is a task: name the ones seen for PROMOTE_AFTER_DAYS or more.
     candidates = []
     for text in rolled:
+        if _LINK_RE.fullmatch(text.strip()):
+            continue  # already promoted: the line is a link to its card
         days = (today - dt.date.fromisoformat(first_seen[text])).days
         if days >= PROMOTE_AFTER_DAYS:
             candidates.append({"text": text, "first_seen": first_seen[text], "days": days})

@@ -64,6 +64,16 @@ def test_rollover_lists_candidates_after_three_days(agent, vault):
     ]
 
 
+def test_a_promoted_todo_is_not_offered_again(agent, vault):
+    today = _today()
+    old = (today - dt.timedelta(days=5)).isoformat()
+    yesterday = (today - dt.timedelta(days=1)).isoformat()
+    vault.write_daily_note(yesterday, f"## Tasks\n- [ ] [[Renew passport]] — moved from [[{old}#Tasks]]\n")
+    result = agent._tool_daily_rollover({})
+    assert result["data"]["rolled"] == ["[[Renew passport]]"]
+    assert result["data"]["promote_candidates"] == []
+
+
 def test_rollover_without_old_todos_has_no_candidates(agent, vault):
     yesterday = (_today() - dt.timedelta(days=1)).isoformat()
     vault.write_daily_note(yesterday, "## Tasks\n- [ ] Buy milk\n")
