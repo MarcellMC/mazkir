@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, timedelta
-from typing import NamedTuple
+from datetime import date, datetime, timedelta
+from typing import Any, NamedTuple
 
 HEADS_UP_DAYS: dict[int, int] = {5: 7, 4: 5, 3: 3, 2: 2, 1: 1}
 DEFAULT_PRIORITY = 3
@@ -18,6 +18,23 @@ _WEEKDAYS = {
     "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
     "friday": 4, "saturday": 5, "sunday": 6,
 }
+
+
+def as_date(value: Any) -> date | None:
+    """A frontmatter date read leniently: a date, a datetime, or text starting `YYYY-MM-DD`.
+
+    A hand edit in Obsidian may leave any of these, or garbage, which reads as None.
+    """
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            return None
+    return None
 
 
 def parse_duration(text: str) -> int | None:

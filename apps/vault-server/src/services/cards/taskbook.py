@@ -1,0 +1,481 @@
+"""TaskBook: tasks held as activity cards tagged `task` (spec §9).
+
+Reads go through the card index, writes through the card store, so a task card is
+validated like any other card. The board (`/tasks`) is derived on every call from
+`due`, `priority`, `heads_up`, `repeat`, `updated` and `state.follow_up`; nothing
+about it is stored. A card hand-edited in Obsidian is read leniently: the old
+`due_date:` stands in for `due:`, a typed `priority: "4"` or `heads_up: 7` is
+coerced, and none of that is ever written back in the old form.
+"""
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterable
+from datetime import date, datetime, time
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from ..completion_log import (
+    CompletionEntry,
+    append_completion,
+    parse_completion_log,
+    render_completion_log,
+)
+from ..daily_tasks import replace_or_append_section
+from ..tool_response import ErrorCode
+from .index import CardIndex
+from .model import Card, name_key
+from .store import CardStore, CardWriteError
+from .task_rules import (
+    DEFAULT_PRIORITY,
+    STALE_DAYS,
+    as_date,
+    heads_up_from,
+    next_due,
+    parse_duration,
+    parse_repeat,
+)
+
+TASK_TAG = "task"
+DEFAULT_TOKENS = 5
+DEFAULT_CATEGORY = "personal"
+ACTIONS = ("done", "pause", "drop", "skip", "resume", "new_date")
+_NOT_A_CATEGORY = {TASK_TAG, "habit"}
+_FAR_FUTURE = date(9999, 12, 31)
+
+
+# -- lenient reads of hand-editable fields ------------------------------------
+
+
+def _raw_due(card: Card) -> Any:
+    """`due`, or the legacy `due_date` when `due` is absent, as written."""
+    return card.meta["due"] if "due" in card.meta else card.meta.get("due_date")
+
+
+def due_of(card: Card) -> date | None:
+    """The deadline, as a date."""
+    return as_date(_raw_due(card))
+
+
+def priority_of(card: Card) -> int:
+    """1-5; a typed `"4"` reads as 4, anything unreadable as the default."""
+    value = card.meta.get("priority")
+    number = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = int(value)
+    elif isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+    return number if number is not None and 1 <= number <= 5 else DEFAULT_PRIORITY
+
+
+def heads_up_of(card: Card) -> str | None:
+    """`heads_up` as the rules read it: a bare number means days."""
+    value = card.meta.get("heads_up")
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return f"{value}d"
+    return str(value)
+
+
+def tokens_of(card: Card) -> int:
+    value = card.meta.get("tokens_on_completion", DEFAULT_TOKENS)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_TOKENS
+
+
+def _repeat_of(card: Card):
+    """The card's repeat rule, or None. A hand-typed rule that does not parse is None."""
+    text = card.meta.get("repeat")
+    if not text:
+        return None
+    try:
+        return parse_repeat(str(text))
+    except ValueError:
+        return None
+
+
+def _follow_up_of(card: Card) -> date | None:
+    state = card.meta.get("state")
+    return as_date(state.get("follow_up")) if isinstance(state, dict) else None
+
+
+def _touched_of(card: Card) -> date | None:
+    return as_date(card.meta.get("updated")) or as_date(card.meta.get("created"))
+
+
+def _slug(card: Card) -> str:
+    return Path(card.path).stem
+
+
+def _iso(d: date | None) -> str | None:
+    return d.isoformat() if d else None
+
+
+def _fail(code: ErrorCode, message: str) -> CardWriteError:
+    return CardWriteError(code, message)
+
+
+class TaskBook:
+    def __init__(self, vault, index: CardIndex, store: CardStore, tz: str):
+        self._vault = vault
+        self._index = index
+        self._store = store
+        self._tz = ZoneInfo(tz)
+        self._lock = threading.RLock()
+
+    # -- reads -----------------------------------------------------------
+
+    @staticmethod
+    def is_task(card: Card) -> bool:
+        return card.category == "activity" and TASK_TAG in card.tags
+
+    def tasks(self, statuses: Iterable[str] = ("active",)) -> list[Card]:
+        wanted = set(statuses)
+        return [
+            c for c in self._index.all(include_retired=True)
+            if self.is_task(c) and c.status in wanted
+        ]
+
+    def legacy(self, card: Card) -> dict:
+        """The old task dict `{path, metadata, content}`, as `VaultService.list_active_tasks` gave it.
+
+        `due_date`, `category`, `status` and a coerced `priority` are read-only aliases
+        on a copy of the frontmatter; nothing here is ever written back.
+        """
+        metadata = dict(card.meta)
+        metadata["due_date"] = _raw_due(card)
+        metadata["priority"] = priority_of(card)
+        metadata["category"] = next(
+            (t for t in card.tags if t not in _NOT_A_CATEGORY), DEFAULT_CATEGORY
+        )
+        metadata["status"] = card.status
+        return {"path": card.path, "metadata": metadata, "content": card.body}
+
+    def list_active(self) -> list[dict]:
+        cards = sorted(
+            self.tasks(),
+            key=lambda c: (-priority_of(c), due_of(c) or _FAR_FUTURE, name_key(c.name)),
+        )
+        return [self.legacy(c) for c in cards]
+
+    def find(self, name_or_slug: str) -> Card | None:
+        """By name or alias through the index; otherwise by filename stem, exact then a unique prefix."""
+        named = [c for c in self._index.candidates(name_or_slug) if self.is_task(c)]
+        if len(named) == 1:
+            return named[0]
+        if named:
+            return None
+        want = (name_or_slug or "").strip().casefold()
+        if not want:
+            return None
+        every = self.tasks(statuses=("active", "paused", "done", "retired"))
+        exact = [c for c in every if _slug(c).casefold() == want]
+        if len(exact) == 1:
+            return exact[0]
+        prefixed = [c for c in every if _slug(c).casefold().startswith(want)]
+        return prefixed[0] if len(prefixed) == 1 and not exact else None
+
+    def needs_sync(self) -> list[dict]:
+        return [
+            self.legacy(c) for c in self.tasks()
+            if due_of(c) is not None and not c.meta.get("google_event_id")
+        ]
+
+    def _require(self, name: str) -> Card:
+        card = self.find(name)
+        if card is not None:
+            return card
+        named = [c for c in self._index.candidates(name) if self.is_task(c)]
+        if len(named) > 1:
+            raise _fail(
+                ErrorCode.AMBIGUOUS_MATCH,
+                f"{name!r} matches more than one task: {', '.join(c.name for c in named)}.",
+            )
+        raise _fail(ErrorCode.PATH_NOT_FOUND, f"No task named {name!r}.")
+
+    # -- writes ----------------------------------------------------------
+
+    def create(
+        self,
+        name: str,
+        *,
+        priority: int = DEFAULT_PRIORITY,
+        due: date | str | None = None,
+        tags: Iterable[str] = (),
+        belongs_to: str | None = None,
+        repeat: str | None = None,
+        heads_up: str | None = None,
+        tokens_on_completion: int = DEFAULT_TOKENS,
+        body: str = "",
+        today: date,
+    ) -> Card:
+        if isinstance(priority, bool) or not isinstance(priority, int) or not 1 <= priority <= 5:
+            raise _fail(ErrorCode.SCHEMA_INVALID, f"priority must be 1-5, got {priority!r}.")
+        due_date = None
+        if due is not None:
+            due_date = as_date(due)
+            if due_date is None:
+                raise _fail(ErrorCode.SCHEMA_INVALID, f"due must be a date (YYYY-MM-DD), got {due!r}.")
+        if repeat:
+            try:
+                parse_repeat(repeat)
+            except ValueError as e:
+                raise _fail(ErrorCode.SCHEMA_INVALID, str(e)) from e
+            if due_date is None:
+                raise _fail(ErrorCode.SCHEMA_INVALID, "A repeating task needs a due date: its first occurrence.")
+        if heads_up is not None and parse_duration(str(heads_up)) is None:
+            raise _fail(ErrorCode.SCHEMA_INVALID, f"heads_up must look like '7d' or '2w', got {heads_up!r}.")
+
+        tag_list = [TASK_TAG]
+        for tag in tags or ():
+            tag = str(tag).strip().lstrip("#")
+            if tag and tag not in tag_list:
+                tag_list.append(tag)
+        fields: dict = {"tags": tag_list, "priority": priority,
+                        "tokens_on_completion": tokens_on_completion}
+        if due_date is not None:
+            fields["due"] = due_date
+        if repeat:
+            fields["repeat"] = repeat
+        if heads_up is not None:
+            fields["heads_up"] = str(heads_up)
+        if belongs_to:
+            fields["belongs_to"] = belongs_to
+        return self._store.create("activity", name, fields, body, today=today)
+
+    def complete(self, name: str, *, today: date) -> dict:
+        with self._lock:
+            card = self._require(name)
+            rule = _repeat_of(card)
+            due = due_of(card)
+            amount = tokens_of(card)
+            if rule is None:
+                if card.status == "done":
+                    raise _fail(ErrorCode.ALREADY_DONE, f"{card.name!r} is already done.")
+                self._store.update(card.name, set_fields={"status": "done", "done": today}, today=today)
+                next_iso = None
+            else:
+                self._check_not_too_early(card, due, today)
+                base = max(today, due) if due else today
+                new_due = next_due(rule, base, anchor=due or today)
+                body = append_completion(card.body, self._moment(today))
+                self._store.update(
+                    card.name, set_fields={"due": new_due}, unset=self._legacy_due_key(card),
+                    body=body, today=today,
+                )
+                next_iso = new_due.isoformat()
+            self._vault.update_tokens(amount, f"Completed: {card.name}", date=today.isoformat())
+            return {
+                "name": card.name,
+                "path": card.path,
+                "tokens_earned": amount,
+                "repeating": rule is not None,
+                "next_due": next_iso,
+                "prev_due": _iso(due),
+            }
+
+    def decide(self, name: str, action: str, *, today: date, new_due: date | str | None = None) -> dict:
+        if action not in ACTIONS:
+            raise _fail(
+                ErrorCode.SCHEMA_INVALID, f"Unknown action {action!r}: use one of {', '.join(ACTIONS)}."
+            )
+        if action == "done":
+            return {**self.complete(name, today=today), "action": "done"}
+        with self._lock:
+            card = self._require(name)
+            prev_due = due_of(card)
+            set_fields: dict = {}
+            unset: list[str] = []
+            history = None
+            if action == "pause":
+                set_fields["status"] = "paused"
+            elif action == "resume":
+                set_fields["status"] = "active"
+            elif action == "drop":
+                set_fields["status"] = "retired"
+                history = "dropped"
+            elif action == "skip":
+                rule = _repeat_of(card)
+                if rule is None:
+                    raise _fail(ErrorCode.SCHEMA_INVALID, f"{card.name!r} does not repeat; there is no cycle to skip.")
+                base = max(today, prev_due) if prev_due else today
+                set_fields["due"] = next_due(rule, base, anchor=prev_due or today)
+                unset = self._legacy_due_key(card)
+            else:  # new_date
+                parsed = as_date(new_due) if new_due is not None else None
+                if parsed is None:
+                    raise _fail(ErrorCode.SCHEMA_INVALID, "new_date needs new_due as a date (YYYY-MM-DD).")
+                set_fields["due"] = parsed
+                unset = self._legacy_due_key(card)
+            updated = self._store.update(
+                card.name, set_fields=set_fields, unset=unset, history=history, today=today
+            )
+            return {
+                "name": updated.name,
+                "path": updated.path,
+                "action": action,
+                "status": updated.status,
+                "due": _iso(due_of(updated)),
+                "prev_due": _iso(prev_due),
+            }
+
+    def undo(self, name: str, action: str, *, today: date, prev_due: date | str | None = None) -> dict:
+        if action not in ("done", "drop"):
+            raise _fail(ErrorCode.SCHEMA_INVALID, f"Only done and drop can be undone, not {action!r}.")
+        with self._lock:
+            card = self._require(name)
+            if action == "drop":
+                if card.status != "retired":
+                    raise _fail(ErrorCode.STATE_CONFLICT, f"{card.name!r} was not dropped.")
+                self._store.update(card.name, set_fields={"status": "active"}, today=today)
+                return {"name": card.name, "path": card.path, "action": "drop", "tokens_returned": 0}
+
+            amount = tokens_of(card)
+            if _repeat_of(card) is None:
+                if card.status != "done":
+                    raise _fail(ErrorCode.STATE_CONFLICT, f"{card.name!r} is not done.")
+                self._store.update(card.name, set_fields={"status": "active"}, unset=["done"], today=today)
+            else:
+                restored = as_date(prev_due) if prev_due is not None else None
+                if restored is None:
+                    raise _fail(
+                        ErrorCode.SCHEMA_INVALID,
+                        "Undoing a repeating task needs prev_due, the due date before the completion.",
+                    )
+                entries = parse_completion_log(card.body)
+                last_today = next(
+                    (i for i in range(len(entries) - 1, -1, -1) if entries[i].at.date() == today), None
+                )
+                if last_today is None:
+                    raise _fail(ErrorCode.STATE_CONFLICT, f"{card.name!r} has no completion logged on {today}.")
+                del entries[last_today]
+                body = self._with_log(card.body, entries)
+                self._store.update(
+                    card.name, set_fields={"due": restored}, unset=self._legacy_due_key(card),
+                    body=body, today=today,
+                )
+            self._vault.update_tokens(-amount, f"Undo: {card.name}", date=today.isoformat())
+            return {"name": card.name, "path": card.path, "action": "done", "tokens_returned": amount}
+
+    # -- the board -------------------------------------------------------
+
+    def board(self, *, today: date) -> dict:
+        coming_up: list[tuple[date, dict]] = []
+        needs: list[tuple[int, int, dict]] = []
+        repeating: list[tuple[date, dict]] = []
+        by_priority: list[tuple[int, date, str, dict]] = []
+        placed: set[str] = set()
+
+        for card in self.tasks():
+            due = due_of(card)
+            is_repeating = _repeat_of(card) is not None
+            if due is not None and due < today:
+                kind = "missed" if is_repeating else "overdue"
+                days = (today - due).days
+                needs.append((0, -days, self._item(card, due, kind, kind, days, is_repeating)))
+                placed.add(card.path)
+                continue
+            touched = _touched_of(card)
+            if due is None and touched is not None and (today - touched).days >= STALE_DAYS:
+                days = (today - touched).days
+                needs.append((1, -days, self._item(card, None, "idle", "idle", days, is_repeating)))
+                placed.add(card.path)
+                continue
+            if due is not None and heads_up_from(due, priority_of(card), heads_up_of(card)) <= today:
+                coming_up.append((due, self._item(card, due, "due", "coming_up", (due - today).days, is_repeating)))
+                placed.add(card.path)
+                continue
+            follow_up = _follow_up_of(card)
+            if follow_up is not None and follow_up <= today:
+                coming_up.append((follow_up, self._item(card, due, "follow_up", "coming_up", None, is_repeating)))
+                placed.add(card.path)
+                continue
+            item = self._item(card, due, None, "other", None, is_repeating)
+            if is_repeating:
+                repeating.append((due or _FAR_FUTURE, item))
+            else:
+                by_priority.append((-priority_of(card), due or _FAR_FUTURE, name_key(card.name), item))
+            placed.add(card.path)
+
+        for card in self._index.all():
+            if card.path in placed or card.status != "active" or self.is_task(card):
+                continue
+            follow_up = _follow_up_of(card)
+            if follow_up is not None and follow_up <= today:
+                coming_up.append((follow_up, self._item(card, None, "follow_up", "coming_up", None, False)))
+
+        done_today, dropped = [], []
+        for card in self.tasks(statuses=("done", "retired")):
+            if card.status == "done" and as_date(card.meta.get("done")) == today:
+                done_today.append(self._short(card))
+            elif card.status == "retired" and self._dropped_on(card, today):
+                dropped.append(self._short(card))
+
+        return {
+            "today": today.isoformat(),
+            "coming_up": [i for _d, i in sorted(coming_up, key=lambda x: (x[0], name_key(x[1]["name"])))],
+            "needs_decision": [i for *_k, i in sorted(needs, key=lambda x: (x[0], x[1], name_key(x[2]["name"])))],
+            "by_priority": [i for *_k, i in sorted(by_priority, key=lambda x: x[:3])],
+            "repeating": [i for _d, i in sorted(repeating, key=lambda x: (x[0], name_key(x[1]["name"])))],
+            "done_today": sorted(done_today, key=lambda i: name_key(i["name"])),
+            "dropped": sorted(dropped, key=lambda i: name_key(i["name"])),
+        }
+
+    # -- helpers ---------------------------------------------------------
+
+    def _item(self, card: Card, due: date | None, reason: str | None, kind: str,
+              days: int | None, is_repeating: bool) -> dict:
+        return {
+            "name": card.name,
+            "slug": _slug(card),
+            "priority": priority_of(card),
+            "due": _iso(due),
+            "reason": reason,
+            "kind": kind,
+            "days": days,
+            "repeating": is_repeating,
+        }
+
+    @staticmethod
+    def _short(card: Card) -> dict:
+        return {"name": card.name, "slug": _slug(card), "priority": priority_of(card)}
+
+    @staticmethod
+    def _dropped_on(card: Card, today: date) -> bool:
+        if as_date(card.meta.get("updated")) == today:
+            return True
+        return f"- {today.isoformat()}: dropped" in card.body
+
+    def _check_not_too_early(self, card: Card, due: date | None, today: date) -> None:
+        """Completing a repeating task twice must not skip a cycle (Review Focus 1)."""
+        if due is None:
+            return
+        if heads_up_from(due, priority_of(card), heads_up_of(card)) > today:
+            raise _fail(
+                ErrorCode.ALREADY_DONE,
+                f"{card.name!r} is next due {due.isoformat()}; it is not up yet.",
+            )
+        logged_today = any(e.at.date() == today for e in parse_completion_log(card.body))
+        if logged_today and due > today:
+            raise _fail(
+                ErrorCode.ALREADY_DONE,
+                f"{card.name!r} was already done today; it is next due {due.isoformat()}.",
+            )
+
+    def _moment(self, today: date) -> datetime:
+        now = datetime.now(self._tz).replace(microsecond=0)
+        return now if now.date() == today else datetime.combine(today, time(12), tzinfo=self._tz)
+
+    @staticmethod
+    def _legacy_due_key(card: Card) -> list[str]:
+        """Writing `due` retires a hand-typed `due_date`, so the card never holds both."""
+        return ["due_date"] if "due_date" in card.meta else []
+
+    @staticmethod
+    def _with_log(body: str, entries: list[CompletionEntry]) -> str:
+        section = "## Completion Log\n" + (render_completion_log(entries) if entries else "")
+        return replace_or_append_section(body, "Completion Log", section)
