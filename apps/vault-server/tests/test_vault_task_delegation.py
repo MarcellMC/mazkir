@@ -154,6 +154,21 @@ def test_hook_moves_a_repeating_task_rather_than_marking_it_done(vault):
     assert output["data"]["calendar_sync"]["ok"] is True
 
 
+def test_hook_stores_a_replacement_event_id(vault):
+    """sync_task recreates an event whose update failed; the card must hold the new id."""
+    card = vault.task_book.create("Water plants", due=TODAY, repeat="weekly", today=TODAY)
+    vault.update_google_event_id(card.path, "evt_gone")
+    vault.complete_task(card.path)
+    calendar = MagicMock(is_initialized=True)
+    calendar.sync_task.return_value = "evt_new"
+
+    output = _hook(vault, calendar, "complete_task", card.path)
+
+    stored = on_disk(vault, card.path)
+    assert stored["google_event_id"] == "evt_new" and "due_date" not in stored
+    assert output["data"]["calendar_sync"] == {"ok": True, "attempted": True, "event_id": "evt_new"}
+
+
 def test_hook_marks_a_one_off_task_card_done(vault):
     path = vault.create_task(name="Send form", due_date=TODAY.isoformat())["path"]
     vault.update_google_event_id(path, "evt2")
@@ -192,12 +207,11 @@ def test_unattached_behaviour_unchanged(vault_service, vault_path):
 
 
 def _startup_warnings(vault_path, monkeypatch) -> list[str]:
-    # Lazy import: importing src.main at module level would initialize tracing (see test_tasks_route).
-    import src.main
+    from src.services.cards import taskbook
 
     logger = MagicMock()
-    monkeypatch.setattr(src.main, "logger", logger)
-    src.main.warn_legacy_task_files(vault_path)
+    monkeypatch.setattr(taskbook, "logger", logger)
+    taskbook.warn_legacy_task_files(vault_path)
     return [c.args[0] % c.args[1:] for c in logger.warning.call_args_list]
 
 

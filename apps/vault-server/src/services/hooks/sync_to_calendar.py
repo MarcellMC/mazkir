@@ -133,7 +133,9 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
         else:
             event_id = _maybe_await(calendar.sync_habit(item))
 
-        if event_id and not meta.get("google_event_id"):
+        # sync_task answers a failed update by creating a new event: store that id too,
+        # or every later sync recreates it and the old ones pile up in the calendar.
+        if event_id and event_id != meta.get("google_event_id"):
             if task_card is not None:
                 vault.update_google_event_id(path, event_id)   # through the card store
             else:

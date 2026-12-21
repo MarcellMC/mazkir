@@ -15,7 +15,7 @@ from src.services.claude_service import ClaudeService
 from src.services.calendar_service import CalendarService
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore
-from src.services.cards.taskbook import TaskBook
+from src.services.cards.taskbook import TaskBook, warn_legacy_task_files
 from src.services.memory_service import MemoryService
 from src.services.agent_service import AgentService
 from src.services.skill_registry import SkillRegistry
@@ -48,15 +48,6 @@ notes: "NotesService | None" = None
 coding_tasks: "CodingTasksService | None" = None
 _coding_tasks_poller_task: "asyncio.Task | None" = None
 _location_clock_task: "asyncio.Task | None" = None
-
-
-def warn_legacy_task_files(vault_path) -> None:
-    """Tasks are cards now: task files left in 40-tasks/active/ are no longer read."""
-    from pathlib import Path
-
-    left = len(list((Path(vault_path) / "40-tasks" / "active").glob("*.md")))
-    if left:
-        logger.warning("%d task files still in 40-tasks/active; run scripts/tasks_to_cards.py", left)
 
 
 async def _coding_tasks_poll_loop(coding_tasks: "CodingTasksService", interval_seconds: float = 30.0) -> None:

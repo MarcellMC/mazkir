@@ -9,6 +9,7 @@ coerced, and none of that is ever written back in the old form.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Iterable
 from datetime import date, datetime, time
@@ -36,6 +37,8 @@ from .task_rules import (
     parse_duration,
     parse_repeat,
 )
+
+logger = logging.getLogger(__name__)
 
 TASK_TAG = "task"
 DEFAULT_TOKENS = 5
@@ -117,6 +120,13 @@ def _iso(d: date | None) -> str | None:
 
 def _fail(code: ErrorCode, message: str) -> CardWriteError:
     return CardWriteError(code, message)
+
+
+def warn_legacy_task_files(vault_path) -> None:
+    """At startup: task files left in 40-tasks/active/ are no longer read, so say so once."""
+    left = len(list((Path(vault_path) / "40-tasks" / "active").glob("*.md")))
+    if left:
+        logger.warning("%d task files still in 40-tasks/active; run scripts/tasks_to_cards.py", left)
 
 
 class TaskBook:
