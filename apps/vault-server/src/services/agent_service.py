@@ -698,7 +698,9 @@ class AgentService:
                         "Marks originals as moved (strikethrough) and copies them to the "
                         "target day with a `moved from [[<first_original>#Tasks]]` "
                         "annotation. Defaults: from_date = yesterday, to_date = today. "
-                        "Idempotent — skips items already rolled over."
+                        "Idempotent — skips items already rolled over. "
+                        "If `promote_candidates` is not empty, offer to make each of "
+                        "them a task (promote_daily_task); a todo that keeps rolling over is a task."
                     ),
                     "input_schema": {
                         "type": "object",
@@ -720,11 +722,11 @@ class AgentService:
                 "schema": {
                     "name": "promote_daily_task",
                     "description": (
-                        "Convert a daily-tier checkbox task into a file-tier task in "
-                        "40-tasks/active/. Walks the `moved from [[...]]` chain to find "
-                        "the original creation date and uses it for the new file's "
-                        "`created` field. Replaces the daily line with a wikilink "
-                        "[[<slug>]] to the new file."
+                        "Convert a daily-tier checkbox todo into a task card in "
+                        "20-cards/activities/. Walks the `moved from [[...]]` chain to find "
+                        "the day the todo was first seen and uses it as the card's "
+                        "`created`. Replaces the daily line with a link [[<Card name>]] "
+                        "to the card, keeping its annotation. Returns the card's name and path."
                     ),
                     "input_schema": {
                         "type": "object",

@@ -553,7 +553,7 @@ class VaultService:
             return self._create_task_card(
                 name, priority, due_date, category, tokens_on_completion,
                 scheduled_at=scheduled_at, duration_minutes=duration_minutes,
-                due_soft=due_soft, description=description,
+                due_soft=due_soft, description=description, created=created,
             )
         today = datetime.now(self.tz).strftime('%Y-%m-%d')
 
@@ -612,14 +612,16 @@ class VaultService:
 
     def _create_task_card(
         self, name, priority, due_date, category, tokens_on_completion, *,
-        scheduled_at, duration_minutes, due_soft, description,
+        scheduled_at, duration_minutes, due_soft, description, created=None,
     ) -> Dict:
         """`create_task` on cards: `category` becomes a tag and `due_date` the card's `due`.
 
-        `created` is stamped by the card store. A planned time is a block in the
+        `created` is stamped by the card store from the day it is given, so a
+        promoted todo keeps the day it was first seen. A planned time is a block in the
         ledger, never a field on the task, so the planning fields are refused.
         """
         from src.services.cards.store import CardWriteError
+        from src.services.cards.task_rules import as_date
         from src.services.tool_response import ErrorCode
 
         planning = [f for f, v in (("scheduled_at", scheduled_at), ("duration_minutes", duration_minutes),
@@ -637,7 +639,7 @@ class VaultService:
             tags=[category] if category else (),
             tokens_on_completion=tokens_on_completion,
             body=description.strip() if description else "",
-            today=self._today(),
+            today=as_date(created) or self._today(),
         )
         return self.task_book.legacy(card)
 

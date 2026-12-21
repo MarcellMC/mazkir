@@ -19,7 +19,11 @@ from src.services.daily_tasks import (
     replace_or_append_section,
     set_todo_checked,
 )
+from src.services.cards.store import CardWriteError
+from src.services.cards.taskbook import TaskBook
 from src.services.tool_response import ErrorCode, err, ok
+
+_LINK_RE = re.compile(r"\[\[[^\]]+\]\]")
 
 
 
@@ -101,6 +105,9 @@ def daily_check_todo(vault: Any, params: dict) -> dict:
               items=[f"10-daily/{date_str}.md"])
 
 
+PROMOTE_AFTER_DAYS = 3
+
+
 def daily_rollover(vault: Any, params: dict) -> dict:
     today = dt.date.today()
     to_date = params.get("to_date") or today.isoformat()
@@ -130,6 +137,7 @@ def daily_rollover(vault: Any, params: dict) -> dict:
     src_changed = False
     dst_changed = False
     rolled: list[str] = []
+    first_seen: dict[str, str] = {}
 
     for task in src_tasks:
         if task.state != "unchecked" or (only is not None and task is not only):
@@ -165,6 +173,7 @@ def daily_rollover(vault: Any, params: dict) -> dict:
         dst_tasks.append(copy)
         dst_changed = True
         rolled.append(task.text)
+        first_seen[task.text] = first_original
 
     items: list[str] = []
     if src_changed:
@@ -176,8 +185,15 @@ def daily_rollover(vault: Any, params: dict) -> dict:
         vault.write_daily_note(to_date, new_dst)
         items.append(f"10-daily/{to_date}.md")
 
+    # A todo that keeps rolling over is a task: name the ones seen for PROMOTE_AFTER_DAYS or more.
+    candidates = []
+    for text in rolled:
+        days = (today - dt.date.fromisoformat(first_seen[text])).days
+        if days >= PROMOTE_AFTER_DAYS:
+            candidates.append({"text": text, "first_seen": first_seen[text], "days": days})
+
     return ok(
-        {"from_date": from_date, "to_date": to_date, "rolled": rolled},
+        {"from_date": from_date, "to_date": to_date, "rolled": rolled, "promote_candidates": candidates},
         items=items,
     )
 
@@ -213,6 +229,10 @@ def promote_daily_task(vault: Any, params: dict) -> dict:
     m = moved_re.search(target.annotation or "")
     first_original = m.group(1) if m else date_str
 
+    book = getattr(vault, "task_book", None)
+    if isinstance(book, TaskBook):
+        return _promote_to_card(vault, book, params, tasks, target, bare_text, first_original, date_str, body)
+
     # Create file-tier task
     create_result = vault.create_task(
         name=bare_text,
@@ -239,4 +259,32 @@ def promote_daily_task(vault: Any, params: dict) -> dict:
             "first_original": first_original,
         },
         items=[new_file_path, f"10-daily/{date_str}.md"],
+    )
+
+
+def _promote_to_card(vault, book, params, tasks, target, bare_text, first_original, date_str, body) -> dict:
+    """Make the todo a task card; its line becomes `[[<Card name>]]`, annotation kept.
+
+    The card's `created` is the day the todo was first seen (the head of its
+    rollover chain), not the day it was promoted.
+    """
+    if _LINK_RE.fullmatch(bare_text.strip()):
+        return err(ErrorCode.ALREADY_DONE, f"'{bare_text}' is already a link to a task.")
+    try:
+        created = vault.create_task(
+            name=bare_text,
+            priority=params.get("priority") or 3,
+            due_date=params.get("due_date"),
+            created=first_original,
+        )
+    except CardWriteError as e:
+        return err(e.code, str(e))
+    name = created["metadata"]["name"]
+
+    target.text = f"[[{name}]]"  # the annotation stays: the note still says how long it rolled
+    vault.write_daily_note(date_str, replace_or_append_section(body, "Tasks", render_tasks_section(tasks)))
+
+    return ok(
+        {"path": created["path"], "name": name, "first_original": first_original},
+        items=[created["path"], f"10-daily/{date_str}.md"],
     )
