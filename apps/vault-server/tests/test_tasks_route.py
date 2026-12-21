@@ -1,126 +1,98 @@
-"""Tests for /tasks routes — slug detail endpoint + slug-based completion."""
-from unittest.mock import MagicMock, patch
+"""Tests for /tasks slug resolution and the PATCH completion's name fallback.
+
+The routes run on task cards (tests/test_tasks_routes_cards.py covers each route);
+this file pins the slug rule the bot's truncated `callback_data` depends on.
+"""
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
+from src.services.cards.model import parse_card
 
-def find_task_by_slug(vault, slug):
+
+def by_slug(cards, slug):
     # Lazy import: importing src.main at module level would initialize tracing
     # during pytest collection and leak a global TracerProvider into other tests.
     import src.main  # noqa: F401 — break circular import (main imports route modules)
-    from src.api.routes.tasks import find_task_by_slug as fn
-    return fn(vault, slug)
+    from src.api.routes.tasks import _by_slug
+    return _by_slug(cards, slug)
 
 
-def _task(path: str, name: str, **meta) -> dict:
-    metadata = {
-        "name": name,
-        "status": "active",
-        "priority": 3,
-        "category": "personal",
-        **meta,
-    }
-    return {"path": path, "metadata": metadata, "content": f"# {name}\n\n## Notes\n"}
+def card(name, status="active"):
+    meta = {"type": "card", "category": "activity", "name": name, "status": status, "tags": ["task"]}
+    return parse_card(f"20-cards/activities/{name}.md", meta, "")
 
 
-SMARTOMICA = _task(
-    "40-tasks/active/smartomica-do-overview-of-arbox-and-crm-for-clinic.md",
-    "Smartomica: Do overview of Arbox and CRM for clinic patients management",
-    priority=3,
-    category="work",
-)
-GROCERIES = _task("40-tasks/active/buy-groceries.md", "Buy groceries")
-GROCERIES_LIST = _task("40-tasks/active/buy-groceries-list.md", "Buy groceries list")
+SMARTOMICA = card("Smartomica overview of Arbox and CRM for clinic patients")
+GROCERIES = card("Buy groceries")
+GROCERIES_LIST = card("Buy groceries list")
 
 
-class TestFindTaskBySlug:
+class TestBySlug:
     def test_exact_stem_match(self):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [SMARTOMICA, GROCERIES]
-        task = find_task_by_slug(vault, "buy-groceries")
-        assert task is GROCERIES
+        assert by_slug([SMARTOMICA, GROCERIES], "Buy groceries") is GROCERIES
+
+    def test_case_is_ignored(self):
+        assert by_slug([SMARTOMICA, GROCERIES], "buy groceries") is GROCERIES
 
     def test_truncated_prefix_match(self):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [SMARTOMICA, GROCERIES]
-        # 54-byte truncation as produced by the Telegram inline keyboard
-        task = find_task_by_slug(vault, "smartomica-do-overview-of-arbox-and-crm-for-clin")
-        assert task is SMARTOMICA
+        # Cut short to fit Telegram's 64-byte callback_data.
+        assert by_slug([SMARTOMICA, GROCERIES], "Smartomica overview of Arbox and CRM for cli") is SMARTOMICA
 
     def test_exact_match_wins_over_prefix(self):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [GROCERIES_LIST, GROCERIES]
-        task = find_task_by_slug(vault, "buy-groceries")
-        assert task is GROCERIES
+        assert by_slug([GROCERIES_LIST, GROCERIES], "Buy groceries") is GROCERIES
 
     def test_ambiguous_prefix_returns_none(self):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [GROCERIES, GROCERIES_LIST]
-        assert find_task_by_slug(vault, "buy-grocerie") is None
+        assert by_slug([GROCERIES, GROCERIES_LIST], "Buy grocerie") is None
+
+    def test_ambiguous_prefix_prefers_the_open_task(self):
+        dropped = card("Buy groceries list", status="retired")
+        assert by_slug([GROCERIES, dropped], "Buy grocerie") is GROCERIES
 
     def test_no_match_returns_none(self):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [GROCERIES]
-        assert find_task_by_slug(vault, "nonexistent") is None
+        assert by_slug([GROCERIES], "nonexistent") is None
+        assert by_slug([GROCERIES], "") is None
 
 
 @pytest.fixture
-def client():
-    from src.main import app  # lazy: see find_task_by_slug note above
-    return TestClient(app)
+def client(tmp_path):
+    from src.main import app  # lazy: see by_slug note above
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.cards.taskbook import TaskBook
+    from src.services.vault_service import VaultService
+
+    (tmp_path / "AGENTS.md").write_text("# agents")
+    vault = VaultService(tmp_path, "Asia/Jerusalem")
+    vault.write_file("00-system/motivation-tokens.md", {"total_tokens": 0, "all_time_tokens": 0}, "")
+    index = CardIndex(tmp_path)
+    vault.attach_task_book(TaskBook(vault, index, CardStore(vault, index), "Asia/Jerusalem"))
+    vault.write_file(
+        "20-cards/activities/Buy groceries.md",
+        {"type": "card", "category": "activity", "name": "Buy groceries", "status": "active",
+         "tags": ["task"], "aliases": ["groceries run"]},
+        "",
+    )
+    with patch("src.api.routes.tasks.get_vault", return_value=vault), \
+         patch("src.api.routes.tasks.get_calendar", return_value=None):
+        yield TestClient(app)
 
 
-class TestGetTaskDetail:
-    def test_returns_full_detail(self, client):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [SMARTOMICA]
-        with patch("src.api.routes.tasks.get_vault", return_value=vault):
-            resp = client.get("/tasks/smartomica-do-overview-of-arbox-and-crm-for-clinic")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["name"].startswith("Smartomica")
-        assert body["slug"] == "smartomica-do-overview-of-arbox-and-crm-for-clinic"
-        assert body["category"] == "work"
-        assert body["path"] == SMARTOMICA["path"]
-        assert "## Notes" in body["content"]
-
-    def test_unknown_slug_404(self, client):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = []
-        with patch("src.api.routes.tasks.get_vault", return_value=vault):
-            resp = client.get("/tasks/nonexistent")
-        assert resp.status_code == 404
-
-
-class TestCompleteTaskBySlug:
+class TestCompleteTask:
     def test_patch_resolves_slug(self, client):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [GROCERIES]
-        vault.complete_task.return_value = {
+        resp = client.patch("/tasks/Buy groceries", json={"completed": True})
+        assert resp.status_code == 200
+        assert resp.json() == {
             "task_name": "Buy groceries",
             "tokens_earned": 5,
-            "archive_path": "40-tasks/archive/buy-groceries.md",
+            "archive_path": "20-cards/activities/Buy groceries.md",
         }
-        with patch("src.api.routes.tasks.get_vault", return_value=vault), \
-             patch("src.api.routes.tasks.get_calendar", return_value=None):
-            resp = client.patch("/tasks/buy-groceries", json={"completed": True})
-        assert resp.status_code == 200
-        vault.complete_task.assert_called_once_with("40-tasks/active/buy-groceries.md")
-        # Fuzzy name lookup should not have been needed
-        vault.find_task_by_name.assert_not_called()
 
     def test_patch_falls_back_to_name(self, client):
-        vault = MagicMock()
-        vault.list_active_tasks.return_value = [GROCERIES]
-        vault.find_task_by_name.return_value = GROCERIES
-        vault.complete_task.return_value = {
-            "task_name": "Buy groceries",
-            "tokens_earned": 5,
-            "archive_path": "40-tasks/archive/buy-groceries.md",
-        }
-        with patch("src.api.routes.tasks.get_vault", return_value=vault), \
-             patch("src.api.routes.tasks.get_calendar", return_value=None):
-            resp = client.patch("/tasks/Buy groceries", json={"completed": True})
+        resp = client.patch("/tasks/groceries run", json={"completed": True})
         assert resp.status_code == 200
-        vault.find_task_by_name.assert_called_once_with("Buy groceries")
+        assert resp.json()["task_name"] == "Buy groceries"
+
+    def test_patch_only_completes(self, client):
+        assert client.patch("/tasks/Buy groceries", json={"completed": False}).status_code == 400
