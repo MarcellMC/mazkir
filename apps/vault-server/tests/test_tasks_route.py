@@ -1,7 +1,7 @@
 """Tests for /tasks slug resolution and the PATCH completion's name fallback.
 
 The routes run on task cards (tests/test_tasks_routes_cards.py covers each route);
-this file pins the slug rule the bot's truncated `callback_data` depends on.
+this file pins the slug rule: a whole filename stem or name, never a prefix.
 """
 from unittest.mock import patch
 
@@ -24,31 +24,31 @@ def card(name, status="active"):
     return parse_card(f"20-cards/activities/{name}.md", meta, "")
 
 
-SMARTOMICA = card("Smartomica overview of Arbox and CRM for clinic patients")
+LONG = card("Write the long quarterly overview of every open supplier contract")
 GROCERIES = card("Buy groceries")
 GROCERIES_LIST = card("Buy groceries list")
 
 
 class TestBySlug:
     def test_exact_stem_match(self):
-        assert by_slug([SMARTOMICA, GROCERIES], "Buy groceries") is GROCERIES
+        assert by_slug([LONG, GROCERIES], "Buy groceries") is GROCERIES
 
     def test_case_is_ignored(self):
-        assert by_slug([SMARTOMICA, GROCERIES], "buy groceries") is GROCERIES
+        assert by_slug([LONG, GROCERIES], "buy groceries") is GROCERIES
 
-    def test_truncated_prefix_match(self):
-        # Cut short to fit Telegram's 64-byte callback_data.
-        assert by_slug([SMARTOMICA, GROCERIES], "Smartomica overview of Arbox and CRM for cli") is SMARTOMICA
-
-    def test_exact_match_wins_over_prefix(self):
-        assert by_slug([GROCERIES_LIST, GROCERIES], "Buy groceries") is GROCERIES
-
-    def test_ambiguous_prefix_returns_none(self):
+    def test_a_prefix_is_no_match(self):
+        # The bot sends whole slugs; a long one is keyed by a hash it resolves itself.
+        assert by_slug([LONG, GROCERIES], "Write the long quarterly overview of every") is None
         assert by_slug([GROCERIES, GROCERIES_LIST], "Buy grocerie") is None
 
-    def test_ambiguous_prefix_prefers_the_open_task(self):
-        dropped = card("Buy groceries list", status="retired")
-        assert by_slug([GROCERIES, dropped], "Buy grocerie") is GROCERIES
+    def test_exact_match_wins_over_a_longer_stem(self):
+        assert by_slug([GROCERIES_LIST, GROCERIES], "Buy groceries") is GROCERIES
+
+    def test_name_when_no_stem_matches(self):
+        renamed = parse_card("20-cards/activities/groceries.md", {
+            "type": "card", "category": "activity", "name": "Weekly shop", "status": "active",
+            "tags": ["task"]}, "")
+        assert by_slug([renamed, GROCERIES], "weekly shop") is renamed
 
     def test_no_match_returns_none(self):
         assert by_slug([GROCERIES], "nonexistent") is None

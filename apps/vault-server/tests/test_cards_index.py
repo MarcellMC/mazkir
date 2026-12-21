@@ -232,15 +232,15 @@ def test_index_line_says_done_with_its_date(tmp_path):
     from datetime import date, timedelta
 
     done = date.today() - timedelta(days=2)
-    write_card(tmp_path, "activities/Invoice Smartomica.md",
-               activity("Invoice Smartomica", status="done", tags=["task"], done=done))
+    write_card(tmp_path, "activities/Send the March invoice.md",
+               activity("Send the March invoice", status="done", tags=["task"], done=done))
     write_card(tmp_path, "activities/Undated.md", activity("Undated", status="done"))
     idx = CardIndex(tmp_path)
-    assert idx.index_line(idx.get("Invoice Smartomica")) == (
-        f"Invoice Smartomica · activity · #task · done {done.isoformat()}"
+    assert idx.index_line(idx.get("Send the March invoice")) == (
+        f"Send the March invoice · activity · #task · done {done.isoformat()}"
     )
     assert idx.index_line(idx.get("Undated")) == "Undated · activity · done"
-    assert f"Invoice Smartomica · activity · #task · done {done.isoformat()}" in idx.index_lines()
+    assert f"Send the March invoice · activity · #task · done {done.isoformat()}" in idx.index_lines()
 
 
 def test_index_line_says_paused(tmp_path):

@@ -199,20 +199,39 @@ def test_decide_done_on_repeating_moves_the_event(client, vault, calendar):
     assert "not up yet" in again.json()["detail"]
 
 
-def test_decide_prefix_slug(client, vault):
-    seed(vault, "Smartomica overview of Arbox and CRM for clinic patients")
+def test_decide_takes_a_whole_slug_only(client, vault):
+    """The bot always sends a full slug (a long one as a hash it resolves itself), so a
+    prefix is no match: it could only ever reach a task the row did not show."""
+    seed(vault, "Write the long quarterly overview of every open supplier contract")
     seed(vault, "Buy groceries")
     seed(vault, "Buy groceries list")
 
-    resp = decide(client, "Smartomica overview of Arbox and CRM for cli", "pause")
+    resp = decide(client, "Write the long quarterly overview of every open supplier contract", "pause")
     assert resp.status_code == 200
-    assert meta_of(vault, "Smartomica overview of Arbox and CRM for clinic patients")["status"] == "paused"
+    assert meta_of(vault, "Write the long quarterly overview of every open supplier contract")["status"] == "paused"
+    assert decide(client, "Write the long quarterly overview of every", "pause").status_code == 404
 
-    # An exact stem wins over a longer one it prefixes; an ambiguous prefix is unknown.
     assert decide(client, "Buy groceries", "pause").status_code == 200
     assert meta_of(vault, "Buy groceries")["status"] == "paused"
     assert meta_of(vault, "Buy groceries list")["status"] == "active"
     assert decide(client, "Buy grocerie", "pause").status_code == 404
+
+
+def test_a_follow_up_row_opens_the_card_it_names(client, vault):
+    """A non-task card on the board is opened by its own name, never by a task it prefixes."""
+    vault.write_file("20-cards/activities/Band practice.md", {
+        "type": "card", "category": "activity", "name": "Band practice", "status": "active",
+        "state": {"next": "Book the room", "follow_up": TODAY},
+    }, "See [[Room booking]].")
+    seed(vault, "Band practice flyers", "See [[Print shop]].")
+
+    resp = client.get("/tasks/Band practice")
+
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "Band practice"
+    assert resp.json()["links"] == [{"target": "Room booking", "label": "Room booking"}]
+    assert client.get("/tasks/Band prac").status_code == 404
+    assert client.get("/tasks/Band practice flyers").json()["name"] == "Band practice flyers"
 
 
 def test_unknown_slug_404(client, vault):
@@ -296,31 +315,31 @@ def test_detail_notes_leave_out_completion_log_and_history(client, vault):
 
 
 def test_detail_has_state_and_link_labels(client, vault):
-    vault.write_file("60-knowledge/notes/pension-plan.md", {"name": "Migdal pension plan"}, "Plan body")
-    vault.write_file("40-tasks/archive/pension-plan.md", {"name": "Wrong one"}, "")
+    vault.write_file("60-knowledge/notes/passport-office.md", {"name": "Passport office notes"}, "Notes body")
+    vault.write_file("40-tasks/archive/passport-office.md", {"name": "Wrong one"}, "")
     body = (
-        "Talk to [[pension-plan]] and [[tax-request|the tax form]].\n"
-        "![[scan.jpg]] then [[some-unknown-note]] and [[pension-plan]] again.\n"
+        "Talk to [[passport-office]] and [[photo-rules|the photo rules]].\n"
+        "![[scan.jpg]] then [[some-unknown-note]] and [[passport-office]] again.\n"
     )
     due = TODAY + timedelta(days=4)
-    seed(vault, "Pitzuim", body, due=due, priority=4,
-         state={"waiting_on": "Tax Authority", "follow_up": TODAY + timedelta(days=2)})
+    seed(vault, "Renew passport", body, due=due, priority=4,
+         state={"waiting_on": "Passport office", "follow_up": TODAY + timedelta(days=2)})
 
-    resp = client.get("/tasks/Pitzuim")
+    resp = client.get("/tasks/Renew passport")
 
     assert resp.status_code == 200
     detail = resp.json()
-    assert detail["name"] == "Pitzuim"
-    assert detail["slug"] == "Pitzuim"
+    assert detail["name"] == "Renew passport"
+    assert detail["slug"] == "Renew passport"
     assert detail["status"] == "active"
     assert detail["priority"] == 4
     assert detail["due_date"] == due.isoformat()
     assert isinstance(detail["updated"], str)
-    assert detail["state"]["waiting_on"] == "Tax Authority"
+    assert detail["state"]["waiting_on"] == "Passport office"
     assert detail["state"]["follow_up"] == (TODAY + timedelta(days=2)).isoformat()
     assert detail["links"] == [
-        {"target": "pension-plan", "label": "Migdal pension plan"},
-        {"target": "tax-request", "label": "the tax form"},
+        {"target": "passport-office", "label": "Passport office notes"},
+        {"target": "photo-rules", "label": "the photo rules"},
         {"target": "some-unknown-note", "label": "Some unknown note"},
     ]
     assert "Talk to" in detail["content"]
@@ -337,22 +356,22 @@ def test_detail_without_state_is_null(client, vault):
 
 
 def test_link_route_resolves_by_name(client, vault):
-    vault.write_file("60-knowledge/notes/pension.md", {"name": "Pension plan"}, "# Pension\n\nDetails.")
-    vault.write_file("20-cards/activities/Tax request.md",
-                     {"type": "card", "category": "activity", "name": "Tax request",
-                      "status": "active", "tags": []}, "Form 161.")
-    seed(vault, "Pitzuim", "![[scan.jpg]] See [[Pension plan]] and [[Tax request]] and [[gone]].")
+    vault.write_file("60-knowledge/notes/office.md", {"name": "Office hours"}, "# Office\n\nDetails.")
+    vault.write_file("20-cards/activities/Photo rules.md",
+                     {"type": "card", "category": "activity", "name": "Photo rules",
+                      "status": "active", "tags": []}, "Two photos.")
+    seed(vault, "Renew passport", "![[scan.jpg]] See [[Office hours]] and [[Photo rules]] and [[gone]].")
 
-    resp = client.get("/tasks/Pitzuim/links/0")
+    resp = client.get("/tasks/Renew passport/links/0")
     assert resp.status_code == 200
-    assert resp.json() == {"name": "Pension plan", "content": "# Pension\n\nDetails."}
+    assert resp.json() == {"name": "Office hours", "content": "# Office\n\nDetails."}
 
-    resp = client.get("/tasks/Pitzuim/links/1")
+    resp = client.get("/tasks/Renew passport/links/1")
     assert resp.status_code == 200
-    assert resp.json() == {"name": "Tax request", "content": "Form 161."}
+    assert resp.json() == {"name": "Photo rules", "content": "Two photos."}
 
-    assert client.get("/tasks/Pitzuim/links/2").status_code == 404   # the note is missing
-    assert client.get("/tasks/Pitzuim/links/3").status_code == 404   # no such link
+    assert client.get("/tasks/Renew passport/links/2").status_code == 404   # the note is missing
+    assert client.get("/tasks/Renew passport/links/3").status_code == 404   # no such link
 
 
 # -- PATCH (complete) ---------------------------------------------------------

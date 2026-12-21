@@ -4,8 +4,10 @@ Tasks are activity cards tagged `task` (memory cards step 4, spec §9); every ro
 here reads and writes them through the vault's TaskBook. The screens these routes
 serve are set out in `docs/plans/notes/2026-12-21-tasks-ui-spike.md`.
 
-A `{slug}` is a card's filename stem, matched exactly, then as a unique prefix:
-Telegram's 64-byte `callback_data` cuts long names short.
+A `{slug}` is a card's filename stem (or its name), matched exactly and never as a
+prefix: the bot sends a whole slug, keying one too long for Telegram's 64-byte
+`callback_data` by a hash it resolves against the board itself. Only the legacy
+`PATCH /tasks/{name}` still takes a cut name, through `TaskBook.find`.
 """
 import asyncio
 import logging
@@ -30,7 +32,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tasks", tags=["tasks"], dependencies=[Depends(verify_api_key)])
 
 _ALL_STATUSES = ("active", "paused", "done", "retired")
-_OPEN = ("active", "paused")
 
 
 class TaskCreate(BaseModel):
@@ -70,17 +71,19 @@ def _today() -> date:
 
 
 def _by_slug(cards: list[Card], slug: str) -> Card | None:
-    """Exact filename stem, then a unique prefix; an ambiguous prefix prefers open cards."""
+    """The one card whose filename stem, or else whose name, is `slug` (case ignored).
+
+    Never a prefix: the bot always sends a whole slug, and a prefix could only
+    reach a card the row did not show.
+    """
     want = (slug or "").strip().casefold()
     if not want:
         return None
-    exact = [c for c in cards if Path(c.path).stem.casefold() == want]
-    if exact:
-        return exact[0] if len(exact) == 1 else None
-    prefixed = [c for c in cards if Path(c.path).stem.casefold().startswith(want)]
-    if len(prefixed) > 1:
-        prefixed = [c for c in prefixed if c.status in _OPEN]
-    return prefixed[0] if len(prefixed) == 1 else None
+    for key in (lambda c: Path(c.path).stem, lambda c: c.name):
+        exact = [c for c in cards if key(c).casefold() == want]
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+    return None
 
 
 def _task_or_404(slug: str) -> Card:
@@ -279,7 +282,7 @@ async def task_link(slug: str, i: int):
 
 @router.get("/{slug}")
 async def get_task(slug: str):
-    """Full task detail by filename slug (truncated prefixes accepted). `content` is
+    """Full task detail by filename slug (whole, never a prefix). `content` is
     the card's notes: the Completion Log and History sections are left out."""
     card = _shown_card_or_404(slug)
     meta = card.meta

@@ -257,3 +257,58 @@ def test_any_update_rewrites_a_hand_typed_due_date_as_due(vault, agent):
     assert result["data"]["changes"] == ["priority 3 → 4"]
     meta, _ = on_disk(vault, "20-cards/activities/Send form.md")
     assert meta["due"] == TODAY + timedelta(days=4) and "due_date" not in meta
+
+
+# -- which card a name reaches (final review, Important 1 and 3) ---------------
+
+
+def _seed(vault, name, **meta):
+    vault.write_file(f"20-cards/activities/{name}.md", {
+        "type": "card", "category": "activity", "name": name, "status": "active",
+        "tags": ["task"], **meta,
+    }, "")
+    vault.task_book._index.refresh(force=True)
+
+
+def test_a_done_card_never_shadows_the_active_task(vault, agent):
+    _seed(vault, "Passport photos", status="done", done=TODAY - timedelta(days=5))
+    _seed(vault, "Renew passport")
+
+    result = run(agent, "complete_task", task_name="passport")
+
+    assert result["ok"] is True, result
+    assert result["data"]["task"] == "Renew passport"
+    assert on_disk(vault, "20-cards/activities/Renew passport.md")[0]["status"] == "done"
+    assert on_disk(vault, "20-cards/activities/Passport photos.md")[0]["status"] == "done"
+
+
+@pytest.mark.parametrize("tool", ["complete_task", "archive_task"])
+def test_a_non_task_card_name_never_reaches_a_task(vault, agent, tool):
+    vault.write_file("20-cards/activities/Band practice.md", {
+        "type": "card", "category": "activity", "name": "Band practice", "status": "active",
+    }, "")
+    _seed(vault, "Band practice flyers")
+
+    result = run(agent, tool, task_name="Band practice")
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "PATH_NOT_FOUND"
+    assert "not a task" in result["error"]["message"]
+    assert on_disk(vault, "20-cards/activities/Band practice flyers.md")[0]["status"] == "active"
+
+
+def test_create_task_over_a_done_name_says_how_to_reopen_and_update_task_reopens(vault, agent):
+    _seed(vault, "Buy gift", status="done", done=TODAY - timedelta(days=5))
+
+    clash = run(agent, "create_task", name="Buy gift")
+
+    assert clash["ok"] is False and clash["error"]["code"] == "STATE_CONFLICT"
+    assert "done task" in clash["error"]["message"]
+    assert "update_task" in clash["error"]["message"]
+
+    reopened = run(agent, "update_task", name="Buy gift", status="active")
+
+    assert reopened["ok"] is True, reopened
+    meta, body = on_disk(vault, "20-cards/activities/Buy gift.md")
+    assert meta["status"] == "active" and "done" not in meta
+    assert "status done → active" in body

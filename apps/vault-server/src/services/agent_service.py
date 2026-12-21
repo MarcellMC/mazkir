@@ -39,7 +39,7 @@ from src.services.conversation_text import conversation_log_text
 from src.services.location import turn_receipts
 from src.services.tool_response import ErrorCode, err, ok
 from src.services.cards.store import CardWriteError
-from src.services.cards.taskbook import TaskBook, due_of, priority_of
+from src.services.cards.taskbook import NotATask, TaskBook, due_of, priority_of
 from src.services.vault_service import VaultService
 
 logger = logging.getLogger(__name__)
@@ -937,7 +937,7 @@ class AgentService:
                         "properties": {
                             "name": {"type": "string", "description": "Task name (fuzzy match)"},
                             "priority": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Priority 1-5. 5=highest/most urgent, 1=lowest. 'min/lowest priority' means 1; 'top/highest priority' means 5."},
-                            "status": {"type": "string", "enum": ["active", "paused"], "description": "paused sets a task aside; active resumes it."},
+                            "status": {"type": "string", "enum": ["active", "paused"], "description": "paused sets a task aside; active resumes it, or reopens a done or dropped task (a repeating one also needs a `due`)."},
                             "category": {"type": "string"},
                             "due": {"type": ["string", "null"], "description": "Deadline YYYY-MM-DD"},
                             "due_date": {"type": ["string", "null"], "description": "Alias of `due`."},
@@ -3092,17 +3092,22 @@ class AgentService:
         return book if isinstance(book, TaskBook) else None
 
     def _task_card(self, query: str):
-        """`(card, None)` for the task `query` names, in any status; else `(None, error result)`.
+        """`(card, None)` for the task `query` names; else `(None, error result)`.
 
-        An exact name, alias or file name first; then the resolver's fuzzy match
-        over active tasks ("passport" finds "Renew passport").
+        `TaskBook.lookup` first: an exact name, alias or file name in any status
+        (so a done task can be reopened), then a unique prefix among open tasks.
+        A query that exactly names a card that is not a task, or several tasks,
+        stops there. Only when nothing matched, the resolver's fuzzy match over
+        active tasks ("passport" finds "Renew passport").
         """
         from src.services.resolver import resolve_item
 
         book = self._task_book
-        card = book.find(query)
-        if card is not None:
-            return card, None
+        try:
+            return book.lookup(query), None
+        except CardWriteError as e:
+            if isinstance(e, NotATask) or e.code != ErrorCode.PATH_NOT_FOUND:
+                return None, err(e.code, e.message)
         resolved = resolve_item("task", query, self.vault)
         if not resolved["ok"]:
             return None, resolved

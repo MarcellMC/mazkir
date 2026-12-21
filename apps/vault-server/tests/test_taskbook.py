@@ -358,6 +358,111 @@ def test_find_by_alias_and_slug_prefix(book, vault):
     assert book.find("zzz") is None
 
 
+def test_find_prefix_reaches_open_tasks_only(book, vault):
+    """A done card never shadows an active one: a prefix looks at active and paused tasks only."""
+    seed(vault, "activities/Passport photos.md",
+         task_meta("Passport photos", status="done", done=TODAY - timedelta(days=2)))
+    seed(vault, "activities/Renew passport.md", task_meta("Renew passport"))
+    seed(vault, "activities/Repaint the door.md", task_meta("Repaint the door", status="paused"))
+
+    assert book.find("passport") is None   # the agent's fuzzy match over active tasks goes on from here
+    assert book.find("Passp") is None
+    assert book.find("Passport photos").name == "Passport photos"   # an exact name reaches any status
+    assert book.find("Renew").name == "Renew passport"
+    assert book.find("Repaint").name == "Repaint the door"
+    with pytest.raises(CardWriteError) as e:
+        book.complete("passport", today=TODAY)
+    assert code_of(e) == ErrorCode.PATH_NOT_FOUND
+    assert on_disk(vault, "20-cards/activities/Passport photos.md")["status"] == "done"
+
+
+def test_find_never_turns_a_non_task_name_into_a_task(book, vault):
+    seed(vault, "activities/Band practice.md",
+         {"type": "card", "category": "activity", "name": "Band practice", "status": "active"})
+    seed(vault, "activities/Band practice flyers.md", task_meta("Band practice flyers"))
+
+    assert book.find("Band practice") is None
+    with pytest.raises(CardWriteError, match="not a task") as e:
+        book.complete("Band practice", today=TODAY)
+    assert code_of(e) == ErrorCode.PATH_NOT_FOUND
+    assert "'Band practice'" in e.value.message
+    assert tokens(vault) == 0
+    assert on_disk(vault, "20-cards/activities/Band practice flyers.md")["status"] == "active"
+    assert book.find("Band practice fl").name == "Band practice flyers"
+
+
+def test_an_ambiguous_prefix_names_the_open_candidates(book, vault):
+    seed(vault, "activities/Buy groceries.md", task_meta("Buy groceries"))
+    seed(vault, "activities/Buy groceries list.md", task_meta("Buy groceries list"))
+    seed(vault, "activities/Buy gift.md", task_meta("Buy gift", status="done", done=TODAY))
+
+    with pytest.raises(CardWriteError) as e:
+        book.update("Buy", {"priority": 4}, today=TODAY)
+    assert code_of(e) == ErrorCode.AMBIGUOUS_MATCH
+    assert "Buy groceries, Buy groceries list" in e.value.message
+    assert "Buy gift" not in e.value.message
+
+
+# -- a finished task's name ---------------------------------------------------
+
+
+@pytest.mark.parametrize("status,word", [("done", "done task"), ("retired", "dropped task")])
+def test_create_with_a_finished_tasks_name_says_how_to_reopen(book, vault, status, word):
+    seed(vault, "activities/Buy gift.md",
+         task_meta("Buy gift", status=status, done=TODAY - timedelta(days=3)))
+
+    with pytest.raises(CardWriteError) as e:
+        book.create("Buy gift", today=TODAY)
+
+    assert code_of(e) == ErrorCode.STATE_CONFLICT
+    message = e.value.message
+    assert word in message and "'Buy gift'" in message
+    assert "update_task" in message and "status: active" in message and "another name" in message
+
+
+def test_create_with_a_taken_name_names_the_card_holding_it(book, vault):
+    seed(vault, "activities/Band practice.md",
+         {"type": "card", "category": "activity", "name": "Band practice", "status": "paused"})
+    seed(vault, "activities/Buy groceries.md", task_meta("Buy groceries", aliases=["groceries run"]))
+
+    with pytest.raises(CardWriteError) as e:
+        book.create("Band practice", today=TODAY)
+    assert code_of(e) == ErrorCode.STATE_CONFLICT
+    assert "activity card 'Band practice' (paused)" in e.value.message
+    assert "not a task" in e.value.message
+
+    with pytest.raises(CardWriteError) as e:
+        book.create("Groceries run", today=TODAY)
+    assert code_of(e) == ErrorCode.STATE_CONFLICT
+    assert "active task 'Buy groceries'" in e.value.message
+
+
+def test_update_reopens_a_done_task(book, vault):
+    seed(vault, "activities/Buy gift.md",
+         task_meta("Buy gift", status="done", done=TODAY - timedelta(days=3)))
+
+    result = book.update("Buy gift", {"status": "active"}, today=TODAY)
+
+    post = on_disk(vault, "20-cards/activities/Buy gift.md")
+    assert post["status"] == "active" and "done" not in post.metadata
+    assert "status done → active" in result["changes"]
+    assert [c.name for c in book.tasks()] == ["Buy gift"]
+
+
+def test_update_reopens_a_dropped_repeating_task_only_with_a_due(book, vault):
+    seed(vault, "activities/Water plants.md",
+         task_meta("Water plants", status="retired", repeat="weekly"))   # hand-edited: no due
+
+    with pytest.raises(CardWriteError, match="due") as e:
+        book.update("Water plants", {"status": "active"}, today=TODAY)
+    assert code_of(e) == ErrorCode.SCHEMA_INVALID
+    assert on_disk(vault, "20-cards/activities/Water plants.md")["status"] == "retired"
+
+    book.update("Water plants", {"status": "active", "due": TODAY + timedelta(days=2)}, today=TODAY)
+    post = on_disk(vault, "20-cards/activities/Water plants.md")
+    assert post["status"] == "active" and post["due"] == TODAY + timedelta(days=2)
+
+
 # -- index --------------------------------------------------------------------
 
 

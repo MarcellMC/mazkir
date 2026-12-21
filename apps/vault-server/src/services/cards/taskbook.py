@@ -47,6 +47,8 @@ DEFAULT_CATEGORY = "personal"
 ACTIONS = ("done", "pause", "drop", "skip", "resume", "new_date")
 _NOT_A_CATEGORY = {TASK_TAG, "habit"}
 _FAR_FUTURE = date(9999, 12, 31)
+_OPEN = ("active", "paused")
+_ALL_STATUSES = ("active", "paused", "done", "retired")
 _UPDATABLE = frozenset({"priority", "due", "repeat", "heads_up", "belongs_to", "category", "status"})
 
 
@@ -143,6 +145,17 @@ def _iso(d: date | None) -> str | None:
     return d.isoformat() if d else None
 
 
+class NotATask(CardWriteError):
+    """The query names a card exactly, and that card is not a task."""
+
+
+def _ambiguous(query: str, cards: list[Card]) -> CardWriteError:
+    return _fail(
+        ErrorCode.AMBIGUOUS_MATCH,
+        f"{query!r} matches more than one task: {', '.join(c.name for c in cards)}.",
+    )
+
+
 def _fail(code: ErrorCode, message: str) -> CardWriteError:
     return CardWriteError(code, message)
 
@@ -201,22 +214,49 @@ class TaskBook:
         )
         return [self.legacy(c) for c in cards]
 
+    def lookup(self, name_or_slug: str) -> Card:
+        """The task `name_or_slug` names; raises CardWriteError unless that is exactly one.
+
+        An exact name, alias or filename stem reaches a task in any status, so a
+        done or dropped task can be reopened, undone or restored by its name. When
+        the exact match is a card that is not a task, that is the answer (`NotATask`):
+        it is never passed over for a task whose name merely starts the same way.
+        Only after that, a unique filename prefix among active and paused tasks, so
+        a finished task never shadows an open one.
+        """
+        want = (name_or_slug or "").strip()
+        exact = self._index.candidates(want) if want else []
+        if not exact and want:
+            key = want.casefold()
+            exact = [c for c in self.tasks(statuses=_ALL_STATUSES) if _slug(c).casefold() == key]
+        if exact:
+            tasks = [c for c in exact if self.is_task(c)]
+            if len(tasks) == 1:
+                return tasks[0]
+            if tasks:
+                raise _ambiguous(want, tasks)
+            other = exact[0]
+            raise NotATask(
+                ErrorCode.PATH_NOT_FOUND,
+                f"{want!r} names the {other.category} card {other.name!r}, which is not a task.",
+            )
+        key = want.casefold()
+        prefixed = sorted(
+            (c for c in self.tasks(statuses=_OPEN) if key and _slug(c).casefold().startswith(key)),
+            key=lambda c: name_key(c.name),
+        )
+        if len(prefixed) == 1:
+            return prefixed[0]
+        if prefixed:
+            raise _ambiguous(want, prefixed)
+        raise _fail(ErrorCode.PATH_NOT_FOUND, f"No task named {want!r}.")
+
     def find(self, name_or_slug: str) -> Card | None:
-        """By name or alias through the index; otherwise by filename stem, exact then a unique prefix."""
-        named = [c for c in self._index.candidates(name_or_slug) if self.is_task(c)]
-        if len(named) == 1:
-            return named[0]
-        if named:
+        """`lookup`, or None when the query names no single task."""
+        try:
+            return self.lookup(name_or_slug)
+        except CardWriteError:
             return None
-        want = (name_or_slug or "").strip().casefold()
-        if not want:
-            return None
-        every = self.tasks(statuses=("active", "paused", "done", "retired"))
-        exact = [c for c in every if _slug(c).casefold() == want]
-        if len(exact) == 1:
-            return exact[0]
-        prefixed = [c for c in every if _slug(c).casefold().startswith(want)]
-        return prefixed[0] if len(prefixed) == 1 and not exact else None
 
     def at_path(self, path: str) -> Card | None:
         """The task card stored at `path` (vault-relative), in any status."""
@@ -230,16 +270,34 @@ class TaskBook:
         ]
 
     def _require(self, name: str) -> Card:
-        card = self.find(name)
-        if card is not None:
-            return card
-        named = [c for c in self._index.candidates(name) if self.is_task(c)]
-        if len(named) > 1:
-            raise _fail(
-                ErrorCode.AMBIGUOUS_MATCH,
-                f"{name!r} matches more than one task: {', '.join(c.name for c in named)}.",
+        return self.lookup(name)
+
+    def _name_taken(self, name: str) -> CardWriteError | None:
+        """Why a new task cannot be called `name`: which card holds it, its status, what to do."""
+        holders = self._index.candidates(name)
+        if not holders:
+            return None
+        card = holders[0]
+        if not self.is_task(card):
+            return _fail(
+                ErrorCode.STATE_CONFLICT,
+                f"{name!r} is taken by the {card.category} card {card.name!r} ({card.status}), "
+                "which is not a task. Give the task another name.",
             )
-        raise _fail(ErrorCode.PATH_NOT_FOUND, f"No task named {name!r}.")
+        if card.status in ("done", "retired"):
+            what = "a done task" if card.status == "done" else "a dropped task"
+            done = as_date(card.meta.get("done")) if card.status == "done" else None
+            since = f", finished {done.isoformat()}" if done else ""
+            return _fail(
+                ErrorCode.STATE_CONFLICT,
+                f"{name!r} is the name of {what}, {card.name!r}{since}. Reopen it with update_task "
+                "(status: active; a repeating task also needs a due), or give the new task another name.",
+            )
+        return _fail(
+            ErrorCode.STATE_CONFLICT,
+            f"{name!r} is already the {card.status} task {card.name!r}. Change it with update_task, "
+            "or give the new task another name.",
+        )
 
     # -- writes ----------------------------------------------------------
 
@@ -289,6 +347,9 @@ class TaskBook:
             fields["heads_up"] = str(heads_up)
         if belongs_to:
             fields["belongs_to"] = belongs_to
+        taken = self._name_taken(name)
+        if taken is not None:
+            raise taken
         return self._store.create("activity", name, fields, body, today=today)
 
     def update(self, name: str, changes: dict, *, note: str | None = None, today: date) -> dict:
