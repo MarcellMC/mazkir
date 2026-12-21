@@ -26,7 +26,7 @@ from ..completion_log import (
 from ..daily_tasks import replace_or_append_section
 from ..tool_response import ErrorCode
 from .index import CardIndex
-from .model import Card, name_key
+from .model import Card, name_key, wikilink_targets
 from .store import CardStore, CardWriteError
 from .task_rules import (
     DEFAULT_PRIORITY,
@@ -46,6 +46,7 @@ DEFAULT_CATEGORY = "personal"
 ACTIONS = ("done", "pause", "drop", "skip", "resume", "new_date")
 _NOT_A_CATEGORY = {TASK_TAG, "habit"}
 _FAR_FUTURE = date(9999, 12, 31)
+_UPDATABLE = frozenset({"priority", "due", "repeat", "heads_up", "belongs_to", "category", "status"})
 
 
 # -- lenient reads of hand-editable fields ------------------------------------
@@ -265,6 +266,112 @@ class TaskBook:
         if belongs_to:
             fields["belongs_to"] = belongs_to
         return self._store.create("activity", name, fields, body, today=today)
+
+    def update(self, name: str, changes: dict, *, note: str | None = None, today: date) -> dict:
+        """Change a task's fields through the store; the changed fields are logged in `## History`.
+
+        `changes` may hold `priority`, `due`, `repeat`, `heads_up`, `belongs_to`
+        (None removes it), `category` (the task's category tag) and `status`
+        (`active` or `paused`: finishing goes through `complete`, dropping through
+        `decide`). `note` is appended to the body. Returns `{name, path, changes}`.
+        """
+        unknown = set(changes) - _UPDATABLE
+        if unknown:
+            raise _fail(ErrorCode.SCHEMA_INVALID, f"Not a task field: {', '.join(sorted(unknown))}.")
+        with self._lock:
+            card = self._require(name)
+            set_fields: dict = {}
+            unset: list[str] = []
+            log: list[str] = []
+
+            def change(field: str, old: Any, new: Any) -> None:
+                if new == old:
+                    return
+                if new is None:
+                    unset.append(field)
+                    log.append(f"{field} {old} removed")
+                else:
+                    set_fields[field] = new
+                    log.append(f"{field} {old if old is not None else '—'} → {new}")
+
+            if "status" in changes:
+                status = changes["status"]
+                if status == "done":
+                    raise _fail(ErrorCode.SCHEMA_INVALID,
+                                "Finish a task with complete_task: it pays the tokens and moves a repeating task on.")
+                if status == "retired":
+                    raise _fail(ErrorCode.SCHEMA_INVALID, "Drop a task with archive_task.")
+                if status not in ("active", "paused"):
+                    raise _fail(ErrorCode.SCHEMA_INVALID, f"status must be active or paused, got {status!r}.")
+                change("status", card.status, status)
+                if status == "active" and "done" in card.meta:
+                    unset.append("done")
+            if "priority" in changes:
+                priority = changes["priority"]
+                if isinstance(priority, bool) or not isinstance(priority, int) or not 1 <= priority <= 5:
+                    raise _fail(ErrorCode.SCHEMA_INVALID, f"priority must be 1-5, got {priority!r}.")
+                change("priority", priority_of(card), priority)
+
+            due = due_of(card)
+            if "due" in changes:
+                wanted = None if changes["due"] is None else as_date(changes["due"])
+                if changes["due"] is not None and wanted is None:
+                    raise _fail(ErrorCode.SCHEMA_INVALID, f"due must be a date (YYYY-MM-DD), got {changes['due']!r}.")
+                if wanted != due:
+                    log.append(f"due {_iso(due) or '—'} → {_iso(wanted)}" if wanted else f"due {_iso(due)} removed")
+                    if wanted is not None:
+                        set_fields["due"] = wanted
+                    elif "due" in card.meta:
+                        unset.append("due")
+                    unset += self._legacy_due_key(card)  # never both, never the old form
+                    due = wanted
+            repeat = card.meta.get("repeat") or None
+            if "repeat" in changes:
+                wanted = changes["repeat"] or None
+                if wanted is not None:
+                    try:
+                        parse_repeat(str(wanted))
+                    except ValueError as e:
+                        raise _fail(ErrorCode.SCHEMA_INVALID, str(e)) from e
+                change("repeat", repeat, wanted)
+                repeat = wanted
+            if repeat and due is None:
+                raise _fail(ErrorCode.SCHEMA_INVALID, "A repeating task needs a due date: its next occurrence.")
+            if "heads_up" in changes:
+                wanted = changes["heads_up"]
+                if wanted is not None and parse_duration(str(wanted)) is None:
+                    raise _fail(ErrorCode.SCHEMA_INVALID, f"heads_up must look like '7d' or '2w', got {wanted!r}.")
+                change("heads_up", heads_up_of(card), None if wanted is None else str(wanted))
+            if "belongs_to" in changes:
+                old = card.links.get("belongs_to")
+                wanted = wikilink_targets(changes["belongs_to"] or None)
+                change("belongs_to", old[0] if old else None, wanted[0] if wanted else None)
+            if changes.get("category"):
+                category = str(changes["category"]).strip().lstrip("#")
+                old = next((t for t in card.tags if t not in _NOT_A_CATEGORY), None)
+                if category and category != old:
+                    rest = [t for t in card.tags if t not in (TASK_TAG, old, category)]
+                    set_fields["tags"] = [TASK_TAG, category, *rest]
+                    log.append(f"category {old or '—'} → {category}")
+
+            note = (note or "").strip()
+            if not set_fields and not unset and not note:
+                return {"name": card.name, "path": card.path, "changes": []}
+            if "due_date" in card.meta and "due_date" not in unset:
+                # A hand-typed `due_date:` is rewritten as `due:` on any write, never kept.
+                unset.append("due_date")
+                if due is not None and "due" not in set_fields:
+                    set_fields["due"] = due
+            updated = self._store.update(
+                card.name, set_fields=set_fields, unset=unset, append_body=note or None,
+                history="; ".join(log) or None, today=today,
+            )
+            return {"name": updated.name, "path": updated.path, "changes": log}
+
+    def delete(self, name: str) -> str:
+        """Remove a task card for good; returns the path it had."""
+        with self._lock:
+            return self._store.delete(self._require(name).name)
 
     def set_google_event_id(self, path: str, event_id: str, *, today: date) -> Card:
         """Record a card's Google Calendar event through the store, so the card is validated."""
