@@ -10,6 +10,7 @@ coerced, and none of that is ever written back in the old form.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Iterable
 from datetime import date, datetime, time
@@ -47,6 +48,29 @@ ACTIONS = ("done", "pause", "drop", "skip", "resume", "new_date")
 _NOT_A_CATEGORY = {TASK_TAG, "habit"}
 _FAR_FUTURE = date(9999, 12, 31)
 _UPDATABLE = frozenset({"priority", "due", "repeat", "heads_up", "belongs_to", "category", "status"})
+
+
+# Body sections Mazkir writes itself: the completion log and the store's history of
+# replaced values (`## History`, store.HISTORY_HEADING). They are records, not notes.
+_MACHINE_SECTIONS = frozenset({"completion log", "history"})
+_HEADING = re.compile(r"^(#{1,2})\s+(.*?)\s*$")
+
+
+def notes_of(body: str) -> str:
+    """A card's notes: its body without the sections Mazkir writes.
+
+    A `## Completion Log` or `## History` section runs to the next `#`/`##`
+    heading; everything else is kept as written.
+    """
+    kept: list[str] = []
+    skipping = False
+    for line in (body or "").split("\n"):
+        m = _HEADING.match(line)
+        if m:
+            skipping = len(m.group(1)) == 2 and m.group(2).casefold() in _MACHINE_SECTIONS
+        if not skipping:
+            kept.append(line)
+    return "\n".join(kept).strip("\n")
 
 
 # -- lenient reads of hand-editable fields ------------------------------------
@@ -571,6 +595,9 @@ class TaskBook:
             "kind": kind,
             "days": days,
             "repeating": is_repeating,
+            # False for a card listed for its `state.follow_up` that is not a task:
+            # it can be opened, never done or dropped from /tasks.
+            "task": self.is_task(card),
         }
 
     @staticmethod

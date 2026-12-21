@@ -40,11 +40,11 @@ const BOARD: TaskBoard = {
   coming_up: [],
   needs_decision: [{
     name: "File taxes", slug: "File taxes", priority: 4, due: "2026-11-19", reason: "overdue",
-    kind: "overdue", days: 32, repeating: false,
+    kind: "overdue", days: 32, repeating: false, task: true,
   }],
   by_priority: [{
     name: "Pay rent", slug: "Pay rent", priority: 3, due: "2026-12-31", reason: null,
-    kind: "other", days: null, repeating: false,
+    kind: "other", days: null, repeating: false, task: true,
   }],
   repeating: [],
   done_today: [],

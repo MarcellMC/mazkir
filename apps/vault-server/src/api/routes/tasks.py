@@ -20,7 +20,7 @@ from src.auth import verify_api_key
 from src.api.routes import item_name
 from src.services.cards.model import Card
 from src.services.cards.store import CardWriteError
-from src.services.cards.taskbook import TaskBook, due_of, priority_of, tokens_of
+from src.services.cards.taskbook import TaskBook, due_of, notes_of, priority_of, tokens_of
 from src.services.hooks.sync_to_calendar import sync_to_calendar
 from src.services.note_links import link_labels, note_title, resolve_note, wikilinks
 from src.services.tool_response import ErrorCode
@@ -265,9 +265,9 @@ async def restore_task(slug: str):
 
 @router.get("/{slug}/links/{i}")
 async def task_link(slug: str, i: int):
-    """The note the task's i-th distinct wikilink names (embeds skipped)."""
+    """The note the task's i-th distinct wikilink in its notes names (embeds skipped)."""
     card = _shown_card_or_404(slug)
-    links = wikilinks(card.body)
+    links = wikilinks(notes_of(card.body))
     if not 0 <= i < len(links):
         raise HTTPException(404, "No such link")
     link = links[i]
@@ -279,9 +279,11 @@ async def task_link(slug: str, i: int):
 
 @router.get("/{slug}")
 async def get_task(slug: str):
-    """Full task detail by filename slug (truncated prefixes accepted)."""
+    """Full task detail by filename slug (truncated prefixes accepted). `content` is
+    the card's notes: the Completion Log and History sections are left out."""
     card = _shown_card_or_404(slug)
     meta = card.meta
+    notes = notes_of(card.body)
     due = due_of(card)
     state = meta.get("state")
     return {
@@ -296,9 +298,9 @@ async def get_task(slug: str):
         "updated": _json(meta.get("updated")),
         "google_event_id": meta.get("google_event_id"),
         "path": card.path,
-        "content": card.body,
+        "content": notes,
         "state": _json(state) if isinstance(state, dict) else None,
-        "links": link_labels(get_vault(), card.body),
+        "links": link_labels(get_vault(), notes),
     }
 
 

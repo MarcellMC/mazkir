@@ -53,6 +53,8 @@ export interface BoardItem {
   /** Days until due (coming_up), overdue or missed, or idle; null otherwise */
   days: number | null;
   repeating: boolean;
+  /** False for a card listed for its `state.follow_up` that is not a task: it opens, never done or dropped */
+  task: boolean;
 }
 
 /** A done-today or dropped-today row. */

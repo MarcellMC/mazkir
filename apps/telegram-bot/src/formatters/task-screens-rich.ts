@@ -126,14 +126,9 @@ function details(t: BoardItem): string {
   return [date, count(t), PRIORITY_WORDS[t.priority] ?? ""].filter(Boolean).join(" · ");
 }
 
-/** A follow-up row may be any card, not a task: it opens, and nothing else. */
-function decidable(t: BoardItem): boolean {
-  return t.reason !== "follow_up";
-}
-
 /** A repeating task before its heads-up: ✓ would be refused as too early. */
 function completable(t: BoardItem): boolean {
-  return decidable(t) && !(t.repeating && t.kind === "other");
+  return t.task && !(t.repeating && t.kind === "other");
 }
 
 // --- the list ----------------------------------------------------------------------
@@ -145,8 +140,8 @@ function bulletRow(bullet: string, title: string, sub: string, buttons: string[]
     + `<td align="right"><tg-button-row>${buttons.join("")}</tg-button-row></td></tr>`;
 }
 
-/** `[✓] [✕] [ › ]`; a row that cannot be done now (a follow-up card, a repeating
- *  task before its heads-up) offers › alone, and its screen says the rest. */
+/** `[✓] [✕] [ › ]`; a row that cannot be done now (a card that is not a task, a
+ *  repeating task before its heads-up) offers › alone, and its screen says the rest. */
 function pendingRow(t: BoardItem): string {
   const buttons = completable(t)
     ? [btn("✓", tb("d", t.slug), "success"), btn("✕", tb("x", t.slug), "danger"), btn(WIDE_OPEN, tb("o", t.slug))]
@@ -289,7 +284,7 @@ export function buildTaskScreenRich(board: TaskBoard, task: TaskDetail, last?: L
   }
   const actions = [
     item && completable(item) ? btn("✓ Done", tb("d", task.slug), "success") : "",
-    item && decidable(item) ? btn("✕ Delete", tb("x", task.slug), "danger") : "",
+    item?.task ? btn("✕ Delete", tb("x", task.slug), "danger") : "",
     last && last.slug === task.slug ? btn("↶ Undo", "tb:u:o") : "",
   ].filter(Boolean);
   const pager = item ? pagerCell(board, item) : "";

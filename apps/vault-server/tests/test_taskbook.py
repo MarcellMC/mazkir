@@ -9,7 +9,7 @@ import pytest
 
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore, CardWriteError
-from src.services.cards.taskbook import TaskBook
+from src.services.cards.taskbook import TaskBook, notes_of
 from src.services.completion_log import parse_completion_log
 from src.services.tool_response import ErrorCode
 from src.services.vault_service import VaultService
@@ -190,6 +190,36 @@ def test_board_heads_up_and_follow_up(book, vault):
     assert section(board, "by_priority") == ["Later"]
     assert section(board, "needs_decision") == []
     assert board["today"] == TODAY.isoformat()
+
+
+def test_board_items_say_whether_they_are_tasks(book, vault):
+    # A task listed for its follow-up can be done or dropped; another card cannot.
+    seed(vault, "activities/Chase invoice.md",
+         task_meta("Chase invoice", state={"follow_up": TODAY.isoformat()}))
+    seed(vault, "people/Dani.md", {"type": "card", "category": "person", "name": "Dani",
+                                    "status": "active", "state": {"follow_up": TODAY.isoformat()}})
+    book.create("Plain", today=TODAY)
+    board = book.board(today=TODAY)
+    by_name = {i["name"]: i for i in board["coming_up"] + board["by_priority"]}
+    assert by_name["Chase invoice"]["reason"] == "follow_up"
+    assert by_name["Chase invoice"]["task"] is True
+    assert by_name["Dani"]["reason"] == "follow_up"
+    assert by_name["Dani"]["task"] is False
+    assert by_name["Plain"]["task"] is True
+
+
+def test_notes_leave_out_the_sections_mazkir_writes():
+    body = (
+        "Call the bank first.\n\n## Steps\n- [ ] forms\n\n"
+        "## Completion Log\n- 2026-11-30T09:00:00\n\n"
+        "## Notes\nAsk [[Dana]].\n\n## History\n- 2026-12-21: dropped\n"
+    )
+    notes = notes_of(body)
+    assert "Completion Log" not in notes and "2026-11-30" not in notes
+    assert "History" not in notes and "dropped" not in notes
+    assert "Call the bank first." in notes and "## Steps" in notes and "Ask [[Dana]]." in notes
+    assert notes_of("## Completion Log\n- 2026-11-30T09:00:00\n").strip() == ""
+    assert notes_of("Just notes.") == "Just notes."
 
 
 def test_board_idle_after_30_days(book):

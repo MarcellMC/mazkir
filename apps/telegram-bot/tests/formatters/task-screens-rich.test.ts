@@ -7,7 +7,7 @@ import { plain } from "../helpers/plain.js";
 
 const item = (o: Partial<BoardItem>): BoardItem => ({
   name: "Task", slug: "Task", priority: 3, due: null, reason: null, kind: "other", days: null,
-  repeating: false, ...o,
+  repeating: false, task: true, ...o,
 });
 
 const emptyBoard = (o: Partial<TaskBoard> = {}): TaskBoard => ({
@@ -98,11 +98,15 @@ describe("the /tasks list", () => {
     expect(h).toContain("<td>Plain</td>");
   });
 
-  it("a card under COMING UP for its follow-up (it may not be a task) offers › only", () => {
-    const call = item({ name: "Call Dana", slug: "Call Dana", reason: "follow_up", kind: "coming_up" });
-    const h = html(buildTaskListRich(emptyBoard({ coming_up: [call] })));
+  it("a card under COMING UP for its follow-up offers › only when it is not a task", () => {
+    const call = item({ name: "Call Dana", slug: "Call Dana", reason: "follow_up", kind: "coming_up", task: false });
+    const chase = item({ name: "Chase invoice", slug: "Chase invoice", reason: "follow_up", kind: "coming_up" });
+    const h = html(buildTaskListRich(emptyBoard({ coming_up: [call, chase] })));
     expect(h).toContain("<td>Call Dana<br/><sub>follow up</sub></td>");
     expect(buttons(h).filter((b) => b.data.includes("Call Dana")).map((b) => b.data)).toEqual(["tb:o:Call Dana"]);
+    // A task listed for its follow-up can still be done or dropped.
+    expect(buttons(h).filter((b) => b.data.includes("Chase invoice")).map((b) => b.data))
+      .toEqual(["tb:d:Chase invoice", "tb:x:Chase invoice", "tb:o:Chase invoice"]);
   });
 
   it("no emoji glyph in any details or small line", () => {
@@ -232,11 +236,14 @@ describe("the task screen", () => {
     expect(buttons(h).map((b) => b.data)).toEqual(["tb:l"]);
   });
 
-  it("a follow-up card on the board has no ✓ or ✕", () => {
-    const call = item({ name: "Call Dana", slug: "Call Dana", reason: "follow_up", kind: "coming_up" });
-    const board = emptyBoard({ coming_up: [call] });
+  it("a card listed for its follow-up has ✓ and ✕ only when it is a task", () => {
+    const call = item({ name: "Call Dana", slug: "Call Dana", reason: "follow_up", kind: "coming_up", task: false });
+    const chase = item({ name: "Chase invoice", slug: "Chase invoice", reason: "follow_up", kind: "coming_up" });
+    const board = emptyBoard({ coming_up: [call, chase] });
     const h = html(buildTaskScreenRich(board, detail({ name: "Call Dana", slug: "Call Dana", due_date: null, priority: 3 })));
-    expect(buttons(h).map((b) => b.data)).toEqual(["tb:l", "noop"]);
+    expect(buttons(h).map((b) => b.data)).toEqual(["tb:l", "noop", "tb:o:Chase invoice"]);
+    const t = html(buildTaskScreenRich(board, detail({ name: "Chase invoice", slug: "Chase invoice", due_date: null, priority: 3 })));
+    expect(buttons(t).map((b) => b.data)).toEqual(["tb:d:Chase invoice", "tb:x:Chase invoice", "tb:l", "tb:o:Call Dana", "noop"]);
   });
 });
 

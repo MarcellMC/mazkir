@@ -276,6 +276,25 @@ def test_restore_dropped(client, vault):
 # -- detail and links ---------------------------------------------------------
 
 
+def test_detail_notes_leave_out_completion_log_and_history(client, vault):
+    # A repeating task with no notes of its own: its log is not notes.
+    seed(vault, "Water plants", "## Completion Log\n- 2026-11-30T09:00:00\n",
+         repeat="weekly", due=TODAY + timedelta(days=3))
+    detail = client.get("/tasks/Water plants").json()
+    assert detail["content"].strip() == ""
+
+    # Dropped and brought back: the store's History line is not notes either,
+    # and a link in it is not a Links button.
+    seed(vault, "Old idea", "Sketch it on paper. See [[Sketchbook]].")
+    decide(client, "Old idea", "drop")
+    client.post("/tasks/Old idea/restore")
+    assert "## History" in body_of(vault, "Old idea")
+    detail = client.get("/tasks/Old idea").json()
+    assert "History" not in detail["content"] and "dropped" not in detail["content"]
+    assert "Sketch it on paper." in detail["content"]
+    assert [link["target"] for link in detail["links"]] == ["Sketchbook"]
+
+
 def test_detail_has_state_and_link_labels(client, vault):
     vault.write_file("60-knowledge/notes/pension-plan.md", {"name": "Migdal pension plan"}, "Plan body")
     vault.write_file("40-tasks/archive/pension-plan.md", {"name": "Wrong one"}, "")
