@@ -493,9 +493,13 @@ The tests that change are `breadcrumbs`, `bidi`, `block-edit-rich`, `trip-screen
 - [ ] **Step 2:** Edit `CLAUDE.md` and commit with `docs: memory cards step 4`.
 - [ ] **Step 3:** Write the patch and run `apply --check` on it.
 - [ ] **Step 4 (with the owner, at deploy):**
+  Order matters: the live server is restarted only after the migration has written the cards.
+  Between a restart on the new code and `--write`, `/tasks` and the agent see no tasks (the
+  startup warning says so).
   1. Apply the vault patch.
   2. Pull.
   3. Run `tasks_to_cards.py` dry, triage with the owner, then `--write`.
-  4. Create the owner's first real task card from the vault playbook it concerns. Its body links
+  4. Restart the live server.
+  5. Create the owner's first real task card from the vault playbook it concerns. Its body links
      the playbook; its `state` (`stage`, `waiting_on`, `next`, `follow_up`, `refs`) is taken from
      the playbook's current steps, and never copied into the repo.
