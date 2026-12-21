@@ -284,7 +284,7 @@ def test_legacy_due_date_is_read_not_written(book, vault):
     legacy = book.legacy(card)
     assert set(legacy) == {"path", "metadata", "content"}
     assert legacy["path"] == "20-cards/activities/Old style.md"
-    assert legacy["metadata"]["due_date"] == deadline
+    assert legacy["metadata"]["due_date"] == deadline.isoformat()
     assert legacy["metadata"]["category"] == "work"
     assert legacy["metadata"]["status"] == "active"
     assert legacy["content"] == "Some notes."

@@ -18,6 +18,8 @@ from src.services.async_bridge import maybe_await as _maybe_await
 
 logger = logging.getLogger(__name__)
 
+_CARDS_PREFIX = "20-cards/"
+
 _DELETE_TOOLS = {"delete_task", "delete_habit", "archive_task", "archive_goal"}
 _COMPLETE_TOOLS = {"complete_task", "complete_habit"}
 
@@ -42,6 +44,17 @@ def _record(output: dict, **fields) -> None:
     data = output.get("data")
     if isinstance(data, dict):
         data["calendar_sync"] = fields
+
+
+def _as_task_card(path: str, item: dict) -> dict | None:
+    """A card under 20-cards/ tagged `task`, as the legacy task dict the calendar reads; else None."""
+    if not path.startswith(_CARDS_PREFIX):
+        return None
+    from src.services.cards.model import parse_card
+    from src.services.cards.taskbook import TaskBook
+
+    card = parse_card(path, item.get("metadata", {}), item.get("content", ""))
+    return TaskBook.legacy(card) if TaskBook.is_task(card) else None
 
 
 def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
@@ -80,8 +93,13 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
             return
         meta = item.get("metadata", {})
         item_type = meta.get("type")
+        task_card = _as_task_card(path, item)
+        if task_card is not None:
+            item, meta, item_type = task_card, task_card["metadata"], "task"
+        # A repeating task card completed is not done: its event moves to the next due date.
+        moves_on = task_card is not None and bool(meta.get("repeat")) and meta.get("status") == "active"
 
-        if tool_name in _COMPLETE_TOOLS and meta.get("google_event_id"):
+        if tool_name in _COMPLETE_TOOLS and meta.get("google_event_id") and not moves_on:
             google_event_id = meta["google_event_id"]
             # mark_event_complete swallows HttpError and returns False — a stale
             # event id (404), a revoked token (401) or a quota trip (403) all
@@ -116,7 +134,10 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
             event_id = _maybe_await(calendar.sync_habit(item))
 
         if event_id and not meta.get("google_event_id"):
-            vault.update_file(path, {"google_event_id": event_id})
+            if task_card is not None:
+                vault.update_google_event_id(path, event_id)   # through the card store
+            else:
+                vault.update_file(path, {"google_event_id": event_id})
 
         if event_id:
             _record(output, ok=True, attempted=True, event_id=event_id)

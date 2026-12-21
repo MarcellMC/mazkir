@@ -140,14 +140,18 @@ class TaskBook:
             if self.is_task(c) and c.status in wanted
         ]
 
-    def legacy(self, card: Card) -> dict:
+    @staticmethod
+    def legacy(card: Card) -> dict:
         """The old task dict `{path, metadata, content}`, as `VaultService.list_active_tasks` gave it.
 
         `due_date`, `category`, `status` and a coerced `priority` are read-only aliases
-        on a copy of the frontmatter; nothing here is ever written back.
+        on a copy of the frontmatter; nothing here is ever written back. `due_date` is
+        an ISO string, as the old quoted frontmatter gave it: callers compare it with
+        strings, put it in JSON, and the calendar reads a string as a date.
         """
         metadata = dict(card.meta)
-        metadata["due_date"] = _raw_due(card)
+        due = due_of(card)
+        metadata["due_date"] = due.isoformat() if due is not None else _raw_due(card)
         metadata["priority"] = priority_of(card)
         metadata["category"] = next(
             (t for t in card.tags if t not in _NOT_A_CATEGORY), DEFAULT_CATEGORY
@@ -178,6 +182,11 @@ class TaskBook:
             return exact[0]
         prefixed = [c for c in every if _slug(c).casefold().startswith(want)]
         return prefixed[0] if len(prefixed) == 1 and not exact else None
+
+    def at_path(self, path: str) -> Card | None:
+        """The task card stored at `path` (vault-relative), in any status."""
+        return next((c for c in self._index.all(include_retired=True)
+                     if c.path == path and self.is_task(c)), None)
 
     def needs_sync(self) -> list[dict]:
         return [
@@ -246,6 +255,13 @@ class TaskBook:
         if belongs_to:
             fields["belongs_to"] = belongs_to
         return self._store.create("activity", name, fields, body, today=today)
+
+    def set_google_event_id(self, path: str, event_id: str, *, today: date) -> Card:
+        """Record a card's Google Calendar event through the store, so the card is validated."""
+        card = next((c for c in self._index.all(include_retired=True) if c.path == path), None)
+        if card is None:
+            raise _fail(ErrorCode.PATH_NOT_FOUND, f"No card at {path}.")
+        return self._store.update(card.name, set_fields={"google_event_id": event_id}, today=today)
 
     def complete(self, name: str, *, today: date) -> dict:
         with self._lock:
