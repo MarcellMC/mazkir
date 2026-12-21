@@ -229,6 +229,13 @@ class CardIndex:
         parts = [head, card.category]
         if card.tags:
             parts.append(" ".join(f"#{t}" for t in card.tags))
+        # The index keeps done and paused cards, so the line must say which they are:
+        # "did I send the invoice?" is answered from it (spec §9.2).
+        if card.status == "done":
+            done = as_date(card.meta.get("done"))
+            parts.append(f"done {done.isoformat()}" if done else "done")
+        elif card.status == "paused":
+            parts.append("paused")
         return " · ".join(parts)
 
     def index_lines(self) -> list[str]:
