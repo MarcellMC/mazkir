@@ -24,6 +24,12 @@ import { config } from "../config.js";
 
 export const callbackHandlers = new Composer();
 
+// A pill that does nothing: a pager's `n of N` counter sits between its ‹ and ›
+// so the row reads as one control. One handler for every screen that draws one.
+callbackHandlers.callbackQuery("noop", async (ctx) => {
+  await ctx.answerCallbackQuery();
+});
+
 // Registered before the `day:(.+)` date handler below: that pattern would
 // otherwise swallow `day:refresh:2026-09-10` and `day:approveall:2026-09-10`
 // and try to parse the whole tail as a date.

@@ -62,7 +62,6 @@ export function buildBlockEditRich(
   const length = ((toMinutes(end) - toMinutes(start)) + 1440) % 1440;
 
   const parts: string[] = [
-    breadcrumbs([{ label: longDay(date), data: `day:${date}` }, { label: block.title }]),
     `<h2>${userText(block.title)}</h2>`,
     `<p>${start} – ${end} · ${length}m · ${escapeHtml(block.source)}</p>`,
     "<table>" +
@@ -100,6 +99,8 @@ export function buildBlockEditRich(
           button("cancel in calendar", `cal:cancel:${date}:${block.id}`) +
           button("delete", `evdel:ask:${date}:${block.id}`, "danger") +
         "</tg-button-row>",
+    // The breadcrumbs last, at the bottom (owner, 2026-12-21).
+    breadcrumbs([{ label: longDay(date), data: `day:${date}` }, { label: block.title }]),
   ];
 
   // No rename button: Ship 4 already renames by talking, and a button whose

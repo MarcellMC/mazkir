@@ -49,10 +49,10 @@ describe("user text keeps the line left-to-right", () => {
     expect(rows[1]).toContain(ISOLATED);
   });
 
-  it("isolates a crumb's label, so its › stays a ›", () => {
+  it("isolates a crumb's label and marks the line LTR, so its ‹ stays a ‹", () => {
     const h = breadcrumbs([{ label: HE, data: "tc:x" }, { label: HE }]);
-    expect(h).toContain(`${ISOLATED} ›`);
-    expect(h).toContain(`<b>${ISOLATED}</b>`);
+    expect(h).toContain(`‹ ${ISOLATED}`);
+    expect(h).toContain(`\u200e‹ ${ISOLATED}`);
   });
 
   it("cuts a long crumb by whole characters, never inside an emoji", () => {

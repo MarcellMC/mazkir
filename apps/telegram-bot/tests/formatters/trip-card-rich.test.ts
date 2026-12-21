@@ -54,20 +54,22 @@ describe("tripCardRich", () => {
     expect(h).not.toContain('format="r"');
     expect(h).toContain("still out");
   });
-  it("leads with its breadcrumbs, day / trip, and no ↑ button", () => {
+  it("ends with its breadcrumbs, day / trip, and has no ↑ button", () => {
     const tables = (c: TripCard) => plain(tripCardRich(c, { hasMap: false })).split("</table>")
+      .filter((t) => t.includes("<table"))
       .map((t) => [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]));
-    // ⟲ and ◐ sit right under the map (owner, 2026-12-15); with no map, the crumbs lead.
-    expect(tables(card()).slice(0, 2)).toEqual([["⟲", "◐"], ["Mon 5 Jan ›"]]);
-    expect(tables(card({ has_map: false }))[0]).toEqual(["Mon 5 Jan ›"]);
+    // ⟲ and ◐ sit right under the map (owner, 2026-12-15); the crumbs are last (owner, 2026-12-21).
+    expect(tables(card())[0]).toEqual(["⟲", "◐"]);
+    expect(tables(card()).at(-1)).toEqual(["‹ Mon 5 Jan"]);
+    expect(tables(card({ has_map: false })).at(-1)).toEqual(["‹ Mon 5 Jan"]);
     const h = plain(tripCardRich(card(), { hasMap: false }));
     expect(h.split("</table>")[1]).toContain("<b>Errand run</b>");
     expect(h).not.toContain("↑");
   });
 
-  it("leads with a crumb back to the /day the trip is drawn on, in the same message", () => {
+  it("ends with a crumb back to the /day the trip is drawn on, in the same message", () => {
     const h = plain(tripCardRich(card({ left: "2026-01-05T02:00:00+02:00" }), { hasMap: true }));
     expect(h).toContain('data="day:2026-01-05"');
-    expect(h.indexOf('data="day:')).toBeLessThan(h.indexOf("<b>Errand run</b>"));
+    expect(h.indexOf('data="day:')).toBeGreaterThan(h.indexOf("<b>Errand run</b>"));
   });
 });

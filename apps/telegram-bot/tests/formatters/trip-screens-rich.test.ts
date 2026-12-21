@@ -30,32 +30,64 @@ const all = (c: TripCard) => [
   splitScreen(c, 0), tripMenu(c), notRightScreen(c),
 ];
 
-/** The breadcrumbs at the top of a screen: the buttons' labels, then the bold step. */
+/** The breadcrumbs, the last row of a screen (owner, 2026-12-21): the back steps' labels. */
 function pathOf(raw: string): string[] {
   const h = plain(raw);
-  const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>") + 8);
-  const steps = [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]!);
-  const here = /<b>([^<]*)<\/b>/.exec(t)?.[1];
-  return here ? [...steps, here] : steps;
+  const t = h.slice(h.lastIndexOf("<tr>"));
+  // The stop screen shares the row with its pager (‹, n of N, ›): only the steps back.
+  return [...t.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]!).filter((l) => l.startsWith("‹ "));
 }
 
 describe("trip screen breadcrumbs", () => {
-  it("each screen starts with its path", () => {
+  it("each screen ends with its path", () => {
     const c = card();
-    expect(pathOf(stopScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe"]);
-    expect(pathOf(stopScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2"]);
-    expect(pathOf(stopEditScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Stop 2 ›", "Edit"]);
-    expect(pathOf(renameScreen(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Rename"]);
-    expect(pathOf(timesScreen(c, 0, 0, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Times"]);
-    expect(pathOf(splitScreen(c, 0).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Cafe ›", "Split"]);
-    expect(pathOf(tripMenu(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Edit"]);
-    expect(pathOf(notRightScreen(c).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Not right"]);
-    expect(pathOf(stopScreen(c, 9).html)).toEqual(["Mon 5 Jan ›", "Errand run ›", "Gone"]);
-    expect(pathOf(stopScreen(card({ name: null }), 0).html)).toEqual(["Mon 5 Jan ›", "Trip ›", "Cafe"]);
+    expect(pathOf(stopScreen(c, 0).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(pathOf(stopScreen(c, 1).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(pathOf(stopEditScreen(c, 1).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run", "‹ Stop 2"]);
+    expect(pathOf(renameScreen(c).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(pathOf(timesScreen(c, 0, 0, 0).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run", "‹ Cafe"]);
+    expect(pathOf(splitScreen(c, 0).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run", "‹ Cafe"]);
+    expect(pathOf(tripMenu(c).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(pathOf(notRightScreen(c).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(pathOf(stopScreen(c, 9).html)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(pathOf(stopScreen(card({ name: null }), 0).html)).toEqual(["‹ Mon 5 Jan", "‹ Trip"]);
+  });
+  it("stop screen: hr then one nav row with crumbs left and pager right", () => {
+    const h = plain(stopScreen(card(), 1).html);
+    // The map stays on top; then what, answer and edit as ONE single-cell table;
+    // then a rule; then the navigation, last (owner, 2026-12-21).
+    expect(h.startsWith('<img src="tg://photo?id=map"/><table>')).toBe(true);
+    const [body, nav] = h.split("<hr/>");
+    expect(h.split("<hr/>")).toHaveLength(2);
+    expect(body!.match(/<table>/g)).toHaveLength(1);
+    expect(body).not.toContain("<p>");
+    expect([...body!.matchAll(/<tr>(.*?)<\/tr>/g)].every((m) => m[1]!.match(/<td/g)!.length === 1)).toBe(true);
+    // Edit is centred on its own row, apart from the navigation.
+    expect(body).toMatch(/<tr><td align="center"><tg-button-row><tg-button [^>]*data="tc:abcdef12:3:se:s2"[^>]*>Edit stop ›<\/tg-button><\/tg-button-row><\/td><\/tr><\/table>$/);
+    // ONE row of two cells: the way back on the left, the pager right-aligned.
+    expect(nav!.match(/<tr>/g)).toHaveLength(1);
+    const cells = [...nav!.matchAll(/<td([^>]*)>(.*?)<\/td>/g)];
+    expect(cells.map((c) => c[1])).toEqual(["", ' align="right"']);
+    const labelsIn = (x: string) => [...x.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1]);
+    expect(labelsIn(cells[0]![2]!)).toEqual(["‹ Mon 5 Jan", "‹ Errand run"]);
+    expect(labelsIn(cells[1]![2]!)).toEqual(["‹", "2 of 2"]);
+    expect(cbs(cells[1]![2]!)).toEqual(["tc:abcdef12:3:ed:s1", "noop"]);
+    expect(nav!.endsWith("</table>")).toBe(true);
+  });
+  it("the stop screen cuts a long trip name to 14 characters in its back step, so the nav row fits a phone", () => {
+    const h = plain(stopScreen(card({ name: "Errands around the old city" }), 0).html);
+    expect(h.split("<hr/>")[1]).toContain(">‹ Errands aroun…</tg-button>");
+  });
+  it("a dismissed stop offers ↶ It was a stop, centred, and keeps the nav row", () => {
+    const c = card({ parts: [part({ state: "dismissed" }), part({ id: "s2" })] });
+    const [body, nav] = plain(stopScreen(c, 0).html).split("<hr/>");
+    expect(body).toContain("Not counted: it was marked ✕.");
+    expect(body).toMatch(/<td align="center"><tg-button-row><tg-button [^>]*>↶ It was a stop<\/tg-button>/);
+    expect([...nav!.matchAll(/<tg-button[^>]*>([^<]*)<\/tg-button>/g)].map((m) => m[1])).toEqual(["‹ Mon 5 Jan", "‹ Errand run", "1 of 2", "›"]);
   });
   it("the trip step is the card and the stop step its screen, at the card's version", () => {
     const h = stopEditScreen(card(), 1).html;
-    const t = h.slice(h.indexOf("<table>"), h.indexOf("</table>"));
+    const t = h.slice(h.lastIndexOf("<table>"));
     expect(cbs(t)).toEqual(["day:2026-01-05", "tc:abcdef12:3:bk", "tc:abcdef12:3:ed:s2"]);
   });
   it("a stop's screens address it by its id, so a tap still lands after the trip moves on", () => {
