@@ -373,9 +373,10 @@ a `CardWriteError` gives 409 with its message.
 - Test: `apps/telegram-bot/tests/formatters/task-screens-rich.test.ts`, `apps/telegram-bot/tests/callbacks/task-screens.test.ts`
 
 **Interfaces:** the screens, symbols and callback data are exactly as described in
-`docs/plans/notes/2026-12-21-tasks-ui-spike.md` (list variant F; the task screen; the note screen;
-undo; `tb:` callbacks), with one change: the overdue glyph on the task screen's small line is `▲`
-(U+25B2), never `⚠︎`.
+`docs/plans/notes/2026-12-21-tasks-ui-spike.md` (list variant F; the task screen with Links above the
+spaced actions and one navigation row; the note screen with its title shown once; undo; `tb:`
+callbacks), with one change: the overdue glyph on the task screen's small line is `▲` (U+25B2),
+never `⚠︎`. It depends on Task 7b's `breadcrumbRow()`, so do 7b first.
 - **Undo memory** stays in the bot, per chat, for 10 minutes, one level. It holds `{slug, action, prev_due}`
   from the decide response, and `tb:u` posts it to `/tasks/{slug}/undo`.
 - **Removed from the old screens:** the numbered list and the old detail view. `task:view`,
@@ -386,7 +387,7 @@ undo; `tb:` callbacks), with one change: the overdue glyph on the task screen's 
   - `row has bullet cell, title with aligned details, and ✓ ✕ › pills`.
   - `no emoji glyph in any details or small line`: assert that none of `⚠ ⏰ 🔴` appear.
   - `callback data fits 64 bytes for a long Hebrew name`.
-  - `task screen order: breadcrumbs, title, small line, state, quote, actions, nav, LINKS last`.
+  - `task screen order: title, small line, state, quote, Links, actions, then one nav row (back left, pager right)`.
   - `undo banner after done, and undo posts the remembered action`.
   - `dropped row ↶ calls restore`.
   - `link button opens the note screen with Back to task`.
@@ -394,6 +395,45 @@ undo; `tb:` callbacks), with one change: the overdue glyph on the task screen's 
 - [ ] **Step 3: Port and adapt.**
 - [ ] **Step 4: Run the bot suite.**
 - [ ] **Step 5: Commit** with `feat(bot): /tasks as settled in the sandbox`.
+
+---
+
+### Task 7b: Navigation conventions across screens
+
+**Files:** port from `spike/tasks-board` commits `d5153e0`, `17e91ce`, `d275f2f`, `4d3166b` and
+`6ab45ce`, reviewed as new code:
+- `apps/telegram-bot/src/formatters/breadcrumbs.ts`, which gains `breadcrumbRow()`;
+- `apps/telegram-bot/src/formatters/trip-screens-rich.ts`, covering `stopScreen` and every
+  `tripPath` caller;
+- `apps/telegram-bot/src/formatters/trip-card-rich.ts`;
+- `apps/telegram-bot/src/formatters/block-edit-rich.ts`;
+- the noop callback.
+
+The tests that change are `breadcrumbs`, `bidi`, `block-edit-rich`, `trip-screens-rich`,
+`trip-card-rich` and `trip-activities`, plus `conversations/location`.
+
+**Interfaces:** as in `docs/plans/notes/2026-12-21-tasks-ui-spike.md`:
+- **Back steps** render as `‹ <label>`, with an LRM in front so a Hebrew label can't flip the arrow.
+  They sit at the bottom of every screen, on one left-aligned button row, with no current-location
+  label.
+- **Pagers** are `[‹] [n of N] [›]`, with a no-op counter pill. An arrow with nowhere to go is left
+  out.
+- **Centring:** centred rows use `<td align="center"><tg-button-row>`, so the pills stay compact.
+- **Stop screen:**
+  - What, then the answers and places, then `[Edit stop ›]`, as one single-cell table with one left
+    edge.
+  - Then `<hr/>`, then the navigation row: back steps left, pager right.
+  - A map image or ⟲ ◐ row stays on top.
+
+- [ ] **Step 1: Write or update the failing tests** for each screen's order and alignment
+  constructs:
+  - `breadcrumbs render back steps only`;
+  - `stop screen: hr then one nav row with crumbs left and pager right`;
+  - `block edit view ends with its back row`.
+- [ ] **Step 2: Run them and check they fail.**
+- [ ] **Step 3: Port.**
+- [ ] **Step 4: Run the bot suite.**
+- [ ] **Step 5: Commit** with `feat(bot): back steps at the bottom; centred actions; tidy stop screen`.
 
 ---
 
@@ -437,8 +477,10 @@ undo; `tb:` callbacks), with one change: the overdue glyph on the task screen's 
 ### Task 9: Docs, vault patch, deploy steps
 
 **Files:**
-- Modify: `CLAUDE.md`. Update the tasks bullets: two-tier tasks, `list_tasks` shape, task tools,
-  `/tasks`, the step-4 status in the memory-cards bullet, and the new script in Quick Commands.
+- Modify: `CLAUDE.md`.
+  - Update the tasks bullets: two-tier tasks, `list_tasks` shape, task tools, `/tasks`, the step-4
+    status in the memory-cards bullet, and the new script in Quick Commands.
+  - Add one bullet on the navigation conventions from Task 7b, so new screens follow them.
 - Create (workspace, not committed): `vault-changes-step4.patch` for `memory/AGENTS.md`:
   - the Task File schema now points to task cards (`due` is a deadline, `repeat`, `heads_up`,
     statuses);

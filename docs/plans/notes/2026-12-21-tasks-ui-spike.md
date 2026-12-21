@@ -64,45 +64,109 @@ the `SPIKE` routes in `apps/vault-server/src/api/routes/tasks.py`. To preview sc
 ## Task screen (`›`)
 
 From top to bottom:
-1. Breadcrumbs: a single `[Tasks ›]` pill. The current name is not repeated there.
-2. The title, `<b>name</b>`.
-3. One small line, `<sub>◷ due Tue 22 Dec · tomorrow · top priority</sub>`. It holds the glyph, the
+1. The title, `<b>name</b>`.
+2. One small line, `<sub>◷ due Tue 22 Dec · tomorrow · top priority</sub>`. It holds the glyph, the
    due date, the relative count, the priority words, and `· follow up Tue 22 Dec` when
    `state.follow_up` is set and differs from the due date. Anything missing is left out.
    - The glyphs are `◷` (coming up), `○` (idle) and `⚠︎` (overdue).
    - Open issue: ⚠︎ is still drawn as a full-size emoji on Android. The list moved away from it;
      this line has not.
-4. A minimal state block, read generically from the card's `state` dict. It is a `<table compact>`
+3. A minimal state block, read generically from the card's `state` dict. It is a `<table compact>`
    of at most two rows, each `<td><sub>Label</sub></td><td>value</td>`:
    - `Waiting on`: `state.waiting_on`;
    - `Next`: `state.next`, first line only, cut to 60 characters with `…`.
 
    A row with an empty value is left out, and the block is left out when both are empty. Stage, refs
    and follow-up rows were tried and rejected as too much.
-5. The notes quote: the first 3 meaningful lines of the body, rendered by `markdownExcerpt` and placed
+4. The notes quote: the first 3 meaningful lines of the body, rendered by `markdownExcerpt` and placed
    in a `<blockquote>`.
    - Headings, empty checkboxes, fences and rules are skipped.
    - Wikilinks are removed from the text, since they become buttons. A line left with only filler
      ("See .", "and", punctuation) is dropped.
    - When nothing is left, there is no quote.
-6. The actions, `[✓ Done]` (success) and `[✕ Delete]` (danger). ✕ here is a drop to the archive, not a
-   hard delete, and can be undone. `[↶ Undo]` is added when it applies.
-7. The nav row, a `<table compact>` holding `[‹] <sub>n of N</sub> [›]`. A side with nowhere to go is
-   left out. It steps through tasks in the list's order: coming up, needs a decision, everything else.
-8. LINKS, at the very bottom: `<p><sub><b>LINKS</b></sub></p>`, then one button per distinct wikilink
-   (at most 3), each on its own row.
+5. Links: a normal-size bold `<b>Links</b>` row, with one left-aligned button per distinct wikilink
+   (at most 3) right under it, each on its own row, all in one table. A blank line follows
+   (`<p>&nbsp;</p>`) to set the links apart from the actions.
    - The label is the link's alias if it has one, else the note's frontmatter `name`, else the
      filename stem in words (sentence case). It is cut to 40 characters with `…`, followed by ` ›`.
    - There is no emoji on these buttons.
+6. The actions, centred: `[✓ Done]` (success) and `[✕ Delete]` (danger). ✕ here is a drop to the
+   archive, not a hard delete, and can be undone. `[↶ Undo]` is added when it applies. The cell is
+   `colspan="2" align="center"`, in the same table as the nav row.
+7. The bottom navigation, ONE row of two cells: `[‹ Tasks]` on the left (`breadcrumbCell`), and
+   `[‹] [n of N] [›]` in a right-aligned cell (`<td align="right">`).
+   - The counter is a pill that does nothing (`tb:z`), so it sits between the arrows.
+   - An arrow with nowhere to go is left out.
+   - It steps through tasks in the list's order: coming up, needs a decision, everything else.
 - Removed from the screen along the way: the New date pad, Pause, the Drop confirmation screen, and the
   📄 prefix. Their server code (`decide` with `pause` and `new_date`) is still there.
 
+## Arrows
+
+- Breadcrumbs (the "top navigation") are drawn at the very bottom of every screen that has them,
+  below any prev/next nav row (owner, 2026-12-21). They hold back steps only: the bold
+  current-location label is gone, because the screen's title says where you are. The steps are one
+  button row in one left-aligned cell, `<tr><td><tg-button-row>…</tg-button-row></td></tr>`
+  (`breadcrumbRow`, so a screen can put it in the same table as its nav row). That covers:
+  - the task and note screens;
+  - the trip card and every trip and stop screen (`tripPath`);
+  - /day's block edit view.
+
+  A map image, and the trip card's ⟲ ◐ row under it, stay on top.
+- A button that goes back puts `‹` before its label: breadcrumb steps (`‹ Tasks`, `‹ Sun 6 Dec`),
+  and the nav row's `‹`. This is the shared `breadcrumbs()` helper, so /day's block
+  edit view and the trip and stop screens draw their back steps this way too. An LRM goes in front, so
+  a Hebrew label cannot flip the arrow.
+- A button that opens or goes forward keeps `›` after its label: the list's wide `[ › ]`, LINKS
+  buttons, `Edit ›`, `Stop 3 ›`, and the nav row's `›`.
+
+## Alignment constructs
+
+- Compact pills need a table cell: a `<tg-button-row>` at top level stretches to full width.
+- A single-cell row spans the width, and the cell's `align` places the pills:
+  - centred: `<tr><td align="center"><tg-button-row>…</tg-button-row></td></tr>` (actions, nav rows);
+  - left: `<tr><td><tg-button-row>…</tg-button-row></td></tr>` (breadcrumbs, Links buttons);
+  - right: `<td align="right">` (the trip card's menus, the task screen's `‹ n of N ›`);
+  - two cells in one row split it: left cell, right cell (the task screen's bottom navigation).
+- Rows meant to sit tight are rows of one table. Separate tables, and `<p>` labels between them, open
+  vertical gaps. Where a gap is wanted, `<p>&nbsp;</p>` gives one blank line.
+- The stop screen's navigation is set out in its own section, below.
+
+## Stop screen (trip card, `stopScreen`; owner, 2026-12-21)
+
+The map image stays on top. Then four sections.
+- Sections 1–3 are rows of ONE single-cell table, so their text and pills share one left edge and no
+  gaps open between them. The ✎ note is a blockquote, which cannot sit in a cell, so the table breaks
+  around it.
+- A thin `<hr/>` separates the navigation, with no spacer paragraphs. Round 15's `<p>&nbsp;</p>`
+  spacers plus each separate table's own margin made gaps about two lines tall.
+1. What: the stop's label as the title in `<b>`, and one small line under it,
+   `<sub>✓ 17:36 · 40m</sub>`. The line holds the state glyph, the start, and the length ("now" while
+   the stop is open). This is the same pattern as the task screen's title and small line.
+2. Answer:
+   - the bold question when it is asking;
+   - the answer row, left-aligned and compact, e.g. `[★ Coffee] [Just a pause] [✎ Type it]`, with
+     `✓ Right` added for a named pending stop;
+   - the typing note when ✎ is active;
+   - then, when there are map options, a bold `Not <place>?` label with the options right under it,
+     two per row and left-aligned, all in one table.
+3. Edit: `[Edit stop ›]` centred in its own row. It opens the stop's Edit screen. Editing is kept apart
+   from moving between stops. A dismissed stop shows `[↶ It was a stop]` here instead.
+4. Navigation, last, under the rule: ONE row of two cells.
+   - left: the way back, `[‹ Sat 19 Dec] [‹ <trip>]`, with the trip's name cut to 14 characters so
+     the row fits a phone;
+   - right (`align="right"`): `[‹] [n of N] [›]`. ‹ and › go to the stops on either side, the
+     counter is a `noop` pill (answered by the catch-all), and an arrow with nowhere to go is left out.
+
+   Two back steps and three pager pills come to about 35 characters of labels, so they stay on one line.
+
 ## Note screen (a LINKS button)
 
-- Breadcrumbs `[Tasks ›] [<task> ›] **<note name>**`. Each step is a pill that redraws in place; the
-  last step is bold.
-- The note's name in `<b>`, then its body as rich text from `markdownToRich` (at most ~3000 source
-  characters), then `[‹ Back to task]`.
+- The note's name in `<b>`, but only when the body does not open with a heading. A leading `# …`
+  heading is the title, so the name would say it twice. Then the body as rich text from
+  `markdownToRich` (at most ~3000 source characters).
+- Then the way back, the last element: `[‹ Tasks] [‹ <task>]` on one left-aligned row. Each pill
+  redraws in place. There is no separate Back button.
 - When the note cannot be found, the bot toasts `Note not found` and keeps the current screen.
 
 ## md converter (`md-rich.ts`, with tests in `tests/formatters/md-rich.test.ts`)
@@ -137,13 +201,14 @@ prefix.
 
 | Data | Effect |
 |---|---|
-| `tb:l` | the list (⟲, and the breadcrumbs' Tasks step) |
-| `tb:o:<slug>` | the task screen; ‹ › in the nav row; ‹ Back to task |
+| `tb:l` | the list (⟲, and the breadcrumbs' ‹ Tasks step) |
+| `tb:o:<slug>` | the task screen; ‹ › in the nav row; the note screen's `‹ <task>` step |
 | `tb:d:<slug>` | ✓ done, then the list |
 | `tb:x:<slug>` | ✕ drop (archive), then the list |
 | `tb:u:<l\|o>` | ↶ undo the chat's last ✓/✕, then redraw the list (`l`) or the task (`o`) |
 | `tb:r:<slug>` | ↶ on a DROPPED row: restore, then the list |
 | `tb:k:<i>:<slug>` | the note named by the i-th distinct wikilink in the task body |
+| `tb:z` | the nav row's `n of N` pill: answered silently, does nothing |
 
 Older ops (`tk:`, and `tb:n`/`tb:s`/`tb:t` for the new-date pad) were removed. The legacy `task:view`,
 `task:done` and `nav:tasks` callbacks still work, and redraw this list.

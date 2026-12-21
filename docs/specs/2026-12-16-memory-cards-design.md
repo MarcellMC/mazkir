@@ -317,15 +317,21 @@ callback scheme are in `docs/plans/notes/2026-12-21-tasks-ui-spike.md`.
   - **After ✓ or ✕**, one line at the top offers `[↶ Undo]`. ✕ drops (status `retired`), it never
     deletes.
 - **The task screen**, top to bottom:
-  - `[Tasks ›]`;
-  - the title;
-  - one small line (`◷`/`○`/`▲` · due · relative · priority);
+  - the title, then one small line (`◷`/`○`/`▲` · due · relative · priority);
   - at most two state rows, *Waiting on* and *Next*;
   - the first lines of the notes as rich text, with links taken out;
-  - `[✓ Done] [✕ Delete]`;
-  - `‹ n of N ›`;
-  - **LINKS** at the very bottom, one button per linked note.
-- **A linked note** opens in the same message as rich text, with breadcrumbs and *Back to task*.
+  - **Links**: one button per linked note;
+  - a gap, then `[✓ Done] [✕ Delete]`, centred;
+  - one navigation row: `[‹ Tasks]` on the left, `[‹] [n of N] [›]` on the right.
+- **A linked note** opens in the same message as rich text. Its own leading heading is the title,
+  shown once, and the back steps `[‹ Tasks] [‹ <task>]` sit at the bottom.
+- **Navigation in every menu** (the task screens, the trip and stop screens, `/day`'s block edit):
+  - the back steps sit at the bottom as `‹ <label>` pills, on one left-aligned line, with no
+    current-location label;
+  - a previous/next pager `[‹] [n of N] [›]` sits on the same row, at the right;
+  - actions are centred and kept apart from navigation;
+  - on the stop screen, *Edit stop* is an action, not navigation, and a thin rule sets the
+    navigation row apart.
 - **Symbols** are text symbols that shrink with small text: `◷` coming up, `○` idle or pending, `▲`
   overdue, `●` done. Never emoji: Android draws emoji, including `⚠`, at full size inside small text.
 - **A new date, pause or skip** is a conversation with the agent (`update_task`, `complete_task`),
