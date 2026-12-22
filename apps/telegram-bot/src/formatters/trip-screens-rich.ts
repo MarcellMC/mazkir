@@ -34,14 +34,15 @@
  *   nr  trip      open the "what's not right" screen
  *   th  trip      toggle the map theme (◐)
  *   day:<date>    (not tc:) the day view: the first step of every screen's breadcrumbs
+ *   noop          (not tc:) the stop screen's `n of N` pill: answered, does nothing
  */
 import type { TripCard, TripCardPart } from "@mazkir/shared-types";
 import { config } from "../config.js";
 import { escapeHtml, userText } from "./telegram.js";
 import { stopLabelHtml, stopTitle, shortDur, spanMin } from "./stop-label.js";
-import { cellButtons } from "./rich-buttons.js";
+import { button, cellButtons } from "./rich-buttons.js";
 import { btn, cb, stopLabel, tgTime, typeToggle } from "./trip-tree.js";
-import { breadcrumbs, longDay } from "./breadcrumbs.js";
+import { breadcrumbCell, breadcrumbs, longDay, short } from "./breadcrumbs.js";
 import type { Crumb } from "./breadcrumbs.js";
 
 export interface TripScreen {
@@ -98,19 +99,26 @@ function table(rows: string[][]): string {
 
 /** The breadcrumbs `Sun 6 Dec / <trip> / <stop> / <leaf>`: the calendar day
  *  the trip left (the /day it is drawn on, R30), the trip, a stop and the screen
- *  under it, each step a tap that redraws it in the same message. */
+ *  under it, each step a tap that redraws it in the same message. Every screen
+ *  draws them last, at the bottom (owner, 2026-12-21); the map stays on top. */
 export function tripPath(card: TripCard, opts: { stop?: number; leaf?: string } = {}): string {
+  return breadcrumbs(tripCrumbs(card, opts));
+}
+
+/** `tripMax` cuts the trip's name shorter than a crumb's own limit. */
+function tripCrumbs(card: TripCard, opts: { stop?: number; leaf?: string; tripMax?: number } = {}): Crumb[] {
   const day = calendarDay(card.left);
+  const trip = card.name ?? "Trip";
   const path: Crumb[] = [
     { label: longDay(day), data: `day:${day}` },
-    { label: card.name ?? "Trip", data: cb(card, "bk") },
+    { label: opts.tripMax ? short(trip, opts.tripMax) : trip, data: cb(card, "bk") },
   ];
   if (opts.stop !== undefined) {
     const p = card.parts[opts.stop];
     path.push({ label: p?.activity ?? p?.place ?? p?.name ?? `Stop ${stopNo(card, opts.stop).n}`, data: cb(card, "ed", stopTok(card, opts.stop)) });
   }
   if (opts.leaf) path.push({ label: opts.leaf });
-  return breadcrumbs(path);
+  return path;
 }
 
 function stopNo(card: TripCard, i: number): { n: number; total: number } {
@@ -144,7 +152,7 @@ function pick(card: TripCard, part: number | string): { i: number; p: TripCardPa
 
 function empty(card: TripCard, part?: number | string): TripScreen {
   const leg = part !== undefined && card.parts[partIndex(card, part)]?.kind === "leg";
-  return { html: `${tripPath(card, { leaf: leg ? "Leg" : "Gone" })}<p><i>${leg ? "That is a leg, not a stop." : "That part is gone."}</i></p>`, map: null };
+  return { html: `<p><i>${leg ? "That is a leg, not a stop." : "That part is gone."}</i></p>${tripPath(card, { leaf: leg ? "Leg" : "Gone" })}`, map: null };
 }
 
 /** The stop just before stop `i` (legs between are skipped), or -1 when there
@@ -180,55 +188,89 @@ function placeButtons(card: TripCard, p: TripCardPart, i: number): string[][] {
   return rows;
 }
 
+/** A stop-screen row of text, in a cell like the pill rows, so every row starts at one left edge. */
+const textRow = (html: string) => `<tr><td>${html}</td></tr>`;
+const pillRow = (bs: string[], align = "") =>
+  bs.some(Boolean) ? `<tr><td${align}><tg-button-row>${bs.filter(Boolean).join("")}</tg-button-row></td></tr>` : "";
+
+/** The stop screen, in four sections (owner, 2026-12-21):
+ *  1. what: the stop's label as the title, `glyph start · length` small under it;
+ *  2. answer: the question, the answer row, then "Not <place>?" and the map options;
+ *  3. edit: `[Edit stop ›]` centred on its own (a dismissed stop: `[↶ It was a stop]`);
+ *  4. navigation, last, under a rule: the way back left, `[‹] [n of N] [›]` right.
+ *  Sections 1–3 are rows of one table: separate tables and `<p>` spacers each
+ *  added their own margin, which is where the big gaps came from. */
 export function stopScreen(card: TripCard, part: number | string): TripScreen {
   const hit = pick(card, part);
   if (!hit) return empty(card, part);
   const { i, p } = hit;
   const tok = stopTok(card, i);
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
-  const { n } = stopNo(card, i);
   const glyph = ({ approved: "✓", pending: "●", asked: "○", pause: "·", dismissed: "✕", route: "·" } as Record<string, string>)[p.state] ?? "●";
-  // One line: the glyph, the label, the start and the length; ‹ › below says where you are.
   const unnamed = !p.name && !p.activity && p.state !== "route" && p.state !== "pause";
   const len = p.open && card.open ? "now" : unnamed ? "" : shortDur(spanMin(p.start, p.end));
-  let html = head(card, map) + tripPath(card, { stop: i });
-  html += `<p>${glyph} <b>${stopLabel(p)}</b> · ${tgTime(p.start)}${len ? ` <sub>${len}</sub>` : ""}</p>`;
-  if (p.state === "dismissed") {
-    html += "<p><i>Not counted: it was marked ✕.</i></p>";
-    return { html: html + table([[btn(card, "↶ It was a stop", "rs", tok)]]) + navRow(card, i, n, tok), map };
-  }
-  const asking = p.state === "asked" || p.defaulted;
-  if (p.defaulted) html += `<p><b>What did you do there?</b><br/><i>★ is what you usually do here. It stays as a guess until you tap ✓.</i></p>`;
-  else if (asking) html += `<p><b>${p.open && card.open ? "What are you doing there?" : "What did you do there?"}</b></p>`;
-  const typed = typeToggle(card, tok, "s", p.id);
-  html += typed.note;
+  const nav = `<hr/>${stopNav(card, i)}`;
 
-  // Every answer in one row: ✓ for a named guess, your options, Just a pause, ✎.
+  // 1. What.
+  const what = textRow(`<b>${stopLabel(p)}</b><br/><sub>${glyph} ${tgTime(p.start)}${len ? ` · ${len}` : ""}</sub>`);
+
+  if (p.state === "dismissed") {
+    const rows = [what, textRow("<i>Not counted: it was marked ✕.</i>"), pillRow([btn(card, "↶ It was a stop", "rs", tok)], ' align="center"')];
+    return { html: `${head(card, map)}<table>${rows.join("")}</table>${nav}`, map };
+  }
+
+  // 2. Answer.
+  const asking = p.state === "asked" || p.defaulted;
+  const question = p.defaulted
+    ? textRow("<b>What did you do there?</b><br/><i>★ is what you usually do here. It stays as a guess until you tap ✓.</i>")
+    : asking ? textRow(`<b>${p.open && card.open ? "What are you doing there?" : "What did you do there?"}</b>`) : "";
+  const typed = typeToggle(card, tok, "s", p.id);
+  // ✓ for a named guess, your options, Just a pause, ✎: one row while it fits a
+  // phone (4 buttons); else the guesses above, the rest under them.
   const guesses = nameButtons(card, p, i)[0] ?? [];
   const rest = [
     ...(p.state === "pending" && p.name && p.kind === "stop" && !p.defaulted ? [btn(card, "✓ Right", "ok", tok, undefined, "success")] : []),
     ...(p.state === "pause" ? [] : [btn(card, "Just a pause", "pz", tok)]),
     typed.button,
   ];
-  // One row while it fits a phone (4 buttons); else the guesses above, the rest under them.
-  html += table(guesses.length + rest.length > 4 ? [guesses, rest] : [[...guesses, ...rest]]);
+  const answers = guesses.length + rest.length > 4 ? [pillRow(guesses), pillRow(rest)] : [pillRow([...guesses, ...rest])];
   const others = placeButtons(card, p, i);
-  if (others.length) html += `<p><b>Not ${p.place ? userText(p.place) : "this place"}?</b></p>` + table(others);
-  return { html: html + navRow(card, i, n, tok), map };
+  const places = others.length
+    ? [textRow(`<b>Not ${p.place ? userText(p.place) : "this place"}?</b>`), ...others.map((r) => pillRow(r))]
+    : [];
+
+  // 3. Edit, apart from the navigation: it changes the stop, it does not move.
+  const edit = pillRow([btn(card, "Edit stop ›", "se", tok)], ' align="center"');
+
+  // The ✎ note is a blockquote, which cannot sit in a cell: the table breaks around it.
+  const top = [what, question];
+  const bottom = [...answers, ...places, edit];
+  const body = typed.note
+    ? `<table>${top.join("")}</table>${typed.note}<table>${bottom.join("")}</table>`
+    : `<table>${[...top, ...bottom].join("")}</table>`;
+  return { html: head(card, map) + body + nav, map };
 }
 
-/** ‹ the stop before · Edit › · the stop after ›, in one row. */
-function navRow(card: TripCard, i: number, n: number, tok: string): string {
+/** The stop screen's navigation, one row: the way back (`‹ Sat 19 Dec`
+ *  `‹ <trip>`, the trip cut to 14 characters so the row fits a phone) in a left
+ *  cell, and `[‹] [n of N] [›]` in a right-aligned cell. ‹ › go to the stops
+ *  either side; the counter is a pill that does nothing (`noop`, answered silently in
+ *  callbacks/index.ts); an arrow with nowhere to go is left out. */
+function stopNav(card: TripCard, i: number): string {
   const stops = card.parts.map((q, k) => (q.kind === "stop" ? k : -1)).filter((k) => k >= 0);
   const at = stops.indexOf(i);
   const prev = at > 0 ? stops[at - 1]! : -1;
   const next = at >= 0 && at < stops.length - 1 ? stops[at + 1]! : -1;
-  const cell = (b: string, align = "") => `<td${align}>${b ? `<tg-button-row>${b}</tg-button-row>` : ""}</td>`;
-  return "<table><tr>"
-    + cell(prev >= 0 ? btn(card, `‹ Stop ${n - 1}`, "ed", stopTok(card, prev)) : "")
-    + cell(btn(card, "Edit ›", "se", tok), ' align="center"')
-    + cell(next >= 0 ? btn(card, `Stop ${n + 1} ›`, "ed", stopTok(card, next)) : "", ' align="right"')
-    + "</tr></table>";
+  // The leaf stands for this screen: breadcrumbCell drops a path's last step, so
+  // without it the trip's own step would be dropped instead. The day step always
+  // has data, so the cell is never empty.
+  const back = breadcrumbCell(tripCrumbs(card, { leaf: "Stop", tripMax: 14 }));
+  const pager = [
+    prev >= 0 ? btn(card, "‹", "ed", stopTok(card, prev)) : "",
+    button(`${at + 1} of ${stops.length}`, "noop"),
+    next >= 0 ? btn(card, "›", "ed", stopTok(card, next)) : "",
+  ].filter(Boolean).join("");
+  return `<table><tr>${back}<td align="right"><tg-button-row>${pager}</tg-button-row></td></tr></table>`;
 }
 
 /** The stop's own fixes, one level under its screen. */
@@ -239,12 +281,13 @@ export function stopEditScreen(card: TripCard, part: number | string): TripScree
   const tok = stopTok(card, i);
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: i } : null;
   const end = p.open && card.open ? "now" : tgTime(p.end);
-  const html = head(card, map) + tripPath(card, { stop: i, leaf: "Edit" })
+  const html = head(card, map)
     + `<p>${stopLabel(p)}<br/>${tgTime(p.start)}–${end} · ${dur(minutes(p.start, p.end))}</p>`
     + table([
       [btn(card, "⏱ Times", "tt", tok, "0.0"), btn(card, "✂ Split", "sp", tok)],
       [...(prevStopIndex(card, i) >= 0 ? [btn(card, "⇄ Join with previous", "jn", tok)] : []), btn(card, "🗑 Remove", "rm", tok, undefined, "danger")],
-    ]);
+    ])
+    + tripPath(card, { stop: i, leaf: "Edit" });
   return { html, map };
 }
 
@@ -264,7 +307,7 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
   const label = `stop ${stopNo(card, hit.i).n} · ${stopLabelHtml(hit.p)}`;
   const map: TripScreen["map"] = card.has_map ? { view: "stop", part: stopIdx } : null;
   const length = minutes(a, b) + de - ds;
-  let html = head(card, map) + tripPath(card, { stop: stopIdx, leaf: "Times" })
+  let html = head(card, map)
     + `<p><b>Times · ${label}</b><br/>Start  <b>${hm(a, ds)}</b>${signed(ds)}<br/>End  <b>${hm(b, de)}</b>${signed(de)}  · ${length} min</p>`;
   if (length <= 0) html += "<p><i>The end is before the start.</i></p>";
   const pad = (which: "s" | "e") =>
@@ -278,6 +321,7 @@ export function timesScreen(card: TripCard, part: number | string, ds: number, d
   const typedT = typeToggle(card, tok, "t", hit.p.id);
   html += typedT.note;
   html += table([[...(ds || de ? (length > 0 ? [btn(card, "✓ Save", "ts", tok, `${ds}.${de}`, "success")] : []) : []), typedT.button]]);
+  html += tripPath(card, { stop: stopIdx, leaf: "Times" });
   return { html, map };
 }
 
@@ -292,13 +336,14 @@ export function splitScreen(card: TripCard, part: number | string): TripScreen {
     const m = Math.round((span * f) / 5) * 5;
     if (m > 0 && m < span && !at.includes(m)) at.push(m);
   }
-  let html = head(card, map) + tripPath(card, { stop: i, leaf: "Split" })
+  let html = head(card, map)
     + `<p><b>Split stop ${stopNo(card, i).n} · ${title(p)}</b><br/>${tgTime(p.start)}–${tgTime(p.end)}</p>`
     + "<p>Two things happened here? Where does the second begin?</p>";
   if (!at.length) html += "<p><i>Too short to split.</i></p>";
   const typedX = typeToggle(card, stopTok(card, i), "x", p.id);
   html += typedX.note;
   html += table([at.map((m) => btn(card, `at ${hm(p.start, m)}`, "sa", stopTok(card, i), String(m))), [typedX.button]]);
+  html += tripPath(card, { stop: i, leaf: "Split" });
   return { html, map };
 }
 
@@ -317,12 +362,12 @@ export function renameScreen(card: TripCard, opts: { loading?: boolean } = {}): 
   const rows = guesses.map((g, k) => [btn(card, userText(g.slice(0, 40)), `a${k}`, "trip", undefined, k === 0 && g === card.built ? "primary" : undefined)]);
   const typedR = typeToggle(card, "trip", "r");
   rows.push([typedR.button]);
-  let html = head(card, map) + tripPath(card, { leaf: "Rename" }) + typedR.note
+  let html = head(card, map) + typedR.note
     + `<p><b>Rename · ${card.name ? userText(card.name) : "Unnamed trip"}</b></p>`;
   if (card.built && card.built === card.name) html += "<p><i>Mazkir built this name from what you did. It changes as you add things, until you pick or type one.</i></p>";
   if (opts.loading) html += "<p><i>Looking for suggestions…</i></p>";
   else if (!card.suggested?.length) html += "<p><i>No suggestions right now.</i></p>";
-  return { html: html + table(rows), map };
+  return { html: html + table(rows) + tripPath(card, { leaf: "Rename" }), map };
 }
 
 /** `hasNextTrip`: a closed trip begins after this one came back (the handler
@@ -331,7 +376,7 @@ export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): 
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
   const live = card.parts.map((p, i) => ({ p, i })).filter((x) => x.p.kind === "stop" && x.p.state !== "dismissed");
   // The trip's structure only: Rename and the theme are on the card.
-  let html = head(card, map) + tripPath(card, { leaf: "Edit" })
+  let html = head(card, map)
     + `<p><b>${card.name ? userText(card.name) : "Unnamed trip"}</b> · ${tgTime(card.left)}`
     + `${card.back && !card.open ? ` <sub>${shortDur(spanMin(card.left, card.back))}</sub>` : " · still out"} · ${live.length} stops</p>`;
   if (live.length > 1) {
@@ -345,16 +390,18 @@ export function tripMenu(card: TripCard, opts: { hasNextTrip?: boolean } = {}): 
     [...(!card.open && card.back && opts.hasNextTrip ? [btn(card, "⇄ Join with next trip", "jn", "trip")] : [])],
     [btn(card, "✕ Not a trip", "no", "trip", undefined, "danger")],
   ]);
+  html += tripPath(card, { leaf: "Edit" });
   return { html, map };
 }
 
 export function notRightScreen(card: TripCard): TripScreen {
   const map: TripScreen["map"] = card.has_map ? { view: "trip" } : null;
-  const html = head(card, map) + tripPath(card, { leaf: "Not right" })
+  const html = head(card, map)
     + `<p><b>What's not right about ${card.name ? userText(card.name) : "this trip"}?</b></p>`
     + table([
       [btn(card, "The name ›", "rn", "trip"), btn(card, "It's two trips ›", "tm", "trip")],
       [btn(card, "✕ Not a trip at all", "no", "trip", undefined, "danger")],
-    ]);
+    ])
+    + tripPath(card, { leaf: "Not right" });
   return { html, map };
 }

@@ -9,12 +9,15 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from datetime import date, datetime
 from difflib import SequenceMatcher
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import frontmatter
 
 from .model import Card, CardError, name_key, parse_card
+from .task_rules import DONE_IN_INDEX_DAYS, as_date
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +46,10 @@ def _stem(key: str) -> str:
 
 
 class CardIndex:
-    def __init__(self, vault_path: Path, folder: str = "20-cards"):
+    def __init__(self, vault_path: Path, folder: str = "20-cards", timezone: str | None = None):
         self._vault = Path(vault_path)
         self._folder = folder
+        self._timezone = timezone
         self._root = self._vault / folder
         self._lock = threading.RLock()
         self._signature: tuple | None = None
@@ -147,8 +151,25 @@ class CardIndex:
         """
         return sorted({c.name for c in self._shown()})
 
+    def _today(self) -> date:
+        if self._timezone is None:
+            from src.config import settings
+
+            self._timezone = settings.vault_timezone
+        return datetime.now(ZoneInfo(self._timezone)).date()
+
     def _shown(self) -> list[Card]:
-        return [c for c in self.all() if c.status in ("active", "paused")]
+        """Active and paused cards, plus a task done within DONE_IN_INDEX_DAYS (spec §9.2)."""
+        today = self._today()
+        shown = []
+        for card in self.all():
+            if card.status in ("active", "paused"):
+                shown.append(card)
+            elif card.status == "done":
+                done = as_date(card.meta.get("done"))
+                if done is not None and 0 <= (today - done).days <= DONE_IN_INDEX_DAYS:
+                    shown.append(card)
+        return shown
 
     def mentioned_in(self, text: str) -> list[Card]:
         self.refresh()
@@ -208,6 +229,13 @@ class CardIndex:
         parts = [head, card.category]
         if card.tags:
             parts.append(" ".join(f"#{t}" for t in card.tags))
+        # The index keeps done and paused cards, so the line must say which they are:
+        # "did I send the invoice?" is answered from it (spec §9.2).
+        if card.status == "done":
+            done = as_date(card.meta.get("done"))
+            parts.append(f"done {done.isoformat()}" if done else "done")
+        elif card.status == "paused":
+            parts.append("paused")
         return " · ".join(parts)
 
     def index_lines(self) -> list[str]:

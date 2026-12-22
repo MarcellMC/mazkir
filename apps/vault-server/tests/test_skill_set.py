@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 from src.config import settings
 from src.services.agent_service import AgentService
+from src.services.cards.index import CardIndex
 from src.services.skill_registry import SkillRegistry
 
 EXPECTED = {"mazkir", "time-management", "knowledge-management", "motivation-management", "engineering"}
@@ -15,10 +16,13 @@ def _registry() -> SkillRegistry:
     return r
 
 
-def _known_tools() -> set[str]:
+def _known_tools(tmp_path: Path) -> set[str]:
+    # Production always passes a card index, which is what registers the card tools
+    # the skills name.
     agent = AgentService(
         claude=Mock(), vault=Mock(), memory=Mock(),
         calendar=Mock(), events=Mock(), media_path=Path("/tmp/mazkir-test-media"),
+        cards=CardIndex(tmp_path),
     )
     return set(agent.tools.keys())
 
@@ -56,9 +60,9 @@ def test_knowledge_management_can_read_and_save():
     assert "save_knowledge" in k.tools
 
 
-def test_skills_reference_only_known_tools_and_skills():
+def test_skills_reference_only_known_tools_and_skills(tmp_path):
     registry = _registry()
-    warnings = registry.validate(_known_tools(), {s.name for s in registry.list()})
+    warnings = registry.validate(_known_tools(tmp_path), {s.name for s in registry.list()})
     assert warnings == [], warnings
 
 

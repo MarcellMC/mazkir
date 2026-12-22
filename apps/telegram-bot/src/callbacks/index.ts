@@ -1,7 +1,7 @@
 import { Composer } from "grammy";
 import { api } from "../api/client.js";
 import { formatCalendar } from "../formatters/telegram.js";
-import { buildTasksRich, buildTaskDetailRich } from "../formatters/tasks-rich.js";
+import { taskScreenHandlers, redrawTaskList } from "./task-screens.js";
 import { buildHabitsRich, habitKey } from "../formatters/habits-rich.js";
 import { buildGoalsRich, buildGoalDetailRich } from "../formatters/goals-rich.js";
 import { markActiveSpanError } from "../tracing-utils.js";
@@ -24,6 +24,12 @@ import { config } from "../config.js";
 
 export const callbackHandlers = new Composer();
 
+// A pill that does nothing: a pager's `n of N` counter sits between its ‹ and ›
+// so the row reads as one control. One handler for every screen that draws one.
+callbackHandlers.callbackQuery("noop", async (ctx) => {
+  await ctx.answerCallbackQuery();
+});
+
 // Registered before the `day:(.+)` date handler below: that pattern would
 // otherwise swallow `day:refresh:2026-09-10` and `day:approveall:2026-09-10`
 // and try to parse the whole tail as a date.
@@ -37,6 +43,8 @@ callbackHandlers.use(tripHandlers);
 if (config.tripCard) callbackHandlers.use(tripCardHandlers);
 // ✓/✕/↶ drawn in the tree /day (`td:…`), same switch.
 if (config.tripCard) callbackHandlers.use(tripDayHandlers);
+// The /tasks screens (`tb:…`).
+callbackHandlers.use(taskScreenHandlers);
 
 // Confirmation choice buttons. The action id comes from the callback data
 // rather than module state, so a button on an older message cannot answer
@@ -94,19 +102,15 @@ callbackHandlers.callbackQuery(/^habit:(complete|ch):(.+)$/, async (ctx) => {
   }
 });
 
-// Task detail view — tapping a task in the list shows its full data
-// with a Complete button.
+// A task button on a message from before the /tasks screens: the old detail
+// view is gone, so it draws the list.
 callbackHandlers.callbackQuery(/^task:view:(.+)$/, async (ctx) => {
-  const slug = ctx.match[1]!;
   try {
-    const detail = await api.getTask(slug);
+    await redrawTaskList(ctx);
     await ctx.answerCallbackQuery();
-    await editRich(ctx, buildTaskDetailRich(detail), {
-      reply_markup: buildNavKeyboard("tasks"),
-    });
   } catch (err) {
     markActiveSpanError(err);
-    await ctx.answerCallbackQuery({ text: "❌ Failed to load task" });
+    await ctx.answerCallbackQuery({ text: "❌ Failed to load tasks" });
   }
 });
 
@@ -126,17 +130,14 @@ callbackHandlers.callbackQuery(/^goal:view:(.+)$/, async (ctx) => {
   }
 });
 
-// Task completion. `task:done:` carries a slug (from the detail view);
-// legacy `task:complete:` buttons carry a name — the server resolves both.
+// Task completion from a message older than the /tasks screens. `task:done:`
+// carries a slug, `task:complete:` a name — the server resolves both.
 callbackHandlers.callbackQuery(/^task:(?:done|complete):(.+)$/, async (ctx) => {
   const ref = ctx.match[1]!;
   try {
     await api.completeTask(ref);
     await ctx.answerCallbackQuery({ text: "✅ Task completed!" });
-    const tasks = await api.listTasks();
-    await editRich(ctx, buildTasksRich(tasks), {
-      reply_markup: buildNavKeyboard("tasks"),
-    });
+    await redrawTaskList(ctx);
   } catch (err) {
     markActiveSpanError(err);
     await ctx.answerCallbackQuery({ text: "❌ Failed to complete task" });
@@ -184,10 +185,7 @@ callbackHandlers.callbackQuery(/^nav:(.+)$/, async (ctx) => {
   try {
     switch (target) {
       case "tasks": {
-        const tasks = await api.listTasks();
-        await editRich(ctx, buildTasksRich(tasks), {
-          reply_markup: buildNavKeyboard("tasks"),
-        });
+        await redrawTaskList(ctx);
         break;
       }
       case "habits": {

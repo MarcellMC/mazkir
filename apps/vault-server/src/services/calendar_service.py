@@ -81,6 +81,20 @@ class _SerializedCredentials:
         return getattr(self._credentials, name)
 
 
+def _task_due(metadata: Dict):
+    """A task's deadline as written: `due_date`, else a task card's `due`.
+
+    YAML reads an unquoted date as a `date`; it is turned into its ISO string, which is
+    what the event builder reads (a `date` object used to fall through to "today").
+    """
+    due = metadata.get('due_date')
+    if due is None:
+        due = metadata.get('due')
+    if isinstance(due, (datetime, date_type)):
+        return due.isoformat()
+    return due
+
+
 class CalendarService:
     """Service for Google Calendar integration."""
 
@@ -388,7 +402,7 @@ class CalendarService:
         """
         metadata = task.get('metadata', task)
         name = metadata.get('name', 'Task')
-        due_date = metadata.get('due_date')
+        due_date = _task_due(metadata)
         priority = metadata.get('priority', 3)
 
         # Priority emoji
@@ -964,7 +978,7 @@ class CalendarService:
         existing_event_id = metadata.get('google_event_id')
 
         # Only sync tasks with due dates
-        if not metadata.get('due_date'):
+        if not _task_due(metadata):
             return None
 
         if existing_event_id:

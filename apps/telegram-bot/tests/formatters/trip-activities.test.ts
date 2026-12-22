@@ -130,19 +130,27 @@ describe("the card", () => {
 });
 
 describe("the stop screen", () => {
-  it("one heading line, the question, the answers, and ‹ Edit ›", () => {
+  it("what, answer, edit, navigation (owner, 2026-12-21)", () => {
     const c = card({ parts: [part(), asked("s2", "2026-01-05T22:10:00+02:00"), asked("s3", "2026-01-05T23:00:00+02:00")] });
     const h = plain(stopScreen(c, 1).html);
     expect(h).toContain("What did you do there?");
-    expect(labels(h)).toEqual(expect.arrayContaining(["Just a pause", "✎ Type it", "‹ Stop 1", "Edit ›", "Stop 3 ›"]));
-    expect(buttons(h).find((b) => b.label === "Edit ›")?.data).toBe("tc:abcdef12:3:se:s2");
+    const ls = labels(h);
+    expect(ls).toEqual(expect.arrayContaining(["Just a pause", "✎ Type it", "Edit stop ›", "‹", "2 of 3", "›"]));
+    // Edit is its own section, before the navigation; the pager comes last.
+    expect(ls.indexOf("Edit stop ›")).toBeLessThan(ls.indexOf("‹ Mon 5 Jan"));
+    expect(ls.slice(-3)).toEqual(["‹", "2 of 3", "›"]);
+    expect(buttons(h).find((b) => b.label === "Edit stop ›")?.data).toBe("tc:abcdef12:3:se:s2");
+    expect(buttons(h).find((b) => b.label === "‹")?.data).toBe("tc:abcdef12:3:ed:s1");
+    expect(buttons(h).find((b) => b.label === "›")?.data).toBe("tc:abcdef12:3:ed:s3");
+    expect(buttons(h).find((b) => b.label === "2 of 3")?.data).toBe("noop");
   });
 
   it("the first stop has no ‹, the last no ›", () => {
     const ls = labels(stopScreen(card(), 0).html);
-    expect(ls).not.toContain("‹ Stop 0");
-    expect(ls).toContain("Stop 2 ›");
-    expect(labels(stopScreen(card(), 1).html)).not.toContain("Stop 3 ›");
+    expect(ls).not.toContain("‹");
+    expect(ls).toContain("›");
+    expect(labels(stopScreen(card(), 1).html)).not.toContain("›");
+    expect(labels(stopScreen(card(), 1).html)).toContain("‹");
   });
 
   it("a stop named from your history shows ★ first and asks for ✓", () => {
@@ -164,7 +172,7 @@ describe("the stop screen", () => {
 
   it("its Edit screen holds times, split, join and remove", () => {
     const c = card({ parts: [part(), part({ id: "s2", start: "2026-01-05T22:10:00+02:00", end: "2026-01-05T22:40:00+02:00" })] });
-    expect(labels(stopEditScreen(c, 1).html)).toEqual(["Mon 5 Jan ›", "Coffee and Sauna ›", "Sauna ›", "⏱ Times", "✂ Split", "⇄ Join with previous", "🗑 Remove"]);
+    expect(labels(stopEditScreen(c, 1).html)).toEqual(["⏱ Times", "✂ Split", "⇄ Join with previous", "🗑 Remove", "‹ Mon 5 Jan", "‹ Coffee and Sauna", "‹ Sauna"]);
   });
 });
 

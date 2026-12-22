@@ -187,7 +187,7 @@ def test_index_lines_sorted_and_skip_done_retired(tmp_path):
     write_card(tmp_path, "activities/Alpha.md", activity("Alpha", status="paused"))
     write_card(tmp_path, "activities/Gone.md", activity("Gone", status="done"))
     idx = CardIndex(tmp_path)
-    assert idx.index_lines() == ["Alpha · activity", "Beta · activity", "Zed · person"]
+    assert idx.index_lines() == ["Alpha · activity · paused", "Beta · activity", "Zed · person"]
     assert idx.names() == ["Alpha", "Beta", "Zed"]       # the same set the router is shown
 
 
@@ -226,3 +226,26 @@ def test_edit_with_older_mtime_is_seen(tmp_path):
     write_card(tmp_path, "people/Tal.md", person("Tal", aliases=["טל"]))
     os.utime(path, ns=(old, old))
     assert idx.get("טל").name == "Tal"
+
+
+def test_index_line_says_done_with_its_date(tmp_path):
+    from datetime import date, timedelta
+
+    done = date.today() - timedelta(days=2)
+    write_card(tmp_path, "activities/Send the March invoice.md",
+               activity("Send the March invoice", status="done", tags=["task"], done=done))
+    write_card(tmp_path, "activities/Undated.md", activity("Undated", status="done"))
+    idx = CardIndex(tmp_path)
+    assert idx.index_line(idx.get("Send the March invoice")) == (
+        f"Send the March invoice · activity · #task · done {done.isoformat()}"
+    )
+    assert idx.index_line(idx.get("Undated")) == "Undated · activity · done"
+    assert f"Send the March invoice · activity · #task · done {done.isoformat()}" in idx.index_lines()
+
+
+def test_index_line_says_paused(tmp_path):
+    write_card(tmp_path, "activities/Guitar.md", activity("Guitar", status="paused", tags=["task"]))
+    write_card(tmp_path, "activities/Running.md", activity("Running"))
+    idx = CardIndex(tmp_path)
+    assert idx.index_line(idx.get("Guitar")) == "Guitar · activity · #task · paused"
+    assert idx.index_line(idx.get("Running")) == "Running · activity"

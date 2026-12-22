@@ -27,7 +27,6 @@ export function tripCardRich(card: TripCard, opts: { hasMap: boolean; note?: str
   if (opts.hasMap || card.has_map) {
     html += `<table><tr><td align="right"><tg-button-row>${btn(card, "⟲", "bk", "trip")}${btn(card, "◐", "th", "trip")}</tg-button-row></td></tr></table>`;
   }
-  html += tripPath(card);
   html += `<p><b>${name}</b>&nbsp;&nbsp;${tgTime(card.left, "wD")}<br/>${facts.join(" · ")}</p>`;
   const typed = typeToggle(card, "trip", "c");
   // An unnamed trip asks, and its guesses sit right here: one tap names it (review 2.1).
@@ -58,5 +57,6 @@ export function tripCardRich(card: TripCard, opts: { hasMap: boolean; note?: str
   for (const row of [row1, row2].filter((r) => r.some(Boolean))) {
     html += `<table><tr><td align="right"><tg-button-row>${row.filter(Boolean).join("")}</tg-button-row></td></tr></table>`;
   }
-  return html;
+  // The breadcrumbs last, at the bottom (owner, 2026-12-21); the map stays on top.
+  return html + tripPath(card);
 }

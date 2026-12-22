@@ -211,8 +211,10 @@ class CardStore:
         unset: list[str] | None = None,
         append_body: str | None = None,
         history: str | None = None,
+        body: str | None = None,
         today: date,
     ) -> Card:
+        """`body` replaces the card's body before `append_body` and `history` apply."""
         with self._lock:
             card = self._resolve(name)
             set_fields = dict(set_fields or {})
@@ -224,7 +226,8 @@ class CardStore:
             set_fields = self._normalised(set_fields)
 
             data = self._vault.read_file(card.path)
-            meta, body = dict(data["metadata"]), data["content"]
+            meta = dict(data["metadata"])
+            body = data["content"] if body is None else body
 
             if "aliases" in set_fields:
                 had = {name_key(a) for a in (meta.get("aliases") or [])}

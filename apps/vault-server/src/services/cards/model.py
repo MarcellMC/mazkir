@@ -27,7 +27,9 @@ HABIT_FIELDS: frozenset[str] = frozenset({
     "frequency", "daily_target", "streak", "longest_streak", "last_completed",
     "tokens_per_completion", "scheduled_at", "google_event_id",
 })
-TASK_FIELDS: frozenset[str] = frozenset({"due", "priority", "done", "repeat", "heads_up"})
+TASK_FIELDS: frozenset[str] = frozenset(
+    {"due", "priority", "done", "repeat", "heads_up", "tokens_on_completion"}
+)
 
 ACTIVITY_FIELDS: frozenset[str] = frozenset(
     {"place", "with", "usually", "state"} | HABIT_FIELDS | TASK_FIELDS

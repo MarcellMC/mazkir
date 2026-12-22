@@ -24,6 +24,22 @@ class VaultService:
         if not agents_md.exists():
             raise FileNotFoundError("AGENTS.md not found in vault")
 
+        # With a TaskBook attached, tasks are cards and 40-tasks/active/ is never read or written.
+        self.task_book = None
+
+    def attach_task_book(self, book) -> None:
+        """Hold tasks as cards from now on (memory cards step 4, spec §9)."""
+        self.task_book = book
+
+    def _today(self):
+        return datetime.now(self.tz).date()
+
+    def _task_card_at(self, task_path: str):
+        card = self.task_book.at_path(task_path)
+        if card is None:
+            raise FileNotFoundError(f"No task card at {task_path}")
+        return card
+
     def read_file(self, relative_path: str) -> Dict:
         """Read a markdown file and parse frontmatter
 
@@ -332,6 +348,8 @@ class VaultService:
 
     def list_active_tasks(self) -> List[Dict]:
         """Get all active tasks"""
+        if self.task_book is not None:
+            return self.task_book.list_active()
         task_files = self.list_files("40-tasks/active")
         tasks = []
 
@@ -531,6 +549,12 @@ class VaultService:
         Returns:
             Dict with created task data and path
         """
+        if self.task_book is not None:
+            return self._create_task_card(
+                name, priority, due_date, category, tokens_on_completion,
+                scheduled_at=scheduled_at, duration_minutes=duration_minutes,
+                due_soft=due_soft, description=description, created=created,
+            )
         today = datetime.now(self.tz).strftime('%Y-%m-%d')
 
         # Load and process template
@@ -585,6 +609,39 @@ class VaultService:
             'metadata': metadata,
             'content': processed['content']
         }
+
+    def _create_task_card(
+        self, name, priority, due_date, category, tokens_on_completion, *,
+        scheduled_at, duration_minutes, due_soft, description, created=None,
+    ) -> Dict:
+        """`create_task` on cards: `category` becomes a tag and `due_date` the card's `due`.
+
+        `created` is stamped by the card store from the day it is given, so a
+        promoted todo keeps the day it was first seen. A planned time is a block in the
+        ledger, never a field on the task, so the planning fields are refused.
+        """
+        from src.services.cards.store import CardWriteError
+        from src.services.cards.task_rules import as_date
+        from src.services.tool_response import ErrorCode
+
+        planning = [f for f, v in (("scheduled_at", scheduled_at), ("duration_minutes", duration_minutes),
+                                   ("due_soft", due_soft)) if v is not None]
+        if planning:
+            raise CardWriteError(
+                ErrorCode.SCHEMA_INVALID,
+                f"{', '.join(planning)} is not a task field: a planned time is a block, "
+                "made with create_event with `card` set to the task.",
+            )
+        card = self.task_book.create(
+            name,
+            priority=priority,
+            due=due_date or None,
+            tags=[category] if category else (),
+            tokens_on_completion=tokens_on_completion,
+            body=description.strip() if description else "",
+            today=as_date(created) or self._today(),
+        )
+        return self.task_book.legacy(card)
 
     def create_habit(
         self,
@@ -787,6 +844,17 @@ class VaultService:
         Returns:
             Dict with completion info
         """
+        if self.task_book is not None:
+            if not award_tokens:
+                raise ValueError("A task card always pays its tokens on completion.")
+            card = self._task_card_at(task_path)
+            done = self.task_book.complete(card.name, today=self._today())
+            return {
+                'task_name': done['name'],
+                'tokens_earned': done['tokens_earned'],
+                'archive_path': card.path,
+            }
+
         # Read task
         task = self.read_file(task_path)
         metadata = task['metadata']
@@ -833,6 +901,10 @@ class VaultService:
         Returns:
             Task dict if found, None otherwise
         """
+        if self.task_book is not None:
+            card = self.task_book.find(name)
+            if card is not None and card.status == "active":
+                return self.task_book.legacy(card)
         tasks = self.list_active_tasks()
         name_lower = name.lower()
 
@@ -871,6 +943,11 @@ class VaultService:
 
     def archive_task(self, task_path: str) -> Dict:
         """Move a task to archive without awarding tokens."""
+        if self.task_book is not None:
+            card = self._task_card_at(task_path)
+            self.task_book.decide(card.name, "drop", today=self._today())
+            return {"task_name": card.name, "archive_path": card.path}
+
         task = self.read_file(task_path)
         metadata = task["metadata"]
         task_name = metadata.get("name", "Task")
@@ -928,6 +1005,8 @@ class VaultService:
         Returns:
             List of task dicts needing calendar sync
         """
+        if self.task_book is not None:
+            return self.task_book.needs_sync()
         tasks = self.list_active_tasks()
         return [
             t for t in tasks
@@ -941,4 +1020,7 @@ class VaultService:
             file_path: Path to file (relative to vault)
             event_id: Google Calendar event ID
         """
+        if self.task_book is not None and file_path.startswith("20-cards/"):
+            self.task_book.set_google_event_id(file_path, event_id, today=self._today())
+            return
         self.update_file(file_path, {'google_event_id': event_id})

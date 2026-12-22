@@ -225,7 +225,7 @@ describe("trip messages drawn as the trip card's screens, with the map", () => {
     expect(api.tripCard).toHaveBeenCalledWith("1a2b3c4d");
     expect(richMocks.sendRichWithPhoto).toHaveBeenCalledOnce();
     expect(sentHtml()).toContain("What did you do there?");
-    expect(plain(sentHtml())).toContain("Errand run ›");                       // the breadcrumbs
+    expect(plain(sentHtml())).toContain("‹ Errand run");                       // the breadcrumbs
     expect(api.tripMap).toHaveBeenCalledWith("1a2b3c4d", "stop", "s2", "light");
     expect(richMocks.sendRich).not.toHaveBeenCalled();
     expect(api.ackLocationOutbox).toHaveBeenCalledWith("n1");

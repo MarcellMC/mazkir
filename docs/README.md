@@ -33,7 +33,7 @@ and the repo `CLAUDE.md` overrides that, so a file appearing under
 - [`sandbox.md`](sandbox.md) — the UI sandbox: try bot changes on a copy of the data, with a test bot and no Google
 - [`specs/2026-12-07-trip-card-sandbox-design.md`](specs/2026-12-07-trip-card-sandbox-design.md) — trip card, map images and a UI sandbox (plan: [`plans/2026-12-07-trip-card-sandbox.md`](plans/2026-12-07-trip-card-sandbox.md))
 - [`specs/2026-12-10-trip-messages-map-design.md`](specs/2026-12-10-trip-messages-map-design.md) — the stop question and the home message as card screens with maps, breadcrumbs, parked fixes (plan: [`plans/2026-12-10-trip-messages-map.md`](plans/2026-12-10-trip-messages-map.md))
-- [`specs/2026-12-16-memory-cards-design.md`](specs/2026-12-16-memory-cards-design.md) — memory cards: one card per person, place, group or activity in `20-cards/`; habits and tasks as labels; built in four steps (step 1 plan: [`plans/2026-12-16-memory-cards-step1.md`](plans/2026-12-16-memory-cards-step1.md))
+- [`specs/2026-12-16-memory-cards-design.md`](specs/2026-12-16-memory-cards-design.md) — memory cards: one card per person, place, group or activity in `20-cards/`; habits and tasks as labels; built in four steps (plans: [`step 1`](plans/2026-12-16-memory-cards-step1.md), [`step 4`](plans/2026-12-16-memory-cards-step4.md))
 - [`research/jev-message-routing/report.md`](research/jev-message-routing/report.md) — whether TypeSafe AI's Jev fits Mazkir's message router
 - [`research/cross-midnight/report.md`](research/cross-midnight/report.md) — how apps and agents handle things that cross midnight, and an audit of Mazkir's own day rules
 

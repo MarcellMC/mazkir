@@ -234,7 +234,7 @@ state:
   refs: {request: "<number>"}
 ```
 
-`follow_up` surfaces the card on that day (morning view, `/day`). `waiting_on` feeds a "waiting on
+`follow_up` puts the card under *Coming up* in `/tasks` from that day (§9.6). `waiting_on` feeds a "waiting on
 others" list. A message mentioning the card lets the agent move the stage, and the owner's words
 count as confirmation. Waiting is a field, never a status.
 
@@ -272,13 +272,13 @@ carry it.
 A context trigger (§11) also surfaces linked open todos. For example, a todo linking a friend's
 card comes up with a plan or trip to that friend's place.
 
-**Stale tasks:** active and past due, or untouched for 30 days with no due date. Mazkir asks: done,
-new date, pause or drop.
+**Stale tasks:** active and past due, or untouched for 30 days with no due date. They are listed
+under *Needs a decision* in `/tasks` (§9.6), with done, new date, pause and drop.
 
 ### 9.3 Deadlines
 
 The card stores one date, `due`. The heads-up is a rule in code: a few days before `due`, earlier
-for higher priority, shown in `/tasks` and the morning view. `heads_up: 7d` on a card overrides
+for higher priority, shown under *Coming up* in `/tasks` (§9.6). `heads_up: 7d` on a card overrides
 the lead. Because warnings are derived, the rule can grow later without touching any card, for
 example to the owner's earlier "blackline / redline / orangeline" idea, or to a "start by" date
 from remaining work and free time.
@@ -292,13 +292,50 @@ A chore that comes back is **one task card with `repeat:`**, for example
 - It never reaches `done`; it ends only when paused or retired.
 - `/tasks` shows it from its heads-up onwards, and lists it under *Repeating* before that.
 - A missed cycle waits: when `due` passes undone, it stays overdue and Mazkir asks (done, skip this
-  cycle, new date). It never moves on by itself.
+  cycle, new date) under *Needs a decision*. It never moves on by itself.
 
 ### 9.5 Completions and time
 
 The ledger answers "where did the time go"; `## Completion Log` answers "did it count". These are
 different facts (a bare tick has no block, and a block may tick nothing), so both stay. The log
 stays in the vault, which is versioned.
+
+### 9.6 Where tasks surface: only when the owner looks (decided 2026-12-20, designed 2026-12-21)
+
+Mazkir does not message the owner first about tasks. Everything shows when the owner opens `/tasks`.
+Scheduled notifications (a daily message) belong to a future time-awareness spec. The screens were
+settled with the owner in the sandbox, over ten rounds of a prototype. The full anatomy, routes and
+callback scheme are in `docs/plans/notes/2026-12-21-tasks-ui-spike.md`.
+
+- **The list** has five sections, in this order: *Coming up* (inside the heads-up window, or a
+  `state.follow_up` that has arrived), *Needs a decision* (overdue, then idle 30+ days), *Everything
+  else* (by priority), *Done today*, and *Dropped* (today's drops).
+  - **A row** is a `○` bullet in its own cell, then the name with a small second line aligned under
+    it (`22 Dec · tomorrow`, `19 Nov · 32 days overdue`, `idle 78 days`, plus priority in words when
+    it isn't normal: top, high, low, someday), then `[✓] [✕] [ › ]`.
+  - **Done rows** show `●`; **dropped rows** show a struck name and `[↶]` to bring the task back.
+  - **After ✓ or ✕**, one line at the top offers `[↶ Undo]`. ✕ drops (status `retired`), it never
+    deletes.
+- **The task screen**, top to bottom:
+  - the title, then one small line (`◷`/`○`/`▲` · due · relative · priority);
+  - at most two state rows, *Waiting on* and *Next*;
+  - the first lines of the notes as rich text, with links taken out;
+  - **Links**: one button per linked note;
+  - a gap, then `[✓ Done] [✕ Delete]`, centred;
+  - one navigation row: `[‹ Tasks]` on the left, `[‹] [n of N] [›]` on the right.
+- **A linked note** opens in the same message as rich text. Its own leading heading is the title,
+  shown once, and the back steps `[‹ Tasks] [‹ <task>]` sit at the bottom.
+- **Navigation in every menu** (the task screens, the trip and stop screens, `/day`'s block edit):
+  - the back steps sit at the bottom as `‹ <label>` pills, on one left-aligned line, with no
+    current-location label;
+  - a previous/next pager `[‹] [n of N] [›]` sits on the same row, at the right;
+  - actions are centred and kept apart from navigation;
+  - on the stop screen, *Edit stop* is an action, not navigation, and a thin rule sets the
+    navigation row apart.
+- **Symbols** are text symbols that shrink with small text: `◷` coming up, `○` idle or pending, `▲`
+  overdue, `●` done. Never emoji: Android draws emoji, including `⚠`, at full size inside small text.
+- **A new date, pause or skip** is a conversation with the agent (`update_task`, `complete_task`),
+  not a button.
 
 ## 10. Build order (approach B)
 

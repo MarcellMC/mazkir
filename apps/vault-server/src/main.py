@@ -15,6 +15,7 @@ from src.services.claude_service import ClaudeService
 from src.services.calendar_service import CalendarService
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore
+from src.services.cards.taskbook import TaskBook, warn_legacy_task_files
 from src.services.memory_service import MemoryService
 from src.services.agent_service import AgentService
 from src.services.skill_registry import SkillRegistry
@@ -127,6 +128,9 @@ async def lifespan(app: FastAPI):
     cards = CardIndex(settings.vault_path)
     card_store = CardStore(vault, cards)
     logger.info("Card index initialized: %d card(s)", len(cards.all(include_retired=True)))
+    # Tasks are activity cards tagged `task` (spec §9); the vault's task methods go through the book.
+    vault.attach_task_book(TaskBook(vault, cards, card_store, settings.vault_timezone))
+    warn_legacy_task_files(settings.vault_path)
 
     if settings.enable_calendar_sync:
         calendar_include = [c.strip() for c in settings.google_calendar_include.split(",") if c.strip()] or None

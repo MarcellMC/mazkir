@@ -38,6 +38,8 @@ from src.services.tool_handlers.coding_handoff import (
 from src.services.conversation_text import conversation_log_text
 from src.services.location import turn_receipts
 from src.services.tool_response import ErrorCode, err, ok
+from src.services.cards.store import CardWriteError
+from src.services.cards.taskbook import NotATask, TaskBook, due_of, priority_of
 from src.services.vault_service import VaultService
 
 logger = logging.getLogger(__name__)
@@ -99,7 +101,7 @@ def _register_destructive_previews() -> None:
         return f"Would delete task: **{params.get('task_name', '?')}**"
 
     def _preview_archive_task(params: dict, ctx: Any) -> str:
-        return f"Would archive task: **{params.get('task_name', '?')}**"
+        return f"Would drop task: **{params.get('task_name', '?')}** (it stays readable, not done)"
 
     def _preview_delete_habit(params: dict, ctx: Any) -> str:
         return f"Would delete habit: **{params.get('habit_name', '?')}**"
@@ -354,7 +356,12 @@ class AgentService:
             "list_tasks": {
                 "schema": {
                     "name": "list_tasks",
-                    "description": "List all active tasks sorted by priority and due date.",
+                    "description": (
+                        "List active tasks: today's note todos (daily_pending, daily_done_today), "
+                        "tasks by priority, overdue, and the board's coming_up (a deadline within "
+                        "its heads-up, or a follow-up due) and needs_decision (past due, a missed "
+                        "repeat, or no deadline and untouched for a month)."
+                    ),
                     "input_schema": {"type": "object", "properties": {}, "required": []},
                 },
                 "handler": self._tool_list_tasks,
@@ -691,7 +698,9 @@ class AgentService:
                         "Marks originals as moved (strikethrough) and copies them to the "
                         "target day with a `moved from [[<first_original>#Tasks]]` "
                         "annotation. Defaults: from_date = yesterday, to_date = today. "
-                        "Idempotent — skips items already rolled over."
+                        "Idempotent — skips items already rolled over. "
+                        "If `promote_candidates` is not empty, offer to make each of "
+                        "them a task (promote_daily_task); a todo that keeps rolling over is a task."
                     ),
                     "input_schema": {
                         "type": "object",
@@ -713,11 +722,11 @@ class AgentService:
                 "schema": {
                     "name": "promote_daily_task",
                     "description": (
-                        "Convert a daily-tier checkbox task into a file-tier task in "
-                        "40-tasks/active/. Walks the `moved from [[...]]` chain to find "
-                        "the original creation date and uses it for the new file's "
-                        "`created` field. Replaces the daily line with a wikilink "
-                        "[[<slug>]] to the new file."
+                        "Convert a daily-tier checkbox todo into a task card in "
+                        "20-cards/activities/. Walks the `moved from [[...]]` chain to find "
+                        "the day the todo was first seen and uses it as the card's "
+                        "`created`. Replaces the daily line with a link [[<Card name>]] "
+                        "to the card, keeping its annotation. Returns the card's name and path."
                     ),
                     "input_schema": {
                         "type": "object",
@@ -809,18 +818,23 @@ class AgentService:
             "create_task": {
                 "schema": {
                     "name": "create_task",
-                    "description": "Create a new task in the vault.",
+                    "description": (
+                        "Create a new task (a card tagged task). "
+                        "`due` is a deadline, never the day you plan to do it: for that, "
+                        "create_event with `card` set to this task."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string", "description": "Task name"},
-                            "description": {"type": "string", "description": "Details accompanying the task (steps, context, links). Saved into the task note's ## Description section — use this instead of a separate knowledge note."},
+                            "description": {"type": "string", "description": "Details accompanying the task (steps, context, links). Saved into the task's body — use this instead of a separate knowledge note."},
                             "priority": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Priority 1-5. 5=highest/most urgent, 1=lowest. Default 3."},
-                            "due_date": {"type": "string", "description": "Due date YYYY-MM-DD (optional)"},
-                            "category": {"type": "string", "description": "Category (default 'personal')"},
-                            "scheduled_at": {"type": ["string", "null"], "description": "ISO datetime (e.g. 2026-06-05T14:00)"},
-                            "duration_minutes": {"type": ["integer", "null"]},
-                            "due_soft": {"type": ["string", "null"], "description": "Soft deadline YYYY-MM-DD"},
+                            "due": {"type": "string", "description": "Deadline YYYY-MM-DD (optional). Required with `repeat`: the first occurrence."},
+                            "due_date": {"type": "string", "description": "Alias of `due`."},
+                            "repeat": {"type": "string", "description": "How it recurs: daily, weekly, 'weekly, <weekday>', monthly, 'monthly, last working day' or yearly (counted from `due`). A repeating task is never finished: completing it moves `due` to the next occurrence."},
+                            "heads_up": {"type": "string", "description": "How long before `due` it starts showing as coming up, e.g. '3d', '2w' (default from priority)."},
+                            "belongs_to": {"type": "string", "description": "Name of the card (a project or larger activity) this task is part of."},
+                            "category": {"type": "string", "description": "Category tag (default 'personal')"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
                         },
@@ -911,20 +925,25 @@ class AgentService:
                     "name": "update_task",
                     "description": (
                         "Update fields on an existing task. Specify the task by fuzzy "
-                        "`name` match. Provide only the fields you want to change. "
-                        "`append_note` adds free-text to the task body with a timestamp."
+                        "`name` match. Provide only the fields you want to change; null "
+                        "removes `due`, `repeat`, `heads_up` or `belongs_to`. Each change is "
+                        "logged in the task's ## History. `append_note` adds free text to the "
+                        "task body. `due` is a deadline, never the day you plan to do it: for "
+                        "that, create_event with `card` set to this task. To finish a task use "
+                        "complete_task; to drop it, archive_task."
                     ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string", "description": "Task name (fuzzy match)"},
                             "priority": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Priority 1-5. 5=highest/most urgent, 1=lowest. 'min/lowest priority' means 1; 'top/highest priority' means 5."},
-                            "status": {"type": "string", "enum": ["active", "blocked", "done", "archived"]},
+                            "status": {"type": "string", "enum": ["active", "paused"], "description": "paused sets a task aside; active resumes it, or reopens a done or dropped task (a repeating one also needs a `due`)."},
                             "category": {"type": "string"},
-                            "scheduled_at": {"type": ["string", "null"], "description": "ISO datetime"},
-                            "duration_minutes": {"type": ["integer", "null"]},
-                            "due_date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
-                            "due_soft": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
+                            "due": {"type": ["string", "null"], "description": "Deadline YYYY-MM-DD"},
+                            "due_date": {"type": ["string", "null"], "description": "Alias of `due`."},
+                            "repeat": {"type": ["string", "null"], "description": "daily, weekly, 'weekly, <weekday>', monthly, 'monthly, last working day' or yearly."},
+                            "heads_up": {"type": ["string", "null"], "description": "e.g. '3d', '2w'"},
+                            "belongs_to": {"type": ["string", "null"], "description": "Name of the card this task is part of."},
                             "append_note": {"type": "string"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
@@ -1077,7 +1096,11 @@ class AgentService:
             "complete_task": {
                 "schema": {
                     "name": "complete_task",
-                    "description": "Mark a task as completed. Awards tokens and archives it.",
+                    "description": (
+                        "Mark a task as completed and award its tokens. A repeating task is "
+                        "never finished: it moves to its next due date, returned as "
+                        "`repeating: true` and `next_due`."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -1134,7 +1157,7 @@ class AgentService:
             "archive_task": {
                 "schema": {
                     "name": "archive_task",
-                    "description": "Archive a task without completing it. No tokens awarded. Use for abandoned or deferred tasks.",
+                    "description": "Drop a task (status retired); it stays readable, not done.",
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -3060,11 +3083,46 @@ class AgentService:
 
     # ── Tool Handlers ────────────────────────────────────────────
 
+    # ── Tasks (cards when the vault has a TaskBook, else 40-tasks/ files) ──
+
+    @property
+    def _task_book(self) -> TaskBook | None:
+        """The vault's TaskBook when tasks are cards; None for the legacy task files."""
+        book = getattr(self.vault, "task_book", None)
+        return book if isinstance(book, TaskBook) else None
+
+    def _task_card(self, query: str):
+        """`(card, None)` for the task `query` names; else `(None, error result)`.
+
+        `TaskBook.lookup` first: an exact name, alias or file name in any status
+        (so a done task can be reopened), then a unique prefix among open tasks.
+        A query that exactly names a card that is not a task, or several tasks,
+        stops there. Only when nothing matched, the resolver's fuzzy match over
+        active tasks ("passport" finds "Renew passport").
+        """
+        from src.services.resolver import resolve_item
+
+        book = self._task_book
+        try:
+            return book.lookup(query), None
+        except CardWriteError as e:
+            if isinstance(e, NotATask) or e.code != ErrorCode.PATH_NOT_FOUND:
+                return None, err(e.code, e.message)
+        resolved = resolve_item("task", query, self.vault)
+        if not resolved["ok"]:
+            return None, resolved
+        card = book.at_path(resolved["data"]["path"])
+        if card is None:
+            return None, err(ErrorCode.PATH_NOT_FOUND, f"No task named {query!r}.")
+        return card, None
+
     def _tool_list_tasks(self, params: dict) -> dict:
         import datetime as dt
         from src.services.daily_tasks import parse_tasks_section
 
-        today = dt.date.today().isoformat()
+        book = self._task_book
+        today_date = self._card_today() if book is not None else dt.date.today()
+        today = today_date.isoformat()
 
         # Daily-tier
         try:
@@ -3103,9 +3161,12 @@ class AgentService:
                 "name": meta.get("name", ""),
                 "priority": prio,
                 "due_date": meta.get("due_date"),
-                "scheduled_at": meta.get("scheduled_at"),
                 "status": meta.get("status"),
             }
+            if book is None:
+                entry["scheduled_at"] = meta.get("scheduled_at")
+            elif meta.get("repeat"):
+                entry["repeat"] = meta["repeat"]
             by_priority.setdefault(prio, []).append(entry)
             if (
                 meta.get("due_date")
@@ -3125,12 +3186,17 @@ class AgentService:
                 entry["n"] = n
                 n += 1
 
-        return ok({
+        data = {
             "daily_pending": daily_pending,
             "daily_done_today": daily_done_today,
             "file_tier_by_priority": by_priority,
             "overdue": overdue,
-        }, items=[])
+        }
+        if book is not None:
+            board = book.board(today=today_date)
+            data["coming_up"] = board["coming_up"]
+            data["needs_decision"] = board["needs_decision"]
+        return ok(data, items=[])
 
     def _tool_list_habits(self, params: dict) -> dict:
         import datetime as dt
@@ -3263,14 +3329,44 @@ class AgentService:
         return ok({"related": results})
 
     def _tool_create_task(self, params: dict) -> dict:
+        planning = [f for f in ("scheduled_at", "duration_minutes", "due_soft") if params.get(f) is not None]
+        if planning:
+            return err(
+                ErrorCode.SCHEMA_INVALID,
+                f"{', '.join(planning)} is not a task field: a planned time is a block, made with "
+                "create_event with `card` set to the task. `due` is only a deadline.",
+            )
+        due = params.get("due") or params.get("due_date") or None
+        book = self._task_book
+        if book is not None:
+            try:
+                card = book.create(
+                    params["name"],
+                    priority=params.get("priority", 3),
+                    due=due,
+                    tags=[params.get("category") or "personal"],
+                    belongs_to=params.get("belongs_to") or None,
+                    repeat=params.get("repeat") or None,
+                    heads_up=params.get("heads_up") or None,
+                    body=(params.get("description") or "").strip(),
+                    today=self._card_today(),
+                )
+            except CardWriteError as e:
+                return err(e.code, e.message)
+            data = {"created": card.name, "path": card.path, "priority": priority_of(card),
+                    "due": due_of(card).isoformat() if due_of(card) else None}
+            if card.meta.get("repeat"):
+                data["repeat"] = card.meta["repeat"]
+            return ok(data, items=[card.path])
+
+        card_only = [f for f in ("repeat", "heads_up", "belongs_to") if params.get(f)]
+        if card_only:
+            return err(ErrorCode.SCHEMA_INVALID, f"{', '.join(card_only)} needs tasks held as cards.")
         result = self.vault.create_task(
             name=params["name"],
             priority=params.get("priority", 3),
-            due_date=params.get("due_date"),
+            due_date=due,
             category=params.get("category", "personal"),
-            scheduled_at=params.get("scheduled_at"),
-            duration_minutes=params.get("duration_minutes"),
-            due_soft=params.get("due_soft"),
             description=params.get("description"),
         )
         return ok(
@@ -3316,8 +3412,31 @@ class AgentService:
         )
 
     def _tool_update_task(self, params: dict) -> dict:
+        book = self._task_book
+        if book is None:
+            return self._update_task_file(params)
+        card, error = self._task_card(params["name"])
+        if error is not None:
+            return error
+        changes = {
+            k: params[k]
+            for k in ("priority", "status", "category", "due", "repeat", "heads_up", "belongs_to")
+            if k in params
+        }
+        if "due_date" in params and "due" not in params:
+            changes["due"] = params["due_date"]  # the old name, written as `due`
+        try:
+            result = book.update(card.name, changes, note=params.get("append_note"), today=self._card_today())
+        except CardWriteError as e:
+            return err(e.code, e.message)
+        return ok(result, items=[result["path"]])
+
+    def _update_task_file(self, params: dict) -> dict:
+        """update_task on a legacy 40-tasks/ file (no TaskBook attached)."""
         from src.services.resolver import resolve_item
 
+        if "due" in params and "due_date" not in params:
+            params = {**params, "due_date": params["due"]}
         resolved = resolve_item("task", params["name"], self.vault)
         if not resolved["ok"]:
             return resolved
@@ -3545,6 +3664,17 @@ class AgentService:
     def _tool_delete_task(self, params: dict) -> dict:
         from src.services.resolver import resolve_item
 
+        book = self._task_book
+        if book is not None:
+            card, error = self._task_card(params["task_name"])
+            if error is not None:
+                return error
+            try:
+                path = book.delete(card.name)
+            except CardWriteError as e:
+                return err(e.code, e.message)
+            return ok({"deleted": card.name}, items=[path])
+
         resolved = resolve_item("task", params["task_name"], self.vault)
         if not resolved["ok"]:
             return resolved
@@ -3556,6 +3686,20 @@ class AgentService:
 
     def _tool_archive_task(self, params: dict) -> dict:
         from src.services.resolver import resolve_item
+
+        book = self._task_book
+        if book is not None:
+            card, error = self._task_card(params["task_name"])
+            if error is not None:
+                return error
+            if card.status == "retired":
+                return err(ErrorCode.ALREADY_DONE, f"Task {card.name!r} is already dropped.",
+                           details={"path": card.path})
+            try:
+                book.decide(card.name, "drop", today=self._card_today())
+            except CardWriteError as e:
+                return err(e.code, e.message)
+            return ok({"task": card.name, "status": "retired", "path": card.path}, items=[card.path])
 
         resolved = resolve_item("task", params["task_name"], self.vault)
         if not resolved["ok"]:
@@ -4702,6 +4846,23 @@ class AgentService:
     def _tool_complete_task(self, params: dict) -> dict:
         from src.services.resolver import resolve_item
 
+        # Google is updated by the sync_to_calendar post-hook: a one-off task's
+        # event is marked done, a repeating task's moves to its next due date.
+        book = self._task_book
+        if book is not None:
+            card, error = self._task_card(params["task_name"])
+            if error is not None:
+                return error
+            try:
+                done = book.complete(card.name, today=self._card_today())
+            except CardWriteError as e:
+                return err(e.code, e.message, details={"path": card.path})
+            data = {"task": done["name"], "tokens_earned": done["tokens_earned"], "path": done["path"]}
+            if done["repeating"]:
+                data["repeating"] = True
+                data["next_due"] = done["next_due"]
+            return ok(data, items=[done["path"]])
+
         resolved = resolve_item("task", params["task_name"], self.vault)
         if not resolved["ok"]:
             return resolved
@@ -4720,12 +4881,6 @@ class AgentService:
         name = result["task_name"]
         tokens = result["tokens_earned"]
         archive_path = result["archive_path"]
-
-        if self.calendar and task["metadata"].get("google_event_id"):
-            try:
-                self.calendar.mark_event_complete(task["metadata"]["google_event_id"])
-            except Exception as e:
-                logger.warning(f"Calendar update failed: {e}")
 
         return ok(
             {

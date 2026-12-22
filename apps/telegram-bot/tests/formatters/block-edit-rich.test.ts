@@ -56,12 +56,17 @@ describe("save and back", () => {
     expect(html).toContain('data="adjsave:2026-09-10:e1:-15:30"');
   });
 
-  it("starts with its breadcrumbs, day / block, and has no ← back button", () => {
-    const html = plain(buildBlockEditRich(block, "2026-09-10", 0, 0).html!);
-    const first = html.slice(0, html.indexOf("</table>"));
-    expect(first).toContain('<tg-button type="callback_data" data="day:2026-09-10">Thu 10 Sep ›</tg-button>');
-    expect(first).toContain("<b>Standup</b>");
-    expect(html).not.toContain("← back");
+  it("block edit view ends with its back row", () => {
+    // The way back is the last thing on the screen (owner, 2026-12-21): one
+    // left-aligned row, `‹ Thu 10 Sep`, and no bold "you are here" step.
+    for (const confirm of [false, true]) {
+      const html = plain(buildBlockEditRich(block, "2026-09-10", 0, 0, confirm).html!);
+      expect(html.endsWith(
+        '<table><tr><td><tg-button-row><tg-button type="callback_data" data="day:2026-09-10">‹ Thu 10 Sep</tg-button></tg-button-row></td></tr></table>',
+      )).toBe(true);
+      expect(html).not.toContain("← back");
+    }
+    expect(plain(buildBlockEditRich(block, "2026-09-10", 0, 0).html!)).not.toContain("<b>Standup</b>");
   });
 
   it("goes back to the day it came from", () => {

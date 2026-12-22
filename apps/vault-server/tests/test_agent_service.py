@@ -1735,22 +1735,20 @@ def test_search_knowledge_returns_normalized_ok_shape(mock_services):
     assert "results" in result["data"]
 
 
-def test_create_task_tool_schema_exposes_scheduling_fields(mock_services):
+def test_create_task_tool_schema_has_no_planning_fields(mock_services):
+    """A planned time is a block (create_event with `card`), never a field on the task."""
     claude, vault, memory, calendar, events = mock_services
     agent = AgentService(claude=claude, vault=vault, memory=memory, calendar=calendar, events=events)
     props = agent.tools["create_task"]["schema"]["input_schema"]["properties"]
-    assert "scheduled_at" in props
-    assert "duration_minutes" in props
-    assert "due_soft" in props
+    assert "scheduled_at" not in props
+    assert "duration_minutes" not in props
+    assert "due_soft" not in props
+    assert {"due", "due_date", "repeat", "heads_up", "belongs_to"} <= props.keys()
 
 
-def test_create_task_handler_passes_scheduling_fields_through(mock_services):
+def test_create_task_handler_refuses_planning_fields(mock_services):
     claude, vault, memory, calendar, events = mock_services
     agent = AgentService(claude=claude, vault=vault, memory=memory, calendar=calendar, events=events)
-    agent.vault.create_task.return_value = {
-        "path": "40-tasks/active/x.md",
-        "metadata": {"name": "X", "scheduled_at": "2026-06-05T14:00"},
-    }
     result = agent._tool_create_task({
         "name": "X",
         "priority": 3,
@@ -1758,11 +1756,19 @@ def test_create_task_handler_passes_scheduling_fields_through(mock_services):
         "duration_minutes": 60,
         "due_soft": "2026-06-08",
     })
+    assert result["ok"] is False
+    assert result["error"]["code"] == "SCHEMA_INVALID"
+    assert "create_event" in result["error"]["message"]
+    agent.vault.create_task.assert_not_called()
+
+
+def test_create_task_without_cards_passes_due_as_due_date(mock_services):
+    claude, vault, memory, calendar, events = mock_services
+    agent = AgentService(claude=claude, vault=vault, memory=memory, calendar=calendar, events=events)
+    agent.vault.create_task.return_value = {"path": "40-tasks/active/x.md", "metadata": {"name": "X"}}
+    result = agent._tool_create_task({"name": "X", "due": "2026-06-08"})
     assert result["ok"] is True
-    kwargs = agent.vault.create_task.call_args.kwargs
-    assert kwargs.get("scheduled_at") == "2026-06-05T14:00"
-    assert kwargs.get("duration_minutes") == 60
-    assert kwargs.get("due_soft") == "2026-06-08"
+    assert agent.vault.create_task.call_args.kwargs["due_date"] == "2026-06-08"
 
 
 def test_create_task_tool_schema_exposes_description(mock_services):
