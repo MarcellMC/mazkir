@@ -14,8 +14,17 @@ Nothing is lost:
     the entry keeps its names in places.json untouched until you resolve it (--rename, or edit);
   * an entry with no name at all is reported (`skip (no name)`) and left as it is;
   * --rename "Old=New" names the card New and keeps Old as an alias only if Old is free;
-  * with --write, places.json is first copied byte for byte to places.json.bak-<YYYYMMDD-HHMMSS>
-    (never made on a dry run, nor when there is nothing to create). An entry is never deleted.
+  * with --write, places.json is first copied byte for byte to places.json.bak-<YYYYMMDD-HHMMSS-us>,
+    before anything is changed, whenever the run will write at all (never on a dry run, nor when
+    there is nothing to do; an earlier backup is never overwritten). An entry is never deleted;
+  * an entry whose names could not all be put on its card keeps them in places.json (reported,
+    exit status 1);
+  * a places.json with fields this script does not know is refused on --write unless
+    --drop-unknown-fields is given: saving rewrites every entry with only id, name, aliases,
+    kind, lat, lng, radius_m and osm (a pause entry gains name "pause", a kindless one kind null).
+
+Stop the server first: its trip worker also saves places.json, and a save between this script's
+read and write would be lost. The dry run prints `card as 'X'` when a --rename gives a new name.
 
 Re-running finds "has card" for what is done and writes nothing new. The dry run prints names
 only, never coordinates.
@@ -27,7 +36,7 @@ import argparse
 import json
 import shutil
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -103,9 +112,13 @@ def plan_entry(e: dict, index: CardIndex, claimed: dict[str, str], renames: dict
         plan.action, plan.card_name = "has card", linked.name
         card_keys = {name_key(t) for t in (linked.name, *linked.aliases)}
         # What the next save strips from the JSON must already be on the card.
-        plan.entry = {"missing": [t for t in place_cards.json_names(linked.name, e)
-                                  if name_key(t) not in card_keys],
-                      "strip": bool(json_name or aliases)}
+        missing = [t for t in place_cards.json_names(linked.name, e) if name_key(t) not in card_keys]
+        held = [(t, index.candidates(t)) for t in missing]
+        held = [(t, cs) for t, cs in held if cs]
+        # A name the card cannot take stays in places.json: the entry is not stripped.
+        plan.entry = {"missing": missing, "strip": bool(json_name or aliases), "keep": bool(held)}
+        for t, cs in held:
+            plan.notes.append(f"{t!r} is held by {_holder(cs[0])}: this entry keeps its names in places.json")
         return plan
     if not shown:
         plan.action = "skip (no name)"
@@ -132,7 +145,7 @@ def plan_entry(e: dict, index: CardIndex, claimed: dict[str, str], renames: dict
     for alias in aliases:
         if name_key(alias) == name_key(card_name):
             continue
-        taken = index.candidates(alias)
+        taken = [c for c in index.candidates(alias) if not (_linkable(holders) and c is holders[0])]
         if name_key(alias) in claimed:
             return _clash(plan, claimed[name_key(alias)])
         if taken:
@@ -166,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--rename", action="append", default=[], metavar="OLD=NEW",
                     help="name the card NEW for the entry now called OLD (repeatable)")
+    ap.add_argument("--drop-unknown-fields", action="store_true",
+                    help="--write may drop fields of places.json this script does not know (the backup keeps them)")
     ap.add_argument("--vault", type=Path, default=None, help="vault root (default: VAULT_PATH)")
     ap.add_argument("--places", type=Path, default=None, help="places.json (default: beside the events data)")
     args = ap.parse_args(argv)
@@ -184,14 +199,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--rename: no entry is called {old!r}")
     extra = sorted({k for e in entries for k in e} - KNOWN_FIELDS)
     if extra:
-        print(f"note: fields the save does not keep: {', '.join(extra)} (the backup has them)")
+        print(f"note: fields the save does not keep: {', '.join(extra)}")
     if not args.write:
         return 0
+    if extra and not args.drop_unknown_fields:
+        print("refused: --write would drop those fields; nothing was written. "
+              "Pass --drop-unknown-fields to go on (the backup keeps them).")
+        return 1
 
     to_create = [p for p in plans if p.action == "card"]
-    if not to_create and not any(p.action == "has card" and p.entry["strip"] for p in plans):
+    if not to_create and not any(p.action == "has card" and p.entry["strip"] and not p.entry["keep"]
+                                 for p in plans):
         print("nothing to do")
         return 0
+    backup = _backup(places_path)          # before any card is made or the JSON touched
+    print(f"backup: {backup}")
     today = datetime.now(ZoneInfo(settings.vault_timezone)).date()
     store = CardStore(vault, index)
     attach_cards(index, store, lambda: today)
@@ -201,20 +223,39 @@ def main(argv: list[str] | None = None) -> int:
         detach_cards()
 
 
+def _backup(places_path: Path) -> Path:
+    """A byte copy next to the file; never replaces an earlier backup."""
+    backup = places_path.with_name(f"{places_path.name}.bak-{datetime.now():%Y%m%d-%H%M%S-%f}")
+    if backup.exists():
+        raise SystemExit(f"{backup} exists: not overwriting an earlier backup")
+    shutil.copyfile(places_path, backup)
+    return backup
+
+
+def _json_words(places_path: Path, keep: set[str], places: list) -> list:
+    """The places with, for each kept id, the name and aliases the JSON had (not the card's)."""
+    by_id = {str(e["id"]): e for e in _read(places_path)}
+    return [replace(p, name=str(by_id[p.id].get("name") or "").strip() or p.name,
+                    aliases=tuple(str(a) for a in by_id[p.id].get("aliases") or ()))
+            if p.id in keep and p.id in by_id else p for p in places]
+
+
 def _write(places_path: Path, plans: list[Plan], to_create: list[Plan]) -> int:
-    if to_create:
-        backup = places_path.with_name(f"{places_path.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
-        shutil.copyfile(places_path, backup)
-        print(f"backup: {backup}")
     made = 0
+    keep: set[str] = set()
     with places_for_write(places_path) as places:
         for plan in plans:
             if plan.action == "has card":
+                if plan.entry["keep"]:
+                    keep.add(plan.id)
+                    continue
                 for alias in plan.entry["missing"]:       # a hand-linked card: keep what the JSON held
                     try:
                         place_cards.add_alias(plan.id, alias)
                     except Exception as e:
-                        print(f"{plan.id}: could not keep {alias!r} on its card ({type(e).__name__}: {e})")
+                        keep.add(plan.id)
+                        print(f"{plan.id}: could not put {alias!r} on its card, so this entry keeps its names "
+                              f"in places.json ({type(e).__name__}: {e})")
                 continue
             if plan.action != "card":
                 continue
@@ -226,10 +267,10 @@ def _write(places_path: Path, plans: list[Plan], to_create: list[Plan]) -> int:
                 made += 1
                 print(f"{plan.id} → card {card.name}")
         # Only names of entries that now have a card are stripped; `drop=()` deletes nothing.
-        save_places(places_path, places, drop=())
-    left = sum(p.action in ("clash", "skip (no name)") for p in plans)
-    print(f"wrote {made} cards, left {left} entries as they were in {places_path.name}")
-    return 0
+        save_places(places_path, _json_words(places_path, keep, places), drop=(), keep_named=keep)
+    left = sum(p.action in ("clash", "skip (no name)") for p in plans) + len(keep)
+    print(f"wrote {made} cards, left {left} entries named in {places_path.name}")
+    return 1 if keep else 0
 
 
 if __name__ == "__main__":

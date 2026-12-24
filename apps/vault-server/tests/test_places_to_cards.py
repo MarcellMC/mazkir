@@ -127,7 +127,7 @@ def test_home_becomes_a_card_named_home(env):
     assert "name" not in raw(env)["home"]
 
 
-def test_home_without_a_json_name_and_with_a_taken_old_name(env):
+def test_home_without_a_json_name(env):
     seed(env, entry("home", None, kind="home"))
     run(env, "--write")
     assert card(env, "Home")["place_id"] == "home"
@@ -272,11 +272,96 @@ def test_output_has_no_coordinates(env, capsys):
         assert secret not in out
 
 
-def test_backup_is_made_only_with_write_and_only_when_cards_are_created(env):
+def test_no_backup_when_nothing_is_written(env):
     _person(env, "Sam")
     seed(env, entry("sam", "Sam"))
-    run(env, "--write")                                   # only a clash: nothing to create
+    run(env, "--write")                                   # only a clash: nothing to write
     assert backups(env) == []
+
+
+def _linked_card(env, name="Corner Café", pid="cafe", **meta):
+    env.vault.write_file(f"20-cards/places/{name}.md",
+                         {"type": "card", "category": "place", "name": name, "status": "active",
+                          "place_id": pid, **meta}, f"# {name}\n")
+
+
+def test_a_strip_only_write_is_backed_up_first(env):
+    _linked_card(env, aliases=["the café"])
+    seed(env, entry("cafe", "Corner Café", aliases=["the café"]))
+    original = env.places.read_bytes()
+    run(env, "--write")
+    assert "name" not in raw(env)["cafe"]
+    assert len(backups(env)) == 1 and backups(env)[0].read_bytes() == original
+
+
+def test_two_writes_in_one_second_never_replace_a_backup(env, monkeypatch):
+    mod = _script()
+    seed(env, entry("cafe", "Corner Café"))
+    first = mod._backup(env.places)
+    class Frozen:
+        @staticmethod
+        def now():
+            return __import__("datetime").datetime.strptime(first.name.rsplit("bak-")[1], "%Y%m%d-%H%M%S-%f")
+    monkeypatch.setattr(mod, "datetime", Frozen)
+    with pytest.raises(SystemExit):
+        mod._backup(env.places)
+
+
+def test_fields_the_save_would_drop_are_listed_and_refused(env, capsys):
+    seed(env, entry("cafe", "Corner Café", extra_note="secret value"))
+    before = env.places.read_bytes()
+    assert run(env) == 0
+    out = capsys.readouterr().out
+    assert "extra_note" in out and "secret value" not in out
+
+    assert run(env, "--write") == 1
+    assert "refused" in capsys.readouterr().out
+    assert env.places.read_bytes() == before and card_files(env) == [] and backups(env) == []
+
+
+def test_drop_unknown_fields_goes_on_with_a_backup(env):
+    seed(env, entry("cafe", "Corner Café", extra_note="x"))
+    original = env.places.read_bytes()
+    assert run(env, "--write", "--drop-unknown-fields") == 0
+    assert "extra_note" not in raw(env)["cafe"]
+    assert backups(env)[0].read_bytes() == original
+
+
+def test_a_name_the_card_cannot_take_stays_in_the_json(env, capsys):
+    _person(env, "Sam", aliases=["the pool"])
+    _linked_card(env, "Pool", "pool")
+    seed(env, entry("pool", "Pool", aliases=["the pool"]), entry("cafe", "Corner Café"))
+    run(env)
+    assert "held by Sam (person)" in capsys.readouterr().out
+
+    assert run(env, "--write") == 1
+    after = raw(env)
+    assert after["pool"]["name"] == "Pool" and after["pool"]["aliases"] == ["the pool"]
+    assert "name" not in after["cafe"]                    # the others are stripped as usual
+    assert len(backups(env)) == 1
+
+
+def test_a_failed_alias_add_keeps_that_entry_named(env, monkeypatch, capsys):
+    _linked_card(env)
+    seed(env, entry("cafe", "Corner Café", aliases=["the café"]))
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(_script().place_cards, "add_alias", boom)
+    assert run(env, "--write") == 1
+    assert raw(env)["cafe"]["aliases"] == ["the café"] and raw(env)["cafe"]["name"] == "Corner Café"
+    assert "keeps its names" in capsys.readouterr().out
+    assert len(backups(env)) == 1
+
+
+def test_an_alias_shared_with_its_own_unlinked_card_is_not_a_clash(env):
+    env.vault.write_file("20-cards/places/Corner Café.md",
+                         {"type": "card", "category": "place", "name": "Corner Café", "status": "active",
+                          "aliases": ["the café"]}, "# Corner Café\n")
+    seed(env, entry("cafe", "Corner Café", aliases=["the café"]))
+    run(env, "--write")
+    c = card(env, "Corner Café")
+    assert c["place_id"] == "cafe" and c["aliases"] == ["the café"]
+    assert "aliases" not in raw(env)["cafe"]
 
 
 def test_fields_the_save_would_drop_are_reported(env, capsys):

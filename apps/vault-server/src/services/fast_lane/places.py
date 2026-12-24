@@ -204,14 +204,17 @@ def _write(path: Path, entries: list[dict]) -> None:
     tmp.replace(path)
 
 
-def save_places(path: Path, places: list[Place], *, drop: Iterable[str] | None = None) -> None:
+def save_places(path: Path, places: list[Place], *, drop: Iterable[str] | None = None,
+                keep_named: Iterable[str] = ()) -> None:
     """Write `places`. With `drop`, every entry in the file that is neither passed nor dropped is kept.
 
     `drop` makes deletion explicit: an entry is removed only because its id is
     named, never because a read of the cards left it out (a card file caught
     mid-write reads as missing). This module's writers always pass it. Without
     it (the callers still moving to it) an entry not passed is deleted, except
-    one that is unnamed now.
+    one that is unnamed now. `keep_named` lists ids whose JSON name and aliases
+    stay even though a card is linked (the migration, when a card could not take
+    all of them).
     """
     with _write_lock:
         att = place_cards.attached()
@@ -219,7 +222,7 @@ def save_places(path: Path, places: list[Place], *, drop: Iterable[str] | None =
         if att is None:
             written, linked = [_entry(p) for p in places], None
         else:
-            written, linked = _entries_with_cards(att, places)
+            written, linked = _entries_with_cards(att, places, set(keep_named))
         passed = {p.id for p in places}
         if drop is not None:
             dropped = set(drop)
@@ -237,7 +240,7 @@ def _unnamed(e: dict, linked: dict) -> bool:
     return e.get("kind") != PAUSE_KIND and pid != HOME_ID and not _json_name(e) and pid not in linked
 
 
-def _entries_with_cards(att, places: list[Place]) -> tuple[list[dict], dict]:
+def _entries_with_cards(att, places: list[Place], keep_named: set[str] = frozenset()) -> tuple[list[dict], dict]:
     """Names only for entries with no card; card-only places without coordinates skipped."""
     # A card-only place with no coordinates has nothing for the JSON; one that
     # gained them becomes an entry, and its card learns the place_id first.
@@ -246,7 +249,7 @@ def _entries_with_cards(att, places: list[Place]) -> tuple[list[dict], dict]:
         if p.card_only:
             place_cards.ensure_card(p.name, p.id)
     linked = place_cards.linked_cards(att)
-    return [_entry(p, named=p.kind == PAUSE_KIND or p.id not in linked) for p in places], linked
+    return [_entry(p, named=p.kind == PAUSE_KIND or p.id not in linked or p.id in keep_named) for p in places], linked
 
 
 def match_place(text: str | None, places: list[Place]) -> Place | None:
