@@ -330,3 +330,8 @@ place loads the place card, the activities usually there and their people).
   3. Run `places_to_cards.py` dry and go through any clash with the owner.
   4. Run it again with `--write`.
   5. Check that `/day`, a trip card and `find_place` show the same names as before.
+
+  **Deploy note.** The script's places lock is per process, so run steps 3 and 4 while no live location
+  is being shared (the trip worker idle): a trip worker save between the script's read and its write would
+  be lost. Exit status 1 means triage is needed (a clash, a name a card could not take, or unknown fields
+  on `--write`); go through it with the owner before running `--write` again.
