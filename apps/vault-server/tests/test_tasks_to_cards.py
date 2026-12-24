@@ -126,3 +126,11 @@ def test_bad_values_fall_back_and_unsafe_name_is_reported(vault, capsys):
     assert meta["priority"] == 3 and meta["tokens_on_completion"] == 5 and "due" not in meta
     assert (vault.vault_path / "40-tasks/active/bad-name.md").exists()
     assert "not migrated 40-tasks/active/bad-name.md" in capsys.readouterr().out
+
+
+def test_as_activity_drops_a_task_tag_the_old_file_already_had(vault):
+    old_task(vault, "side-gig", category="dev", tags=["task", "dev"])
+
+    assert run(vault, "--write", "--as-activity", "Side Gig") == 0
+
+    assert card(vault, "Side Gig").metadata["tags"] == ["dev"]

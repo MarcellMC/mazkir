@@ -77,7 +77,9 @@ def _tags(meta: dict, *, task: bool) -> list[str]:
     wanted = [meta.get("category"), *([old] if isinstance(old, str) else old)]
     for tag in wanted:
         tag = str(tag or "").strip().lstrip("#")
-        if tag and tag not in tags:
+        # An old file may already list `task` among its tags; an activity must not keep it,
+        # or it would be a task card after all.
+        if tag and tag not in tags and (task or tag != TASK_TAG):
             tags.append(tag)
     return tags
 
