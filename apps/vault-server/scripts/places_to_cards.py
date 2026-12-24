@@ -23,8 +23,12 @@ Nothing is lost:
     --drop-unknown-fields is given: saving rewrites every entry with only id, name, aliases,
     kind, lat, lng, radius_m and osm (a pause entry gains name "pause", a kindless one kind null).
 
-Stop the server first: its trip worker also saves places.json, and a save between this script's
-read and write would be lost. The dry run prints `card as 'X'` when a --rename gives a new name.
+Run it with nothing else writing places.json: stop the live server for the minute it runs (its
+trip worker and its routes also save places.json and write cards, and the places lock is per
+process, so a save between this script's read and write would be lost). If the server cannot be
+stopped, run it while no location is being shared and no message or tap is sent. `--write` exits
+1 when something needs triage; a dry run always exits 0. The dry run prints `card as 'X'` when a
+--rename gives a new name.
 
 Re-running finds "has card" for what is done and writes nothing new. The dry run prints names
 only, never coordinates.

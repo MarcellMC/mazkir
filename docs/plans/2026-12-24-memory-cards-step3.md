@@ -331,7 +331,9 @@ place loads the place card, the activities usually there and their people).
   4. Run it again with `--write`.
   5. Check that `/day`, a trip card and `find_place` show the same names as before.
 
-  **Deploy note.** The script's places lock is per process, so run steps 3 and 4 while no live location
-  is being shared (the trip worker idle): a trip worker save between the script's read and its write would
-  be lost. Exit status 1 means triage is needed (a clash, a name a card could not take, or unknown fields
-  on `--write`); go through it with the owner before running `--write` again.
+  **Deploy note.** Run steps 3 and 4 with nothing else writing `places.json`: stop the live server for the
+  minute they run, then start it again. The places lock is per process, so a save by the server's trip
+  worker or routes between the script's read and its write would be lost. If the server cannot be stopped,
+  run them while no location is being shared and no message or tap is sent. `--write` exits 1 when triage
+  is needed (a clash, a name a card could not take, or unknown fields); a dry run always exits 0. Go
+  through any triage with the owner before running `--write` again.
