@@ -35,6 +35,17 @@ def _isolate_audit_log(tmp_path, monkeypatch):
     monkeypatch.setenv("MAZKIR_AUDIT_LOG_PATH", str(tmp_path / "audit-test.jsonl"))
 
 
+@pytest.fixture(autouse=True)
+def _detach_place_cards():
+    """A test that starts the app (its lifespan attaches the card index to the
+    places module) must not leave place names coming from its vault for the next."""
+    yield
+    import sys
+    mod = sys.modules.get("src.services.cards.place_cards")
+    if mod is not None:
+        mod.detach()
+
+
 @pytest.fixture
 def habit_hook_mode(monkeypatch):
     """Set FAST_LANE_MODE on the settings object the habit hook actually reads.

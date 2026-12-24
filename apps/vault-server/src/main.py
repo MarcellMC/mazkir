@@ -1,5 +1,6 @@
 """Vault server FastAPI application."""
 import asyncio
+from datetime import datetime
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -16,6 +17,7 @@ from src.services.calendar_service import CalendarService
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore
 from src.services.cards.taskbook import TaskBook, warn_legacy_task_files
+from src.services.fast_lane import places as places_mod
 from src.services.memory_service import MemoryService
 from src.services.agent_service import AgentService
 from src.services.skill_registry import SkillRegistry
@@ -130,6 +132,8 @@ async def lifespan(app: FastAPI):
     logger.info("Card index initialized: %d card(s)", len(cards.all(include_retired=True)))
     # Tasks are activity cards tagged `task` (spec §9); the vault's task methods go through the book.
     vault.attach_task_book(TaskBook(vault, cards, card_store, settings.vault_timezone))
+    # Place names and aliases live on place cards (step 3); places.json keeps the coordinates.
+    places_mod.attach_cards(cards, card_store, lambda: datetime.now(vault.tz).date())
     warn_legacy_task_files(settings.vault_path)
 
     if settings.enable_calendar_sync:
@@ -282,6 +286,8 @@ async def lifespan(app: FastAPI):
             await _coding_tasks_poller_task
         except asyncio.CancelledError:
             pass
+
+    places_mod.detach_cards()
 
 
 app = FastAPI(title="Mazkir Vault Server", version="0.1.0", lifespan=lifespan)
