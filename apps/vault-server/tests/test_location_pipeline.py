@@ -363,3 +363,32 @@ def test_your_block_at_a_stop_names_it_and_it_is_not_asked_again(tmp_path):   # 
     info = rec["stops"]["s1"]
     assert (info["name"], info["status"]) == ("Coffee", "named") and "stop:s1" in rec["merged"]
     assert "stop:s1" not in rec["blocks"]
+
+
+def test_guess_context_includes_place_card_lines(tmp_path):
+    import dataclasses
+    from src.services.cards.index import CardIndex
+    from src.services.location.model import Stop, Trip
+    from src.services.location.pipeline import _guess
+    from src.services.vault_service import VaultService
+    from tests.location_fixtures import TZ
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "AGENTS.md").write_text("# agents")
+    v = VaultService(root, TZ)
+    base = {"type": "card", "status": "active"}
+    v.write_file("20-cards/places/Sports club.md", {**base, "category": "place", "name": "Sports club",
+                                                    "place_id": "sports-club"}, "# Sports club\n")
+    v.write_file("20-cards/activities/Sauna.md", {**base, "category": "activity", "name": "Sauna",
+                                                  "place": "[[Sports club]]"}, "")
+    model = FakeModel({"stop": []})
+    deps, _ = make_deps(tmp_path, model)
+    deps = dataclasses.replace(deps, cards=CardIndex(root))
+    s1 = Stop("s1", t(13, 10, 0), t(13, 10, 20), 32.0, 34.0, 5.0, 900.0, place_id="home")
+    s2 = Stop("s2", t(13, 10, 40), None, 32.0, 34.0, 5.0, 900.0, place_id="sports-club")
+    trip = Trip("tid", "home", t(13, 9, 50), "location", stops=[s1, s2])
+    _guess("stop", trip, s2, deps, [])
+    content = model.calls[0]["content"]
+    assert "[card] Sports club; usually here: Sauna" in content
+    assert content.count("[card]") == 1                       # home left out, no duplicate

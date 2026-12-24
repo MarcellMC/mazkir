@@ -87,3 +87,43 @@ def test_coordinates_never_reach_the_context(tmp_path):                  # I-7
                  "### 08:01 [user]\nat 32.0853,34.7818 again\n")
     text = " ".join(l.text for l in gather(tmp_path))
     assert "32.08" not in text and "34.78" not in text and "here" in text
+
+
+def _place_cards(tmp_path, with_body=True):
+    from src.services.cards.index import CardIndex
+    from src.services.vault_service import VaultService
+
+    (tmp_path / "AGENTS.md").write_text("# agents")
+    v = VaultService(tmp_path, "Asia/Jerusalem")
+    base = {"type": "card", "status": "active"}
+    v.write_file("20-cards/places/Sports club.md", {**base, "category": "place", "name": "Sports club",
+                                                    "place_id": "sports-club"},
+                 "# Sports club\n\nWhere the pool and sauna are.\n" if with_body else "# Sports club\n")
+    v.write_file("20-cards/places/Home.md", {**base, "category": "place", "name": "Home", "place_id": "home"}, "")
+    v.write_file("20-cards/people/Dani.md", {**base, "category": "person", "name": "Dani"}, "")
+    v.write_file("20-cards/activities/Sauna.md", {**base, "category": "activity", "name": "Sauna",
+                                                  "place": "[[Sports club]]", "with": ["[[Dani]]"]}, "")
+    v.write_file("20-cards/activities/Swim.md", {**base, "category": "activity", "name": "Swim",
+                                                 "place": "[[Sports club]]"}, "")
+    return CardIndex(tmp_path)
+
+
+def test_place_card_lines_cite_activities_and_people(tmp_path):
+    from src.services.location.context import place_card_lines
+
+    index = _place_cards(tmp_path)
+    lines = place_card_lines(index, ["home", "sports-club", "sports-club", "unknown"])
+    assert lines == [("card", "Sports club — Where the pool and sauna are.; usually here: Sauna, Swim; with: Dani")]
+    assert not any(ch.isdigit() for ch in lines[0][1])
+    # no description part when the body is only its heading
+    (tmp_path / "b").mkdir()
+    index = _place_cards(tmp_path / "b", with_body=False)
+    assert place_card_lines(index, ["sports-club"])[0][1] == "Sports club; usually here: Sauna, Swim; with: Dani"
+    assert place_card_lines(None, ["sports-club"]) == []
+
+
+def test_gather_context_numbers_place_lines_after_the_rest(tmp_path):
+    lines = gather_context(t(13, 10, 0), vault=vault(note="- [ ] Buy milk"), events=EventsService(tmp_path / "ev"),
+                           conversations_dir=tmp_path / "conv", chat_id=CHAT, tz=TZ,
+                           place_lines=[("card", "Sports club; usually here: Sauna")])
+    assert [(l.id, l.kind) for l in lines] == [("c1", "todo"), ("c2", "card")]

@@ -31,7 +31,7 @@ _COORDS = re.compile(r"\(location:[^)]*\)|-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{
 @dataclass(frozen=True)
 class ContextLine:
     id: str
-    kind: str      # "conversation" | "todo" | "task" | "block" | "habit"
+    kind: str      # "conversation" | "todo" | "task" | "block" | "habit" | "card"
     text: str
 
 
@@ -107,8 +107,51 @@ def _habits(vault, today: dt.date) -> list[tuple[str, str]]:
     return out
 
 
+def _first_line(body: str) -> str | None:
+    """The first body line that is not a heading (a card's body starts with `# <Title>`)."""
+    for line in (body or "").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return None
+
+
+def place_card_lines(index, place_ids: list[str]) -> list[tuple[str, str]]:
+    """One ("card", text) per known place: what it is, what is usually done there, with whom. Words only."""
+    if index is None:
+        return []
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for place_id in place_ids:
+        if place_id == "home" or place_id in seen:
+            continue
+        seen.add(place_id)
+        card = index.place_card(place_id)
+        if card is None:
+            continue
+        activities = [c for field, c in index.linked_from(card.name)
+                      if field == "place" and c.category == "activity" and c.status == "active"]
+        people: list[str] = []
+        for c in activities:
+            for target in c.links.get("with", ()):
+                person = index.get(target)
+                name = person.name if person is not None else target
+                if name not in people:
+                    people.append(name)
+        text = card.name
+        first = _first_line(card.body)
+        if first:
+            text += f" — {first}"
+        if activities:
+            text += f"; usually here: {', '.join(c.name for c in activities)}"
+        if people:
+            text += f"; with: {', '.join(people)}"
+        out.append(("card", text))
+    return out
+
+
 def gather_context(now: dt.datetime, *, vault, events, conversations_dir: Path, chat_id: int | None,
-                   tz: str) -> list[ContextLine]:
+                   tz: str, place_lines: list[tuple[str, str]] = ()) -> list[ContextLine]:
     zone = ZoneInfo(tz)
     today = now.astimezone(zone).date()
     sources = [
@@ -124,4 +167,5 @@ def gather_context(now: dt.datetime, *, vault, events, conversations_dir: Path, 
             raw.extend(read())
         except Exception:
             logger.warning("location context: %s unavailable", name, exc_info=True)
+    raw.extend(place_lines)
     return [ContextLine(f"c{i}", kind, _cut(text)) for i, (kind, text) in enumerate(raw, 1)]

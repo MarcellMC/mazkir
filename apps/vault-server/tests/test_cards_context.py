@@ -266,3 +266,52 @@ def test_turn_loads_cards_chosen_by_code_into_the_system_prompt(vault, tmp_path)
 
     agent._handle_message_inner("hello", 1, None, None, None)
     assert "Memory cards loaded" not in seen["system"]
+
+
+def test_at_place_loads_place_and_its_activities(vault, index, events):
+    seed(vault, "people/Dani.md", card_meta("person", "Dani"))
+    seed(vault, "places/Sports club.md", card_meta("place", "Sports club", place_id="sports-club"))
+    seed(vault, "activities/Sauna.md", card_meta("activity", "Sauna", place="[[Sports club]]", **{"with": ["[[Dani]]"]}))
+    seed(vault, "activities/Reading.md", card_meta("activity", "Reading"))
+    seed(vault, "activities/Old swim.md", {**card_meta("activity", "Old swim", place="[[Sports club]]"), "status": "done"})
+    found = triggered_cards(index, events, text="", reply_text=None, now=NOW, at_place="Sports club")
+    assert names(found) == ["Sports club", "Sauna"]
+    # after a mention, within the cap
+    found = triggered_cards(index, events, text="Dani", reply_text=None, now=NOW, at_place="sports CLUB")
+    assert names(found) == ["Dani", "Sports club", "Sauna"]
+    assert names(triggered_cards(index, events, text="", reply_text=None, now=NOW, at_place="Sports club", limit=1)) == ["Sports club"]
+
+
+def test_at_place_unknown_or_none_loads_nothing_extra(vault, index, events):
+    seed(vault, "places/Sports club.md", card_meta("place", "Sports club", place_id="sports-club"))
+    seed(vault, "activities/Sauna.md", card_meta("activity", "Sauna", place="[[Sports club]]"))
+    seed(vault, "activities/Reading.md", card_meta("activity", "Reading"))
+    assert triggered_cards(index, events, text="", reply_text=None, now=NOW, at_place=None) == []
+    assert triggered_cards(index, events, text="", reply_text=None, now=NOW, at_place="Nowhere") == []
+    # a name that belongs to an activity is not a place
+    assert triggered_cards(index, events, text="", reply_text=None, now=NOW, at_place="Sauna") == []
+
+
+def _turn_system(vault, tmp_path, monkeypatch, where):
+    seed(vault, "places/Sports club.md", card_meta("place", "Sports club", place_id="sports-club"))
+    agent = make_agent(tmp_path, CardIndex(vault.vault_path))
+    seen = {}
+    agent._run_agent_turn = lambda chat_id, log_text, messages, system, **kw: seen.setdefault("system", system)
+    monkeypatch.setattr("src.services.location.runtime.get_runtime", lambda: object())
+    monkeypatch.setattr("src.services.location.now.where_now", where)
+    agent._handle_message_inner("hello", 1, None, None, None)
+    return seen["system"]
+
+
+def test_turn_at_a_known_place_loads_its_card(vault, tmp_path, monkeypatch):
+    system = _turn_system(vault, tmp_path, monkeypatch,
+                          lambda rt, chat: {"where": "trip", "at_stop": {"id": "s1", "place": "Sports club"}})
+    assert "### Sports club (place)" in system
+
+
+def test_a_failing_location_lookup_never_fails_the_turn(vault, tmp_path, monkeypatch):
+    def boom(rt, chat):
+        raise RuntimeError("down")
+
+    system = _turn_system(vault, tmp_path, monkeypatch, boom)
+    assert "Memory cards loaded" not in system

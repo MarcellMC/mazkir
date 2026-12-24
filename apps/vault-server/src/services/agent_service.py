@@ -1810,6 +1810,7 @@ class AgentService:
                 self.cards, self.events, self.vault,
                 text=text, reply_text=(reply_to or {}).get("text"),
                 now=_dt.datetime.now(self.vault.tz),
+                at_place=self._place_at_now(chat_id),
             )
             context = dataclasses.replace(context, cards=section, card_paths=paths)
 
@@ -4047,6 +4048,19 @@ class AgentService:
                 args["destination"] = params["place"]
             op = "name_trip"
         return self._tool_edit_trip({"trip_id": params["trip_id"], "op": op, **args})
+
+    def _place_at_now(self, chat_id: int) -> str | None:
+        """The place the user's open stop is at, if known; None with no trip runtime or on any failure."""
+        try:
+            from src.services.location import now as location_now, runtime as location_runtime
+
+            rt = location_runtime.get_runtime()
+            if rt is None:
+                return None
+            return (location_now.where_now(rt, chat_id).get("at_stop") or {}).get("place") or None
+        except Exception as exc:
+            logger.debug(f"Could not tell which place the user is at: {type(exc).__name__}")
+            return None
 
     def _tool_get_trip(self, params: dict) -> dict:
         from src.services.location import runtime as location_runtime, view
