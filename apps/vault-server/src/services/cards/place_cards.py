@@ -19,7 +19,7 @@ from datetime import date
 from typing import Callable
 
 from .index import CardIndex
-from .model import Card, name_key
+from .model import Card, name_key, normal_place_id
 from .store import CardStore
 
 logger = logging.getLogger(__name__)
@@ -54,10 +54,7 @@ def attached() -> Attached | None:
 
 
 def place_id_of(card: Card) -> str | None:
-    pid = card.meta.get("place_id")
-    if pid is None:
-        return None
-    return str(pid).strip() or None
+    return normal_place_id(card.meta.get("place_id"))
 
 
 def linked_cards(att: Attached) -> dict[str, Card]:

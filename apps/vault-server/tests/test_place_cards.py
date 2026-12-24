@@ -322,3 +322,86 @@ def test_no_coordinates_in_any_card_file(cards, caplog):
         assert not any(k in text for k in ("lat:", "lng:", "radius_m", "osm", "node/", "way/")), f.name
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert not any(n in logged for n in numbers)
+
+
+# -- fix round 1 --------------------------------------------------------------
+
+
+def _carded_cafe(c) -> None:
+    write_raw(c.path, {"id": "corner-cafe", "kind": None, "lat": LAT, "lng": LNG, "radius_m": 60,
+                       "osm": "node/5"})
+    c.store.create("place", "Corner Café", {}, today=TODAY, system_fields={"place_id": "corner-cafe"})
+
+
+def _blind_first_read(monkeypatch):
+    """The card view misses every card on its first read (a card file caught mid-write), then sees them."""
+    real = place_cards.linked_cards
+    calls = {"n": 0}
+
+    def flaky(att):
+        calls["n"] += 1
+        return {} if calls["n"] == 1 else real(att)
+
+    monkeypatch.setattr(place_cards, "linked_cards", flaky)
+
+
+@pytest.mark.parametrize("write", [
+    lambda path: learn_place(path, "Dog park", LAT2, LNG2, 20),
+    lambda path: add_place(path, "Dog park"),
+    lambda path: add_pause_spot(path, LAT2, LNG2, 10),
+    lambda path: set_home(path, LAT2, LNG2),
+], ids=["learn_place", "add_place", "add_pause_spot", "set_home"])
+def test_a_card_read_caught_mid_write_never_drops_an_entry(cards, monkeypatch, write):
+    _carded_cafe(cards)
+    _blind_first_read(monkeypatch)
+    write(cards.path)
+    entry = raw(cards.path)["corner-cafe"]
+    assert (entry["lat"], entry["lng"], entry["radius_m"], entry["osm"]) == (LAT, LNG, 60, "node/5")
+    assert [p.name for p in load_places(cards.path) if p.id == "corner-cafe"] == ["Corner Café"]
+
+
+def test_a_card_error_inside_a_write_writes_nothing(cards, monkeypatch):
+    _carded_cafe(cards)
+    before = cards.path.read_bytes()
+
+    real = place_cards.linked_cards
+    calls = {"n": 0}
+
+    def broken_once(att):
+        # The card layer fails during the write's read and has recovered by its save.
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("cards unreadable")
+        return real(att)
+
+    monkeypatch.setattr(place_cards, "linked_cards", broken_once)
+    with pytest.raises(OSError):
+        learn_place(cards.path, "Dog park", LAT2, LNG2, 20)
+    assert cards.path.read_bytes() == before
+    assert "name" not in raw(cards.path)["corner-cafe"]
+
+    # A plain read still answers, falling back to the JSON.
+    calls["n"] = 0
+    assert [p.id for p in load_places(cards.path)] == ["corner-cafe"]
+
+
+def test_save_places_drops_only_the_ids_it_names(cards):
+    _carded_cafe(cards)
+    write_raw(cards.path, *raw(cards.path).values(), {"id": "gym", "name": "Gym", "aliases": [], "kind": None},
+              {"id": "old", "kind": None, "lat": LAT2, "lng": LNG2})
+    save_places(cards.path, [], drop={"gym"})
+    assert sorted(raw(cards.path)) == ["corner-cafe", "old"]
+
+
+def test_place_id_is_read_the_same_everywhere(cards):
+    write_raw(cards.path, {"id": "2024", "kind": None, "lat": LAT, "lng": LNG},
+              {"id": "dog-park", "kind": None, "lat": LAT2, "lng": LNG2})
+    hand_made_place(cards, "Town hall", place_id=2024)            # a YAML int, as a hand edit leaves it
+    hand_made_place(cards, "Dog park", place_id=" dog-park ")    # stray spaces
+    assert [(p.id, p.name) for p in load_places(cards.path)] == [("2024", "Town hall"), ("dog-park", "Dog park")]
+    assert cards.index.place_card("2024").name == "Town hall"
+    assert cards.index.place_card(" dog-park").name == "Dog park"
+    place_cards.add_alias("2024", "the hall")
+    place_cards.rename("dog-park", "Park")
+    assert [(p.name, p.aliases) for p in load_places(cards.path)] == [
+        ("Town hall", ("the hall",)), ("Park", ("Dog park",))]

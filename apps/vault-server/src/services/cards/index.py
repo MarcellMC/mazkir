@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import frontmatter
 
-from .model import Card, CardError, name_key, parse_card
+from .model import Card, CardError, name_key, normal_place_id, parse_card
 from .task_rules import DONE_IN_INDEX_DAYS, as_date
 
 logger = logging.getLogger(__name__)
@@ -149,7 +149,10 @@ class CardIndex:
 
     def place_card(self, place_id: str) -> Card | None:
         """The active or paused place card with this `place_id`; the first by path wins."""
-        found = [c for c in self.place_cards() if c.meta.get("place_id") == place_id]
+        want = normal_place_id(place_id)
+        if want is None:
+            return None
+        found = [c for c in self.place_cards() if normal_place_id(c.meta.get("place_id")) == want]
         if len(found) > 1:
             logger.warning(
                 "place_id %r is on %d cards, using %s; also: %s",

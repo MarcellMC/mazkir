@@ -32,7 +32,7 @@ import threading
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from src.services.cards import place_cards
 from src.services.geo import haversine_m
@@ -119,10 +119,25 @@ def load_places(path: Path) -> list[Place]:
             return _load_with_cards(att, entries)
         except Exception as e:  # the card layer failing must not take places down
             logger.warning("Place cards unreadable, using names from places.json: %s", type(e).__name__)
+    return _load_plain(entries)
+
+
+def _load_plain(entries: list[dict]) -> list[Place]:
     # An entry with no name exists only after the migration: a script reading
     # without cards still gets its coordinates, under its id.
     return [_place(e, _json_name(e) or (HOME_NAME if str(e["id"]) == HOME_ID else str(e["id"])),
                    e.get("aliases")) for e in entries]
+
+
+def _load_for_write(path: Path) -> list[Place]:
+    """The read of a read-modify-write: a card-layer error propagates and nothing is written.
+
+    `load_places`' fallback names an entry by its id, which a save would then
+    write into the JSON as a matchable name.
+    """
+    entries = _raw_entries(path)
+    att = place_cards.attached()
+    return _load_with_cards(att, entries) if att is not None else _load_plain(entries)
 
 
 def _load_with_cards(att, entries: list[dict]) -> list[Place]:
@@ -158,9 +173,8 @@ def _float(value) -> float | None:
 
 
 def _entry(p: Place, named: bool = True) -> dict:
-    out = {"id": p.id, "name": p.name, "aliases": list(p.aliases), "kind": p.kind}
-    if not named:
-        out = {"id": p.id, "kind": p.kind}
+    out = ({"id": p.id, "name": p.name, "aliases": list(p.aliases), "kind": p.kind} if named
+           else {"id": p.id, "kind": p.kind})
     # Only when known: an entry the fast lane wrote stays exactly as it was.
     for key in ("lat", "lng", "radius_m", "osm"):
         if getattr(p, key) is not None:
@@ -176,17 +190,41 @@ def _write(path: Path, entries: list[dict]) -> None:
     tmp.replace(path)
 
 
-def save_places(path: Path, places: list[Place]) -> None:
+def save_places(path: Path, places: list[Place], *, drop: Iterable[str] | None = None) -> None:
+    """Write `places`. With `drop`, every entry in the file that is neither passed nor dropped is kept.
+
+    `drop` makes deletion explicit: an entry is removed only because its id is
+    named, never because a read of the cards left it out (a card file caught
+    mid-write reads as missing). This module's writers always pass it. Without
+    it (the callers still moving to it) an entry not passed is deleted, except
+    one that is unnamed now.
+    """
     with _write_lock:
         att = place_cards.attached()
+        raw = _raw_entries(path)
         if att is None:
-            _write(path, [_entry(p) for p in places])
-            return
-        _write(path, _entries_with_cards(att, path, places))
+            written, linked = [_entry(p) for p in places], None
+        else:
+            written, linked = _entries_with_cards(att, places)
+        passed = {p.id for p in places}
+        if drop is not None:
+            dropped = set(drop)
+            kept = [e for e in raw if str(e["id"]) not in passed and str(e["id"]) not in dropped]
+        elif linked is not None:
+            # An entry no read returns (no name, no card) is never dropped because of that.
+            kept = [e for e in raw if str(e["id"]) not in passed and _unnamed(e, linked)]
+        else:
+            kept = []
+        _write(path, [*written, *kept])
 
 
-def _entries_with_cards(att, path: Path, places: list[Place]) -> list[dict]:
-    """Names only for entries with no card; unnamed entries kept, card-only places without coordinates skipped."""
+def _unnamed(e: dict, linked: dict) -> bool:
+    pid = str(e["id"])
+    return e.get("kind") != PAUSE_KIND and pid != HOME_ID and not _json_name(e) and pid not in linked
+
+
+def _entries_with_cards(att, places: list[Place]) -> tuple[list[dict], dict]:
+    """Names only for entries with no card; card-only places without coordinates skipped."""
     # A card-only place with no coordinates has nothing for the JSON; one that
     # gained them becomes an entry, and its card learns the place_id first.
     places = [p for p in places if not p.card_only or (p.lat is not None and p.lng is not None)]
@@ -194,16 +232,7 @@ def _entries_with_cards(att, path: Path, places: list[Place]) -> list[dict]:
         if p.card_only:
             place_cards.ensure_card(p.name, p.id)
     linked = place_cards.linked_cards(att)
-    out = [_entry(p, named=p.kind == PAUSE_KIND or p.id not in linked) for p in places]
-    # An entry no read returns (no name, no card) is never dropped because of that.
-    passed = {p.id for p in places}
-    for e in _raw_entries(path):
-        pid = str(e["id"])
-        unnamed = (e.get("kind") != PAUSE_KIND and pid != HOME_ID and not _json_name(e)
-                   and pid not in linked)
-        if unnamed and pid not in passed:
-            out.append(e)
-    return out
+    return [_entry(p, named=p.kind == PAUSE_KIND or p.id not in linked) for p in places], linked
 
 
 def match_place(text: str | None, places: list[Place]) -> Place | None:
@@ -235,7 +264,7 @@ def _taken(path: Path, places: list[Place]) -> set[str]:
 def add_place(path: Path, name: str, kind: str | None = None) -> Place:
     """Add `name` as a place, or return the one it already names."""
     with _write_lock:
-        places = load_places(path)
+        places = _load_for_write(path)
         existing = match_place(name, places)
         if existing is not None and not existing.card_only:
             return existing
@@ -243,11 +272,11 @@ def add_place(path: Path, name: str, kind: str | None = None) -> Place:
             # A hand-made place card: give it an entry, so its id is its own from now on.
             place_cards.ensure_card(existing.name, existing.id)
             place = replace(existing, card_only=False)
-            save_places(path, [place if p.id == existing.id else p for p in places])
+            save_places(path, [place if p.id == existing.id else p for p in places], drop=())
             return place
         place = Place(_unique_id(name, _taken(path, places)), name.strip(), (), kind)
         place_cards.ensure_card(place.name, place.id)
-        save_places(path, [*places, place])
+        save_places(path, [*places, place], drop=())
         return place
 
 
@@ -278,13 +307,13 @@ def learn_place(path: Path, name: str, lat: float, lng: float, spread_m: float,
 
 def _learn_place(path: Path, name: str, lat: float, lng: float, spread_m: float,
                  osm: str | None) -> tuple[Place, bool]:
-    places = load_places(path)
+    places = _load_for_write(path)
     existing = match_place(name, places)
     if existing is None:
         radius = min(max(NEW_PLACE_RADIUS_M, spread_m), PLACE_RADIUS_CAP_M)
         place = Place(_unique_id(name, _taken(path, places)), name.strip(), (), None, lat, lng, radius, osm)
         place_cards.ensure_card(place.name, place.id)
-        save_places(path, [*places, place])
+        save_places(path, [*places, place], drop=())
         return place, False
     if existing.lat is None or existing.lng is None:
         # A place card with no entry gains one here; saving links the card (`place_id`).
@@ -297,31 +326,31 @@ def _learn_place(path: Path, name: str, lat: float, lng: float, spread_m: float,
             return existing, True
         updated = replace(existing, radius_m=min(max(radius, distance + spread_m), PLACE_RADIUS_CAP_M),
                           osm=existing.osm or osm)
-    save_places(path, [updated if p.id == existing.id else p for p in places])
+    save_places(path, [updated if p.id == existing.id else p for p in places], drop=())
     return replace(updated, card_only=False), False
 
 
 def add_pause_spot(path: Path, lat: float, lng: float, spread_m: float) -> Place:
     """A spot you called "just a pause": its stops are left unnamed, with no question."""
     with _write_lock:
-        places = load_places(path)
+        places = _load_for_write(path)
         taken = _taken(path, places)
         n = 1
         while f"pause-{n}" in taken:
             n += 1
         radius = min(max(NEW_PLACE_RADIUS_M, spread_m), PLACE_RADIUS_CAP_M)
         spot = Place(f"pause-{n}", "pause", (), PAUSE_KIND, lat, lng, radius)
-        save_places(path, [*places, spot])     # a pause spot names nothing: no card
+        save_places(path, [*places, spot], drop=())     # a pause spot names nothing: no card
         return spot
 
 
 def set_home(path: Path, lat: float, lng: float) -> Place:
     """Write home (id `home`, 40 m), replacing any earlier one."""
     with _write_lock:
-        places = [p for p in load_places(path) if p.id != HOME_ID]
+        places = [p for p in _load_for_write(path) if p.id != HOME_ID]
         home = Place(HOME_ID, HOME_NAME, (), "home", lat, lng, HOME_RADIUS_M)
         place_cards.ensure_card(HOME_NAME, HOME_ID)    # the card home already has, else a new one
-        save_places(path, [*places, home])
+        save_places(path, [*places, home], drop={HOME_ID})
         return home
 
 

@@ -42,6 +42,63 @@ def test_read_file_raises_on_missing(vault_service):
 # --- write_file ---
 
 
+def test_write_file_replaces_the_file_whole(vault_service, vault_path, monkeypatch):
+    """A reader (the card index, Obsidian) never sees the target empty or half written."""
+    import os
+    from src.services import vault_service as vs
+
+    vault_service.write_file("cards/a.md", {"name": "Old"}, "old body")
+    target = vault_path / "cards" / "a.md"
+    old = target.read_text(encoding="utf-8")
+    seen = []
+    real_replace = os.replace
+
+    def checking_replace(src, dst):
+        src, dst = Path(src), Path(dst)
+        seen.append((src.parent == dst.parent, src.name.startswith("."), target.read_text(encoding="utf-8")))
+        assert "New" in src.read_text(encoding="utf-8")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(vs.os, "replace", checking_replace)
+    vault_service.write_file("cards/a.md", {"name": "New"}, "new body")
+
+    assert seen == [(True, True, old)]        # same folder, hidden, and the target untouched until the swap
+    assert "New" in target.read_text(encoding="utf-8")
+    assert sorted(p.name for p in target.parent.iterdir()) == ["a.md"]
+
+
+def test_write_file_failure_keeps_the_old_file(vault_service, vault_path, monkeypatch):
+    from src.services import vault_service as vs
+
+    vault_service.write_file("cards/a.md", {"name": "Old"}, "old body")
+    target = vault_path / "cards" / "a.md"
+    old = target.read_text(encoding="utf-8")
+
+    def failing_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(vs.os, "replace", failing_replace)
+    with pytest.raises(OSError):
+        vault_service.write_file("cards/a.md", {"name": "New"}, "new body")
+    assert target.read_text(encoding="utf-8") == old
+    assert sorted(p.name for p in target.parent.iterdir()) == ["a.md"]
+
+
+def test_write_file_keeps_permissions_and_symlinks(vault_service, vault_path, tmp_path):
+    vault_service.write_file("cards/a.md", {"name": "Old"}, "old body")
+    target = vault_path / "cards" / "a.md"
+    target.chmod(0o640)
+    vault_service.write_file("cards/a.md", {"name": "New"}, "new body")
+    assert target.stat().st_mode & 0o777 == 0o640
+
+    real = tmp_path / "elsewhere.md"
+    real.write_text("---\nname: Linked\n---\nbody\n", encoding="utf-8")
+    link = vault_path / "cards" / "link.md"
+    link.symlink_to(real)
+    vault_service.write_file("cards/link.md", {"name": "Relinked"}, "body")
+    assert link.is_symlink() and "Relinked" in real.read_text(encoding="utf-8")
+
+
 def test_write_file_creates_file_with_frontmatter(vault_service, vault_path):
     vault_service.write_file(
         "test-dir/new-file.md",
