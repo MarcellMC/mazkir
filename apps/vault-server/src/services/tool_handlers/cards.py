@@ -107,17 +107,11 @@ def create_card(store: CardStore, params: dict, today: dt.date, places_path: Pat
 
 
 def _give_place_an_entry(card: Any, places_path: Path) -> None:
-    """The place for a new place card, through `add_place`, and the card linked to its id (Mazkir's)."""
-    from src.services.cards import place_cards
+    """The place for a new place card (`places.place_for_card`): linked to its id, which is Mazkir's."""
     from src.services.fast_lane import places as places_mod
 
-    if not places_mod.cards_attached():
-        return
     try:
-        place = places_mod.add_place(places_path, card.name)
-        if place_cards.card_for(place.id) is None:
-            # A place named in places.json before the migration: this card is its card from now on.
-            place_cards.ensure_card(card.name, place.id)
+        places_mod.place_for_card(places_path, card.name)
     except Exception as e:  # the card is written; its place gets an entry when it is first learned
         logger.warning("Place card %s has no entry in places.json yet: %s", card.path, type(e).__name__)
 

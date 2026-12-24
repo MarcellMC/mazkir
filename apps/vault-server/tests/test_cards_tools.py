@@ -372,12 +372,44 @@ def test_create_card_place_gets_a_place_id(vault, index, store, placed):
 
 
 def test_create_card_place_for_a_place_named_in_the_json_links_it(vault, index, store, placed):
-    """Before the migration a place may hold its name in places.json: the new card becomes its card."""
+    """Before the migration a place may hold its name in places.json: the new card becomes its card,
+    and takes its JSON aliases first, so the save that strips them from the JSON loses nothing."""
     placed.write_text(json.dumps({"places": [
-        {"id": "gym", "name": "Gym", "aliases": [], "kind": None, "lat": 10.5, "lng": 20.5}]}))
+        {"id": "gym", "name": "gym", "aliases": ["the gym", "Gym"], "kind": None, "lat": 10.5, "lng": 20.5}]}))
     assert handlers.create_card(store, {"category": "place", "name": "Gym"}, TODAY, places_path=placed)["ok"]
-    assert index.get("Gym").meta["place_id"] == "gym"
-    assert set(entries(placed)) == {"gym"} and entries(placed)["gym"]["lat"] == 10.5
+    card = index.get("Gym")
+    assert card.meta["place_id"] == "gym" and card.aliases == ("the gym",)
+    places_mod.add_place(placed, "Corner Café")                       # a later save strips the JSON names
+    assert set(entries(placed)) == {"gym", "corner-café"}
+    gym = entries(placed)["gym"]
+    assert "name" not in gym and "aliases" not in gym and gym["lat"] == 10.5
+    assert places_mod.match_place("the gym", places_mod.load_places(placed)).id == "gym"
+
+
+def test_create_card_place_never_links_by_an_alias(vault, index, store, placed):
+    """ "Dog park" is an alias of "Dog park Electra", not its name: the new card gets a place of its own."""
+    placed.write_text(json.dumps({"places": [
+        {"id": "dog-park-electra", "name": "Dog park Electra", "aliases": ["dog park"], "kind": None,
+         "lat": 10.5, "lng": 20.5}]}))
+    assert handlers.create_card(store, {"category": "place", "name": "Dog park"}, TODAY, places_path=placed)["ok"]
+    assert index.get("Dog park").meta["place_id"] == "dog-park"
+    places_mod.add_place(placed, "Corner Café")                       # a later save
+    electra = entries(placed)["dog-park-electra"]
+    assert (electra["name"], electra["aliases"], electra["lat"]) == ("Dog park Electra", ["dog park"], 10.5)
+    assert "name" not in entries(placed)["dog-park"]
+    by_id = {p.id: p for p in places_mod.load_places(placed)}
+    assert by_id["dog-park-electra"].name == "Dog park Electra" and by_id["dog-park"].name == "Dog park"
+
+
+def test_a_json_alias_another_card_holds_keeps_the_entry_named(vault, index, store, placed):
+    """Carrying an alias the cards refuse would lose it: the card is not linked, the JSON keeps every name."""
+    store.create("person", "Sam", {}, today=TODAY)
+    placed.write_text(json.dumps({"places": [
+        {"id": "gym", "name": "Gym", "aliases": ["Sam"], "kind": None, "lat": 10.5, "lng": 20.5}]}))
+    assert handlers.create_card(store, {"category": "place", "name": "Gym"}, TODAY, places_path=placed)["ok"]
+    assert "place_id" not in index.get("Gym").meta
+    places_mod.add_place(placed, "Corner Café")
+    assert (entries(placed)["gym"]["name"], entries(placed)["gym"]["aliases"]) == ("Gym", ["Sam"])
 
 
 def test_create_card_place_refused_writes_no_place(vault, store, placed):

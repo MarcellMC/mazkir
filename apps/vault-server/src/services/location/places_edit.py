@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from src.services.cards import place_cards
+from src.services.cards.model import name_key
 from src.services.fast_lane.places import (
     PAUSE_KIND,
     add_place,
@@ -38,7 +39,8 @@ def edit_place(deps, handles, chat_id: int, ref: str, op: str, value: str | None
     """Act on a place of the user's (`place:<id>`). KeyError("search again") for one that is not.
 
     A card's refusal (a name another card holds) is raised as `CardWriteError`
-    before anything is written.
+    with no change to the place's names. A hand-made card with no entry has
+    already been given one by then, as learning the place would give it.
     """
     if op not in OPS:
         raise ValueError(f"unknown op {op!r}")
@@ -89,7 +91,8 @@ def edit_place(deps, handles, chat_id: int, ref: str, op: str, value: str | None
                 card = place_cards.card_for(place.id)
                 out["aliases"] = list(card.aliases if card is not None else place.aliases)
                 return out
-            updated = place if value in place.aliases else replace(place, aliases=(*place.aliases, value))
+            known = {name_key(t) for t in (place.name, *place.aliases)}
+            updated = place if name_key(value) in known else replace(place, aliases=(*place.aliases, value))
             out["aliases"] = list(updated.aliases)
         else:
             if place.lat is not None and place.lng is not None:

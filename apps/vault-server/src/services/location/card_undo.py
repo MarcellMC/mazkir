@@ -45,11 +45,14 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import logging
 from contextlib import ExitStack
 from typing import Any
 
 from src.services.location.edits import trip_of
 from src.services.location.records import next_version
+
+logger = logging.getLogger(__name__)
 
 UNDOABLE = frozenset({"name_trip", "name_stop", "add_stop", "split_stop", "merge_stops", "set_stop_times",
                       "remove_stop", "end_trip_at", "split_trip", "join_trips", "pause"})
@@ -354,7 +357,11 @@ def _take_back(rec: dict[str, Any], entry: dict[str, Any], other: dict[str, Any]
     next_version(rec)
     deps.records.save(rec)
     # 5. Places the edit added (a pause spot, a newly learned name), unless a stop still uses them.
-    _drop_places(entry.get("places_added") or [], rec, deps)
+    # Best effort: the undo is saved already, and a place kept is the safe way to fail.
+    try:
+        _drop_places(entry.get("places_added") or [], rec, deps)
+    except Exception as exc:
+        logger.warning("undo: kept the places the edit added: %s", type(exc).__name__)
     return failed
 
 

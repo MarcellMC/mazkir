@@ -221,3 +221,27 @@ def test_a_rename_the_cards_refuse_writes_nothing(tmp_path, cards):
         edit_place(deps, h, CHAT, f"place:{place.id}", "rename", "Sam")
     assert deps.places_path.read_text(encoding="utf-8") == before
     assert "Corner Café.md" in place_card_files(cards)
+
+
+def test_the_edit_place_tool_reports_a_card_refusal(tmp_path, cards, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.services.location import runtime as location_runtime
+
+    deps, h, place = carded(tmp_path)
+    cards.store.create("person", "Sam", {}, today=TODAY)
+    monkeypatch.setattr(location_runtime, "get_runtime", lambda: SimpleNamespace(deps=deps, handles=h))
+    agent = deps.run_tool.__self__
+    result = agent.tools["edit_place"]["handler"]({"ref": f"place:{place.id}", "op": "rename", "value": "Sam"})
+    assert result["ok"] is False
+    assert result["error"]["code"] in ("STATE_CONFLICT", "SCHEMA_INVALID") and "Sam" in result["error"]["message"]
+
+
+def test_an_uncarded_alias_repeat_ignores_case(tmp_path, cards):
+    deps, _ = closed_trip(tmp_path)
+    write_raw(deps.places_path, raw(deps.places_path)["home"],
+              {"id": "alex", "name": "Alex's", "aliases": ["alex"], "kind": None, "lat": 32.0, "lng": 34.0})
+    h = Handles(tmp_path / "handles.json")
+    assert edit_place(deps, h, CHAT, "place:alex", "add_alias", "ALEX")["aliases"] == ["alex"]
+    assert edit_place(deps, h, CHAT, "place:alex", "add_alias", "alex's")["aliases"] == ["alex"]
+

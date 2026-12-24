@@ -1056,6 +1056,26 @@ def test_undo_drops_the_created_place_card_only(cards, uenv):
     assert [p.name for p in load_places(deps.places_path) if p.id == cafe.id] == ["Corner Café"]
 
 
+def test_an_undo_whose_place_drop_fails_is_still_done(cards, uenv, monkeypatch):
+    """The undo is saved before its places are dropped: a card-layer error keeps the place, never fails the tap."""
+    from src.services.fast_lane import places as places_mod
+
+    client, deps, _ = uenv
+    r = edit(client, version(deps), "name_stop", "s1", name="Fetch", place="Dog park")
+    assert r.status_code == 200, r.text
+    [park] = [p for p in load_places(deps.places_path) if p.name == "Dog park"]
+
+    def broken(path):
+        raise RuntimeError("the card store is down")
+
+    monkeypatch.setattr(places_mod, "places_for_write", broken)
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert r.json()["toast"] == "Undone"
+    assert part(r.json()["card"], "s1")["name"] is None
+    assert park.id in raw(deps.places_path) and "Dog park.md" in place_card_files(cards)
+
+
 def test_dropping_places_keeps_one_a_stop_uses_and_an_edited_card(cards, uenv):
     _, deps, _ = uenv
     cafe, _ = learn_place(deps.places_path, "Corner Café", 31.5, 35.5, 10.0)

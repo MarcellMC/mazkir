@@ -410,3 +410,33 @@ def test_place_id_is_read_the_same_everywhere(cards):
     place_cards.rename("dog-park", "Park")
     assert [(p.name, p.aliases) for p in load_places(cards.path)] == [
         ("Town hall", ("the hall",)), ("Park", ("Dog park",))]
+
+
+# -- task 3 fix round 1: linking a card to an existing entry carries its JSON names ------------
+
+
+def test_set_home_carries_the_old_entry_names_onto_a_new_card(cards):
+    write_raw(cards.path, {"id": "home", "name": "My flat", "aliases": ["the flat"], "kind": "home"})
+    set_home(cards.path, LAT, LNG)
+    assert meta_of(cards, "Home")["aliases"] == ["My flat", "the flat"]
+    assert "name" not in raw(cards.path)["home"] and "aliases" not in raw(cards.path)["home"]
+    home = next(p for p in load_places(cards.path) if p.id == "home")
+    assert home.aliases == ("My flat", "the flat") and match_place("the flat", [home]) is home
+
+
+def test_set_home_carries_onto_a_hand_made_card(cards):
+    hand_made_place(cards, "Home", aliases=["the house"])
+    write_raw(cards.path, {"id": "home", "name": "Home", "aliases": ["the flat", "The House"], "kind": "home"})
+    set_home(cards.path, LAT, LNG)
+    meta = meta_of(cards, "Home")
+    assert meta["place_id"] == "home" and meta["aliases"] == ["the house", "the flat"]
+    assert "aliases" not in raw(cards.path)["home"]
+
+
+def test_json_names_carries_the_name_and_aliases_once():
+    assert place_cards.json_names("Gym", {"name": "gym", "aliases": ["the gym", "Gym", " the GYM "]}) == [
+        "the gym"]
+    assert place_cards.json_names("Gym", {"name": "Sports club", "aliases": []}) == ["Sports club"]
+    assert place_cards.json_names("pause", {"name": "pause", "kind": PAUSE_KIND, "aliases": ["x"]}) == []
+    assert place_cards.json_names("Gym", None) == []
+

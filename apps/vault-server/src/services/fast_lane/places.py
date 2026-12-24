@@ -283,15 +283,50 @@ def add_place(path: Path, name: str, kind: str | None = None) -> Place:
         if existing is not None and not existing.card_only:
             return existing
         if existing is not None:
-            # A hand-made place card: give it an entry, so its id is its own from now on.
-            place_cards.ensure_card(existing.name, existing.id)
-            place = replace(existing, card_only=False)
-            save_places(path, [place if p.id == existing.id else p for p in places], drop=())
-            return place
+            return _give_entry(path, places, existing)
         place = Place(_unique_id(name, _taken(path, places)), name.strip(), (), kind)
         place_cards.ensure_card(place.name, place.id)
         save_places(path, [*places, place], drop=())
         return place
+
+
+def _give_entry(path: Path, places: list[Place], card_only: Place) -> Place:
+    """A place card with no entry gets one under its own id, and is linked to it. Under the write lock."""
+    place_cards.ensure_card(card_only.name, card_only.id)    # no entry has this id: nothing to carry
+    place = replace(card_only, card_only=False)
+    save_places(path, [place if p.id == card_only.id else p for p in places], drop=())
+    return place
+
+
+def _raw_entry(path: Path, place_id: str) -> dict | None:
+    return next((e for e in _raw_entries(path) if str(e["id"]) == place_id), None)
+
+
+def place_for_card(path: Path, name: str) -> Place | None:
+    """Give a new place card (no `place_id`) its place: the entry of the same name, else a new one.
+
+    Only an exact name links an existing entry (normalised as `match_place`
+    does, against the entry's name, never its aliases): "Dog park" is not "Dog
+    park Electra" because the latter has the alias "dog park". The entry's
+    JSON name and aliases go onto the card before the link (`ensure_card`), so
+    the save that then strips them from the JSON loses nothing. Otherwise the
+    card gets an entry of its own, under its own id. None when cards are not
+    attached or the card is not found.
+    """
+    with _write_lock:
+        att = place_cards.attached()
+        if att is None:
+            return None
+        places = _load_for_write(path)
+        linked = place_cards.linked_cards(att)
+        want = _norm(name)
+        same = next((p for p in places if not p.card_only and p.kind != PAUSE_KIND and p.id not in linked
+                     and _norm(p.name) == want), None)
+        if same is not None:
+            place_cards.ensure_card(name, same.id, _raw_entry(path, same.id))
+            return same
+        mine = next((p for p in places if p.card_only and _norm(p.name) == want), None)
+        return _give_entry(path, places, mine) if mine is not None else None
 
 
 def nearest(lat: float, lng: float, places: list[Place]) -> Place | None:
@@ -362,8 +397,11 @@ def set_home(path: Path, lat: float, lng: float) -> Place:
     """Write home (id `home`, 40 m), replacing any earlier one."""
     with _write_lock:
         places = [p for p in _load_for_write(path) if p.id != HOME_ID]
-        home = Place(HOME_ID, HOME_NAME, (), "home", lat, lng, HOME_RADIUS_M)
-        place_cards.ensure_card(HOME_NAME, HOME_ID)    # the card home already has, else a new one
+        old = _raw_entry(path, HOME_ID)
+        # The card home already has, else a new one, carrying what the old entry called it.
+        place_cards.ensure_card(HOME_NAME, HOME_ID, old)
+        aliases = tuple(str(a) for a in (old or {}).get("aliases") or ())
+        home = Place(HOME_ID, HOME_NAME, aliases, "home", lat, lng, HOME_RADIUS_M)
         save_places(path, [*places, home], drop={HOME_ID})
         return home
 

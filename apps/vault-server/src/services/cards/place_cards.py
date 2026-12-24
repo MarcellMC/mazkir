@@ -80,12 +80,36 @@ def card_for(place_id: str) -> Card | None:
     return _card(place_id)[1]
 
 
-def ensure_card(name: str, place_id: str) -> Card | None:
+def json_names(name: str, entry: dict | None) -> list[str]:
+    """What an uncarded `places.json` entry would lose once a card named `name` supplies its words.
+
+    Its JSON name when it differs from `name`, then its JSON aliases; each once,
+    none equal to `name`. A pause entry names nothing and carries nothing.
+    """
+    if not entry or entry.get("kind") == "pause":
+        return []
+    out: list[str] = []
+    seen = {name_key(name)}
+    for text in (entry.get("name"), *(entry.get("aliases") or ())):
+        text = str(text or "").strip()
+        if text and name_key(text) not in seen:
+            seen.add(name_key(text))
+            out.append(text)
+    return out
+
+
+def ensure_card(name: str, place_id: str, entry: dict | None = None) -> Card | None:
     """The place card for `place_id`: the one already linked, a hand-made one of this name, or a new one.
 
-    None, with a warning, when the name belongs to another card (a person "Sam",
-    a retired place) or the card cannot be written: the caller then keeps the
-    name in `places.json`, so a place never loses its name.
+    `entry` is the place's raw `places.json` entry when it has one. Linking it
+    to a card means the next save strips its JSON name and aliases, so they are
+    put on the card first, in the same write that links it (`json_names`): the
+    JSON name, when it differs, as an alias. Every path that links a card to an
+    existing entry passes it here, the migration included.
+
+    None, with a warning, when the name (or one carried) belongs to another
+    card (a person "Sam", a retired place) or the card cannot be written: the
+    caller then keeps the names in `places.json`, so a place never loses one.
     """
     att = _attached
     if att is None:
@@ -95,14 +119,20 @@ def ensure_card(name: str, place_id: str) -> Card | None:
         linked = att.index.place_card(place_id)
         if linked is not None:
             return linked
+        carry = json_names(name, entry)
         holders = att.index.candidates(name)
         if not holders:
-            return att.store.create("place", name, {}, f"# {name}\n", today=att.today(),
+            fields = {"aliases": carry} if carry else {}
+            return att.store.create("place", name, fields, f"# {name}\n", today=att.today(),
                                     system_fields={"place_id": place_id})
         mine = holders[0]
         if (len(holders) == 1 and mine.category == "place" and mine.status in _LIVE
                 and place_id_of(mine) is None):
-            return att.store.update(mine.name, system_fields={"place_id": place_id}, today=att.today())
+            had = {name_key(t) for t in (mine.name, *mine.aliases)}
+            new = [t for t in carry if name_key(t) not in had]
+            fields = {"aliases": [*mine.aliases, *new]} if new else {}
+            return att.store.update(mine.name, set_fields=fields, system_fields={"place_id": place_id},
+                                    today=att.today())
         held = ", ".join(f"{c.name!r} ({c.category}, {c.status})" for c in holders)
         logger.warning("Place %r keeps its name in places.json: the name belongs to the card %s", name, held)
     except Exception as e:  # a card that cannot be written must never cost the place its name
