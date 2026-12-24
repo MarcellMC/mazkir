@@ -155,10 +155,14 @@ def test_list_fields_given_as_string_are_schema_invalid(vault, store, field):
     assert updated["error"]["code"] == "SCHEMA_INVALID"
 
 
-def test_create_place_card_is_refused(store):
-    result = handlers.create_card(store, {"category": "place", "name": "Cafe"}, TODAY)
-    assert result["error"]["code"] == "SCHEMA_INVALID"
-    assert "places migration" in result["error"]["message"]
+def test_create_card_tool_cannot_set_place_id(vault, store):
+    result = handlers.create_card(
+        store, {"category": "place", "name": "Cafe", "fields": {"place_id": "cafe"}}, TODAY)
+    assert result["ok"] is False and result["error"]["code"] == "SCHEMA_INVALID"
+    created = handlers.create_card(store, {"category": "place", "name": "Cafe"}, TODAY)
+    assert created["ok"] is True
+    result = handlers.update_card(store, {"name": "Cafe", "fields": {"place_id": "cafe"}}, TODAY)
+    assert result["ok"] is False and result["error"]["code"] == "SCHEMA_INVALID"
 
 
 def test_delete_card_removes_card(vault, index, store):
