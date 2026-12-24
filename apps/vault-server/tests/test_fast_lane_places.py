@@ -113,3 +113,12 @@ def test_set_home_replaces_the_previous_home(tmp_path):
     home = set_home(p, 32.001, 34.0)
     homes = [x for x in load_places(p) if x.id == "home"]
     assert homes == [home] and home.radius_m == 40 and home.name == "Home"
+
+
+def test_an_exact_name_beats_an_alias_whatever_the_file_order():
+    older = Place("pool", "Pool", ("dog park",), "sport")      # an older place that lists the name as an alias
+    newer = Place("dog-park", "Dog park", (), None)
+    assert match_place("dog park", [older, newer]).id == "dog-park"
+    assert match_place("dog park", [newer, older]).id == "dog-park"
+    assert match_place("Pool", [newer, older]).id == "pool"
+    assert match_place("the dog park", [older]).id == "pool"   # still found by alias when no name matches

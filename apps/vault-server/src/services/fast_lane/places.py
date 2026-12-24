@@ -254,10 +254,14 @@ def match_place(text: str | None, places: list[Place]) -> Place | None:
     if not text:
         return None
     wanted = _norm(text)
-    for place in places:
-        if place.kind == PAUSE_KIND:
-            continue
-        if wanted in {_norm(place.name), *(_norm(a) for a in place.aliases)}:
+    named = [p for p in places if p.kind != PAUSE_KIND]
+    # An exact name beats an alias whatever the file order: "Dog park" is the place called that,
+    # not an older place that lists it as an alias.
+    for place in named:
+        if _norm(place.name) == wanted:
+            return place
+    for place in named:
+        if wanted in {_norm(a) for a in place.aliases}:
             return place
     return None
 
