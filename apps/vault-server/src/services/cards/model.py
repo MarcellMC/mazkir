@@ -68,6 +68,13 @@ def name_key(text: str) -> str:
     return " ".join(str(text).split()).casefold()
 
 
+def normal_place_id(value: Any) -> str | None:
+    """A `place_id` as text: a hand edit may leave a YAML int (`place_id: 2024`) or stray spaces."""
+    if value is None:
+        return None
+    return str(value).strip() or None
+
+
 def card_filename(name: str) -> str:
     return _FILENAME_BAD.sub("-", name).lstrip(".") + ".md"
 

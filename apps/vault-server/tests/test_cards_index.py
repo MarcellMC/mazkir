@@ -249,3 +249,29 @@ def test_index_line_says_paused(tmp_path):
     idx = CardIndex(tmp_path)
     assert idx.index_line(idx.get("Guitar")) == "Guitar · activity · #task · paused"
     assert idx.index_line(idx.get("Running")) == "Running · activity"
+
+
+def place(name, **extra):
+    return {"type": "card", "category": "place", "name": name, "status": "active", **extra}
+
+
+def test_index_finds_place_card_by_place_id(tmp_path, caplog):
+    write_card(tmp_path, "places/Corner Café.md", place("Corner Café", place_id="corner-cafe"))
+    write_card(tmp_path, "places/Old Café.md", place("Old Café", place_id="old-cafe", status="retired"))
+    write_card(tmp_path, "places/Hand made.md", place("Hand made"))
+    write_card(tmp_path, "places/Paused.md", place("Paused", place_id="paused", status="paused"))
+    idx = CardIndex(tmp_path)
+    assert idx.place_card("corner-cafe").name == "Corner Café"
+    assert idx.place_card("old-cafe") is None
+    assert idx.place_card("paused").name == "Paused"
+    assert idx.place_card("nope") is None
+    assert {c.name for c in idx.place_cards()} == {"Corner Café", "Hand made", "Paused"}
+
+
+def test_duplicate_place_id_first_path_wins_and_logs(tmp_path, caplog):
+    write_card(tmp_path, "places/B.md", place("B", place_id="same"))
+    write_card(tmp_path, "places/A.md", place("A", place_id="same"))
+    idx = CardIndex(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        assert idx.place_card("same").name == "A"
+    assert "same" in caplog.text and "places/B.md" in caplog.text

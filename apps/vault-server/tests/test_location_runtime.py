@@ -89,6 +89,42 @@ def test_home_is_found_and_announced(tmp_path):
     assert [i["receipt"]["text"] for i in deps.outbox.serve()] == ["I found home — trips from here will fill your day."]
 
 
+def test_a_home_that_cannot_be_written_costs_no_events(tmp_path, monkeypatch, caplog):
+    """Memory cards step 3: set_home can raise (its card); the tick's events still queue and state saves."""
+    import logging
+
+    from src.services.fast_lane import places as places_mod
+    from src.services.location_store import append_point
+
+    deps, _ = make_deps(tmp_path)
+    deps.places_path.write_text('{"places": []}')
+    for day in (10, 11, 12):
+        for f in Track(t(day, 1, 0)).stay(240).fixes:
+            append_point(tmp_path / "loc", {"source": "telegram", "kind": "live", "ts": f.ts, "lat": f.lat,
+                                            "lng": f.lng, "accuracy_m": 8}, "Asia/Jerusalem")
+    rt = LocationRuntime(tmp_path / "loc", deps, synchronous=True)
+    track = walk_out()
+    for p in points(track):
+        rt.feed(p)
+
+    def fails(*a, **k):
+        raise RuntimeError("the card store is down")
+
+    monkeypatch.setattr(places_mod, "set_home", fails)
+    dispatched = []
+    real = rt._dispatch
+    monkeypatch.setattr(rt, "_dispatch", lambda seq, ev: (dispatched.append(ev.kind), real(seq, ev)))
+    state = tmp_path / "loc" / "state.json"
+    before = state.read_text()
+    with caplog.at_level(logging.WARNING):
+        rt.tick(track.fixes[-1].ts + dt.timedelta(minutes=31))
+    assert "SHARE_ENDED" in dispatched
+    assert state.read_text() != before                       # the tracker's tick was saved
+    assert rt.tracker.home is None and not any(p.id == "home" for p in load_places(deps.places_path))
+    [warning] = [r for r in caplog.records if "learning home failed" in r.getMessage()]
+    assert "RuntimeError" in warning.getMessage() and "down" not in warning.getMessage()
+
+
 def test_tap_on_a_stop_option_answers_it(tmp_path):
     deps, _ = make_deps(tmp_path)
     rt = LocationRuntime(tmp_path / "loc", deps, synchronous=True)

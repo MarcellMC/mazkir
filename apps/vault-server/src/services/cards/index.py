@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import frontmatter
 
-from .model import Card, CardError, name_key, parse_card
+from .model import Card, CardError, name_key, normal_place_id, parse_card
 from .task_rules import DONE_IN_INDEX_DAYS, as_date
 
 logger = logging.getLogger(__name__)
@@ -142,6 +142,23 @@ class CardIndex:
     def get(self, name: str) -> Card | None:
         found = self.candidates(name)
         return found[0] if len(found) == 1 else None
+
+    def place_cards(self) -> list[Card]:
+        """Active and paused place cards, with or without a `place_id`."""
+        return [c for c in self.all() if c.category == "place" and c.status in ("active", "paused")]
+
+    def place_card(self, place_id: str) -> Card | None:
+        """The active or paused place card with this `place_id`; the first by path wins."""
+        want = normal_place_id(place_id)
+        if want is None:
+            return None
+        found = [c for c in self.place_cards() if normal_place_id(c.meta.get("place_id")) == want]
+        if len(found) > 1:
+            logger.warning(
+                "place_id %r is on %d cards, using %s; also: %s",
+                place_id, len(found), found[0].path, ", ".join(c.path for c in found[1:]),
+            )
+        return found[0] if found else None
 
     def names(self) -> list[str]:
         """Each name once, from the cards `index_lines` shows: the router's card enum.

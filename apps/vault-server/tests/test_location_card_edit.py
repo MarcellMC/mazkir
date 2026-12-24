@@ -21,8 +21,9 @@ from src.api.routes import locations as route
 from src.auth import verify_api_key
 from src.services import claude_service
 from src.services.approval import resolve_state
-from src.services.fast_lane.places import PAUSE_KIND, load_places
+from src.services.fast_lane.places import PAUSE_KIND, learn_place, load_places
 from src.services.location import card as card_mod
+from src.services.location import card_undo
 from src.services.location import edits as edits_mod
 from src.services.location import runtime as runtime_mod
 from src.services.location.edits import trip_of
@@ -33,6 +34,7 @@ from src.services.location.writer import fragments
 from tests.location_fixtures import HOME, Track, feed_all, t
 from tests.location_pipeline_fixtures import make_deps
 from tests.test_location_edits import TRIP, closed_trip, record_points
+from tests.test_place_cards import TODAY, attached_cards, place_card_files, raw
 
 COORD = re.compile(r"\d{1,3}\.\d{3,}")
 
@@ -1024,6 +1026,70 @@ def test_undo_pause_keeps_a_spot_another_trip_uses(uenv, tmp_path):
     deps.records.save(other)
     assert undo(client, deps).status_code == 200
     assert [p.id for p in pause_spots(tmp_path)] == [spot.id]
+
+
+@pytest.fixture
+def cards(tmp_path):
+    return attached_cards(tmp_path)          # conftest detaches after every test
+
+
+def _another_trip_stopped_at(deps, place_id):
+    other = json.loads(json.dumps(deps.records.get(TRIP)))
+    other.update(id="9f8e7d6c", undo=[], edits=[])
+    other["trip"]["stops"][0]["place_id"] = place_id
+    deps.records.save(other)
+
+
+def test_undo_drops_the_created_place_card_only(cards, uenv):
+    """Memory cards step 3: the place an edit learned goes with its card; an older place card stays."""
+    client, deps, _ = uenv
+    cafe, _ = learn_place(deps.places_path, "Corner Café", 31.5, 35.5, 10.0)
+    _another_trip_stopped_at(deps, cafe.id)
+    r = edit(client, version(deps), "name_stop", "s1", name="Fetch", place="Dog park")
+    assert r.status_code == 200, r.text
+    [park] = [p for p in load_places(deps.places_path) if p.name == "Dog park"]
+    assert "Dog park.md" in place_card_files(cards) and park.id in raw(deps.places_path)
+
+    assert undo(client, deps).status_code == 200
+    assert park.id not in raw(deps.places_path) and "Dog park.md" not in place_card_files(cards)
+    assert cafe.id in raw(deps.places_path) and "Corner Café.md" in place_card_files(cards)
+    assert [p.name for p in load_places(deps.places_path) if p.id == cafe.id] == ["Corner Café"]
+
+
+def test_an_undo_whose_place_drop_fails_is_still_done(cards, uenv, monkeypatch):
+    """The undo is saved before its places are dropped: a card-layer error keeps the place, never fails the tap."""
+    from src.services.fast_lane import places as places_mod
+
+    client, deps, _ = uenv
+    r = edit(client, version(deps), "name_stop", "s1", name="Fetch", place="Dog park")
+    assert r.status_code == 200, r.text
+    [park] = [p for p in load_places(deps.places_path) if p.name == "Dog park"]
+
+    def broken(path):
+        raise RuntimeError("the card store is down")
+
+    monkeypatch.setattr(places_mod, "places_for_write", broken)
+    r = undo(client, deps)
+    assert r.status_code == 200, r.text
+    assert r.json()["toast"] == "Undone"
+    assert part(r.json()["card"], "s1")["name"] is None
+    assert park.id in raw(deps.places_path) and "Dog park.md" in place_card_files(cards)
+
+
+def test_dropping_places_keeps_one_a_stop_uses_and_an_edited_card(cards, uenv):
+    _, deps, _ = uenv
+    cafe, _ = learn_place(deps.places_path, "Corner Café", 31.5, 35.5, 10.0)
+    park, _ = learn_place(deps.places_path, "Dog park", 31.6, 35.6, 10.0)
+    club, _ = learn_place(deps.places_path, "Sports club", 31.7, 35.7, 10.0)
+    cards.store.update("Sports club", set_fields={"aliases": ["the club"]}, today=TODAY)
+    _another_trip_stopped_at(deps, cafe.id)
+    card_undo._drop_places([cafe.id, park.id, club.id], deps.records.get(TRIP), deps)
+    entries = raw(deps.places_path)
+    assert cafe.id in entries and park.id not in entries and club.id not in entries
+    files = place_card_files(cards)
+    assert "Corner Café.md" in files and "Dog park.md" not in files
+    assert "Sports club.md" in files                       # edited since: kept, known by name again
+    assert [p.card_only for p in load_places(deps.places_path) if p.name == "Sports club"] == [True]
 
 
 def test_undo_entries_capped_at_20(uenv):

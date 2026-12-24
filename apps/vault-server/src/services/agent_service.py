@@ -277,6 +277,7 @@ class AgentService:
         router: Any = None,
         cards: Any = None,
         card_store: Any = None,
+        places_path: Path | None = None,
     ):
         self.claude = claude
         self.vault = vault
@@ -291,6 +292,8 @@ class AgentService:
         # Memory cards: the four card tools exist only when an index is given.
         self.cards = cards
         self.card_store = card_store
+        # places.json: a place card the agent creates gets its place there (memory cards step 3).
+        self.places_path = places_path
         self.max_iterations = 10
         self.pending_confirmations: dict[str, PendingAction] = {}
         # Transient: set during a streaming handle_message turn, cleared in finally.
@@ -1370,7 +1373,7 @@ class AgentService:
                             "wikilinks": {"type": "array", "items": {"type": "string"}, "description": "Wikilinks (optional)"},
                             "card": {
                                 "type": "string",
-                                "description": "A memory card this block belongs to (its name or alias). Optional.",
+                                "description": "A memory card this block belongs to (its name or alias): an activity, person or group, never a place (a place goes in `location`). Optional.",
                             },
                             "proposed": {
                                 "type": "boolean",
@@ -1465,7 +1468,7 @@ class AgentService:
                             },
                             "card": {
                                 "type": ["string", "null"],
-                                "description": "A memory card this block belongs to (its name or alias). Optional. Send null to remove the link.",
+                                "description": "A memory card this block belongs to (its name or alias): an activity, person or group, never a place (a place goes in `location`). Optional. Send null to remove the link.",
                             },
                             "revert_fields": {
                                 "type": "array", "items": {"type": "string"},
@@ -1584,9 +1587,10 @@ class AgentService:
                 "schema": {
                     "name": "create_card",
                     "description": (
-                        "Create a memory card for a person, group or activity Mazkir should "
-                        "remember. Put a field in `inferred` only when you worked it out yourself "
-                        "rather than heard it."
+                        "Create a memory card for a person, group, activity or place Mazkir should "
+                        "remember. A place card is the place's name and aliases; Mazkir gives it its "
+                        "place (`place_id` is Mazkir's, never set it). Put a field in `inferred` only "
+                        "when you worked it out yourself rather than heard it."
                     ),
                     "input_schema": {
                         "type": "object",
@@ -1806,6 +1810,7 @@ class AgentService:
                 self.cards, self.events, self.vault,
                 text=text, reply_text=(reply_to or {}).get("text"),
                 now=_dt.datetime.now(self.vault.tz),
+                at_place=self._place_at_now(chat_id),
             )
             context = dataclasses.replace(context, cards=section, card_paths=paths)
 
@@ -3797,7 +3802,8 @@ class AgentService:
 
     def _tool_create_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import create_card
-        return self._card_store_or_error() or create_card(self.card_store, params, self._card_today())
+        return self._card_store_or_error() or create_card(self.card_store, params, self._card_today(),
+                                                          places_path=self.places_path)
 
     def _tool_update_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import update_card
@@ -4043,6 +4049,19 @@ class AgentService:
             op = "name_trip"
         return self._tool_edit_trip({"trip_id": params["trip_id"], "op": op, **args})
 
+    def _place_at_now(self, chat_id: int) -> str | None:
+        """The place the user's open stop is at, if known; None with no trip runtime or on any failure."""
+        try:
+            from src.services.location import now as location_now, runtime as location_runtime
+
+            rt = location_runtime.get_runtime()
+            if rt is None:
+                return None
+            return (location_now.where_now(rt, chat_id).get("at_stop") or {}).get("place") or None
+        except Exception as exc:
+            logger.debug(f"Could not tell which place the user is at: {type(exc).__name__}")
+            return None
+
     def _tool_get_trip(self, params: dict) -> dict:
         from src.services.location import runtime as location_runtime, view
 
@@ -4191,6 +4210,7 @@ class AgentService:
         return None
 
     def _tool_edit_place(self, params: dict) -> dict:
+        from src.services.cards.store import CardWriteError
         from src.services.location import places_edit, runtime as location_runtime
 
         rt = location_runtime.get_runtime()
@@ -4203,18 +4223,28 @@ class AgentService:
             return err(ErrorCode.PATH_NOT_FOUND, "search again")
         except ValueError as exc:
             return err(ErrorCode.STATE_CONFLICT, str(exc))
+        except CardWriteError as exc:   # the place card refused (a name another card holds)
+            return err(exc.code, exc.message)
 
     def _event_card_link(self, params: dict) -> tuple[str | None, dict | None]:
         """`(link, error)` for an event tool's `card` param.
 
         With no card index the param is ignored. A name that resolves to no
-        single card is an error, since writing it would link the block to nothing.
+        single card is an error, since writing it would link the block to nothing,
+        and so is a place card: a block's place is its location (ruling R9).
         """
         name = params.get("card")
         if self.cards is None or not name:
             return None, None
         from src.services.cards.facts import card_ref
         link = card_ref(self.cards, name)
+        named = self.cards.get(name) if link is None else None
+        if named is not None and named.category == "place":
+            return None, err(
+                ErrorCode.SCHEMA_INVALID,
+                f"{named.name!r} is a place card; a block's place is set with its location "
+                "(the `location` field), not `card`, which names an activity, person or group",
+            )
         if link is None:
             return None, err(
                 ErrorCode.PATH_NOT_FOUND,

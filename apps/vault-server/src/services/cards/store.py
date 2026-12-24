@@ -30,7 +30,9 @@ from .model import (
 
 CARDS_FOLDER = "20-cards"
 HISTORY_HEADING = "## History"
-NO_PLACE_CARDS = "place cards arrive with the places migration"
+# Fields only Mazkir sets: a caller passes them as `system_fields`, never as `fields`.
+_SYSTEM_FIELDS: dict[str, frozenset[str]] = {"place": frozenset({"place_id"})}
+_ALL_SYSTEM_FIELDS = frozenset().union(*_SYSTEM_FIELDS.values())
 
 # Fields of every card that a caller may set. `type`, `path`, `created`, `updated`
 # belong to the store; `name` changes only through rename and `category` never.
@@ -41,7 +43,7 @@ _CATEGORY_FIELDS: dict[str, frozenset[str]] = {
     "activity": ACTIVITY_FIELDS,
     "person": PERSON_FIELDS,
     "group": GROUP_FIELDS,
-    "place": PLACE_FIELDS,
+    "place": PLACE_FIELDS - _ALL_SYSTEM_FIELDS,
 }
 # Link fields that name several cards: a lone string is stored as a one-item list.
 _MANY_LINKS = frozenset({"with", "people", "member_of"})
@@ -124,6 +126,8 @@ class CardStore:
     def _check_fields(self, category: str, fields: dict) -> None:
         allowed = _CORE_SETTABLE | _CATEGORY_FIELDS.get(category, frozenset())
         for field in fields:
+            if field in _ALL_SYSTEM_FIELDS:
+                raise self._fail(ErrorCode.SCHEMA_INVALID, f"{field} is managed by Mazkir")
             if field in _STORE_OWNED:
                 hint = " (use rename)" if field == "name" else ""
                 raise self._fail(
@@ -133,6 +137,17 @@ class CardStore:
                 raise self._fail(
                     ErrorCode.SCHEMA_INVALID, f"Field {field!r} is not a field of {category} cards."
                 )
+
+    def _check_system_fields(self, category: str, system_fields: dict | None) -> dict:
+        system_fields = dict(system_fields or {})
+        for field, value in system_fields.items():
+            if field not in _SYSTEM_FIELDS.get(category, frozenset()):
+                raise self._fail(
+                    ErrorCode.SCHEMA_INVALID, f"System field {field!r} does not apply to {category} cards."
+                )
+            if not isinstance(value, str) or not value.strip():
+                raise self._fail(ErrorCode.SCHEMA_INVALID, f"{field} must be a non-empty string.")
+        return system_fields
 
     def _normalised(self, fields: dict) -> dict:
         return {k: _normalise_link(k, v) if k in LINK_FIELDS else v for k, v in fields.items()}
@@ -174,10 +189,17 @@ class CardStore:
 
     # -- writes ----------------------------------------------------------
 
-    def create(self, category: str, name: str, fields: dict, body: str = "", *, today: date) -> Card:
+    def create(
+        self,
+        category: str,
+        name: str,
+        fields: dict,
+        body: str = "",
+        *,
+        today: date,
+        system_fields: dict | None = None,
+    ) -> Card:
         with self._lock:
-            if category == "place":
-                raise self._fail(ErrorCode.SCHEMA_INVALID, NO_PLACE_CARDS)
             if category not in CATEGORIES:
                 raise self._fail(
                     ErrorCode.SCHEMA_INVALID,
@@ -187,6 +209,7 @@ class CardStore:
             fields = dict(fields or {})
             self._check_fields(category, fields)
             fields = self._normalised(fields)
+            system_fields = self._check_system_fields(category, system_fields)
 
             aliases = list(fields.get("aliases") or [])
             self._check_names_free([name, *map(str, aliases)])
@@ -198,6 +221,7 @@ class CardStore:
             stamp = today.isoformat()
             meta: dict = {"type": "card", "category": category, "name": name, "status": "active"}
             meta.update(fields)
+            meta.update(system_fields)
             meta["created"] = stamp
             meta["updated"] = stamp
             self._check_schema(meta, FOLDER_FOR[category])
@@ -213,6 +237,7 @@ class CardStore:
         history: str | None = None,
         body: str | None = None,
         today: date,
+        system_fields: dict | None = None,
     ) -> Card:
         """`body` replaces the card's body before `append_body` and `history` apply."""
         with self._lock:
@@ -220,7 +245,10 @@ class CardStore:
             set_fields = dict(set_fields or {})
             unset = list(unset or [])
             self._check_fields(card.category, set_fields)
+            system_fields = self._check_system_fields(card.category, system_fields)
             for field in unset:
+                if field in _ALL_SYSTEM_FIELDS:
+                    raise self._fail(ErrorCode.SCHEMA_INVALID, f"{field} is managed by Mazkir")
                 if field in _STORE_OWNED or field in _REQUIRED:
                     raise self._fail(ErrorCode.SCHEMA_INVALID, f"Field {field!r} cannot be removed.")
             set_fields = self._normalised(set_fields)
@@ -236,6 +264,7 @@ class CardStore:
 
             touched = [f for f in (*set_fields, *unset) if f != "inferred"]
             meta.update(set_fields)
+            meta.update(system_fields)
             for field in unset:
                 meta.pop(field, None)
             if "inferred" in set_fields:

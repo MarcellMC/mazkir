@@ -67,9 +67,22 @@ def _reply_block_card(index: CardIndex, events: Any, reply_text: str | None) -> 
     return None
 
 
+def _place_cards_here(index: CardIndex, at_place: str | None) -> list[Card]:
+    """The place card named `at_place`, then the active activities linked to it by `place`."""
+    if not at_place:
+        return []
+    place = next((c for c in index.candidates(at_place) if c.category == "place" and c.status in ("active", "paused")), None)
+    if place is None:
+        return []
+    return [place] + [
+        c for field, c in index.linked_from(place.name)
+        if field == "place" and c.category == "activity" and c.status == "active"
+    ]
+
+
 def triggered_cards(
     index: CardIndex, events: Any, *, text: str, reply_text: str | None,
-    now: dt.datetime, limit: int = MAX_CARDS,
+    now: dt.datetime, limit: int = MAX_CARDS, at_place: str | None = None,
 ) -> list[Card]:
     found: list[Card] = []
     seen: set[str] = set()
@@ -85,6 +98,7 @@ def triggered_cards(
     block = _reply_block_card(index, events, reply_text)
     if block is not None:
         add([block])
+    add(_place_cards_here(index, at_place))
     add([
         c for c in index.all()
         if c.category == "activity" and c.status == "active" and _window_open(c.meta.get("usually"), now)
@@ -158,10 +172,11 @@ def render_cards(index: CardIndex, events: Any, vault: Any, cards: list[Card], t
 
 def loaded_cards(
     index: CardIndex, events: Any, vault: Any, *, text: str, reply_text: str | None, now: dt.datetime,
+    at_place: str | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """The loaded cards as prompt text and their paths, or ("", ()). Never raises: a turn must not fail over a card."""
     try:
-        cards = triggered_cards(index, events, text=text, reply_text=reply_text, now=now)
+        cards = triggered_cards(index, events, text=text, reply_text=reply_text, now=now, at_place=at_place)
         if not cards:
             return "", ()
         return render_cards(index, events, vault, cards, now.date()), tuple(c.path for c in cards)

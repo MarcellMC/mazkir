@@ -1,6 +1,7 @@
 """Card tools: read_card, create_card, update_card, delete_card (memory cards, step 1, task 4)."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
@@ -10,6 +11,7 @@ import pytest
 from src.services.agent_service import AgentService
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore
+from src.services.fast_lane import places as places_mod
 from src.services.preview import render_preview
 from src.services.tool_handlers import cards as handlers
 from src.services.vault_service import VaultService
@@ -155,10 +157,14 @@ def test_list_fields_given_as_string_are_schema_invalid(vault, store, field):
     assert updated["error"]["code"] == "SCHEMA_INVALID"
 
 
-def test_create_place_card_is_refused(store):
-    result = handlers.create_card(store, {"category": "place", "name": "Cafe"}, TODAY)
-    assert result["error"]["code"] == "SCHEMA_INVALID"
-    assert "places migration" in result["error"]["message"]
+def test_create_card_tool_cannot_set_place_id(vault, store):
+    result = handlers.create_card(
+        store, {"category": "place", "name": "Cafe", "fields": {"place_id": "cafe"}}, TODAY)
+    assert result["ok"] is False and result["error"]["code"] == "SCHEMA_INVALID"
+    created = handlers.create_card(store, {"category": "place", "name": "Cafe"}, TODAY)
+    assert created["ok"] is True
+    result = handlers.update_card(store, {"name": "Cafe", "fields": {"place_id": "cafe"}}, TODAY)
+    assert result["ok"] is False and result["error"]["code"] == "SCHEMA_INVALID"
 
 
 def test_delete_card_removes_card(vault, index, store):
@@ -336,3 +342,93 @@ def test_delete_preview_counts_ledger_blocks(vault, index, store, tmp_path):
     events.save_events(date, [{"id": "c", "name": "z", "start_time": f"{date}T10:00:00",
                                "end_time": f"{date}T11:00:00", "source": "manual", "card": "[[Solo]]"}])
     assert "Still linked from: 1 ledger block. " in render_preview("delete_card", {"name": "Solo"}, ctx)
+
+
+# -- memory cards step 3: a place card the agent creates gets its place --------------------------
+
+
+@pytest.fixture
+def placed(vault, index, store, tmp_path):
+    places_mod.attach_cards(index, store, lambda: TODAY)
+    yield tmp_path / "places.json"
+    places_mod.detach_cards()
+
+
+def entries(path):
+    return {e["id"]: e for e in json.loads(path.read_text(encoding="utf-8"))["places"]}
+
+
+def test_create_card_place_gets_a_place_id(vault, index, store, placed):
+    result = handlers.create_card(
+        store, {"category": "place", "name": "Dog park", "fields": {"aliases": ["the park"]}}, TODAY,
+        places_path=placed)
+    assert result["ok"] is True, result
+    assert result["data"] == {"name": "Dog park", "path": "20-cards/places/Dog park.md"}
+    entry = entries(placed)["dog-park"]
+    assert "name" not in entry and "lat" not in entry                # the words are the card's
+    card = index.get("Dog park")
+    assert card.meta["place_id"] == "dog-park" and card.aliases == ("the park",)
+    assert places_mod.match_place("the park", places_mod.load_places(placed)).id == "dog-park"
+
+
+def test_create_card_place_for_a_place_named_in_the_json_links_it(vault, index, store, placed):
+    """Before the migration a place may hold its name in places.json: the new card becomes its card,
+    and takes its JSON aliases first, so the save that strips them from the JSON loses nothing."""
+    placed.write_text(json.dumps({"places": [
+        {"id": "gym", "name": "gym", "aliases": ["the gym", "Gym"], "kind": None, "lat": 10.5, "lng": 20.5}]}))
+    assert handlers.create_card(store, {"category": "place", "name": "Gym"}, TODAY, places_path=placed)["ok"]
+    card = index.get("Gym")
+    assert card.meta["place_id"] == "gym" and card.aliases == ("the gym",)
+    places_mod.add_place(placed, "Corner Café")                       # a later save strips the JSON names
+    assert set(entries(placed)) == {"gym", "corner-café"}
+    gym = entries(placed)["gym"]
+    assert "name" not in gym and "aliases" not in gym and gym["lat"] == 10.5
+    assert places_mod.match_place("the gym", places_mod.load_places(placed)).id == "gym"
+
+
+def test_create_card_place_never_links_by_an_alias(vault, index, store, placed):
+    """ "Dog park" is an alias of "Dog park Electra", not its name: the new card gets a place of its own."""
+    placed.write_text(json.dumps({"places": [
+        {"id": "dog-park-electra", "name": "Dog park Electra", "aliases": ["dog park"], "kind": None,
+         "lat": 10.5, "lng": 20.5}]}))
+    assert handlers.create_card(store, {"category": "place", "name": "Dog park"}, TODAY, places_path=placed)["ok"]
+    assert index.get("Dog park").meta["place_id"] == "dog-park"
+    places_mod.add_place(placed, "Corner Café")                       # a later save
+    electra = entries(placed)["dog-park-electra"]
+    assert (electra["name"], electra["aliases"], electra["lat"]) == ("Dog park Electra", ["dog park"], 10.5)
+    assert "name" not in entries(placed)["dog-park"]
+    by_id = {p.id: p for p in places_mod.load_places(placed)}
+    assert by_id["dog-park-electra"].name == "Dog park Electra" and by_id["dog-park"].name == "Dog park"
+
+
+def test_a_json_alias_another_card_holds_keeps_the_entry_named(vault, index, store, placed):
+    """Carrying an alias the cards refuse would lose it: the card is not linked, the JSON keeps every name."""
+    store.create("person", "Sam", {}, today=TODAY)
+    placed.write_text(json.dumps({"places": [
+        {"id": "gym", "name": "Gym", "aliases": ["Sam"], "kind": None, "lat": 10.5, "lng": 20.5}]}))
+    assert handlers.create_card(store, {"category": "place", "name": "Gym"}, TODAY, places_path=placed)["ok"]
+    assert "place_id" not in index.get("Gym").meta
+    places_mod.add_place(placed, "Corner Café")
+    assert (entries(placed)["gym"]["name"], entries(placed)["gym"]["aliases"]) == ("Gym", ["Sam"])
+
+
+def test_create_card_place_refused_writes_no_place(vault, store, placed):
+    store.create("person", "Sam", {}, today=TODAY)
+    result = handlers.create_card(store, {"category": "place", "name": "Sam"}, TODAY, places_path=placed)
+    assert result["ok"] is False and not placed.exists()
+    result = handlers.create_card(
+        store, {"category": "place", "name": "Cafe", "fields": {"place_id": "cafe"}}, TODAY, places_path=placed)
+    assert result["error"]["code"] == "SCHEMA_INVALID" and not placed.exists()
+
+
+def test_create_card_place_without_places_is_the_card_alone(vault, index, store, tmp_path):
+    assert handlers.create_card(store, {"category": "place", "name": "Dog park"}, TODAY)["ok"]
+    assert "place_id" not in index.get("Dog park").meta and not (tmp_path / "places.json").exists()
+
+
+def test_agent_create_card_place_uses_its_places_path(vault, index, store, placed):
+    agent = AgentService(claude=MagicMock(), vault=vault, memory=MagicMock(), calendar=MagicMock(),
+                         events=MagicMock(), cards=index, card_store=store, places_path=placed)
+    assert "place" in agent.tools["create_card"]["schema"]["description"]
+    assert agent.tools["create_card"]["handler"]({"category": "place", "name": "Dog park"})["ok"]
+    assert index.get("Dog park").meta["place_id"] == "dog-park"

@@ -33,7 +33,7 @@ from src.services.cards.index import CardIndex
 from src.services.fast_lane.places import (PAUSE_KIND, add_pause_spot, learn_place, load_places, match_place,
                                            nearest)
 from src.services.geo import haversine_m
-from src.services.location.context import gather_context
+from src.services.location.context import gather_context, place_card_lines
 from src.services.location.decide import Decision, Option, decide
 from src.services.location.edits import _settle_legs, absorb_added, ended_at, trip_of, window_end
 from src.services.location.guess import Guess, describe_trip, guess
@@ -96,6 +96,20 @@ def _known(deps: TripDeps, confirmed) -> dict:
     return known_names([c.purpose for c in sorted(confirmed, key=lambda c: c.start, reverse=True)], habits)
 
 
+def _place_lines(deps: TripDeps, trip: Trip, stop) -> list[tuple[str, str]]:
+    """Cards of the places the trip has stopped at so far (and this stop), home left out."""
+    if deps.cards is None:
+        return []
+    ids = [s.place_id for s in trip.stops if s.place_id and (stop is None or s.start <= stop.start)]
+    if stop is not None and stop.place_id:
+        ids.append(stop.place_id)
+    try:
+        return place_card_lines(deps.cards, ids)
+    except Exception as exc:                  # a card trouble must never cost the guess
+        logger.warning("place cards unavailable for the guess: %s", type(exc).__name__)
+        return []
+
+
 def _guess(subject: str, trip: Trip, stop, deps: TripDeps, places, *, trip_purpose: str | None = None,
            visits: int = 0, map_places=None) -> tuple[list[Guess], list[dict], list]:
     now = deps.now()
@@ -108,7 +122,7 @@ def _guess(subject: str, trip: Trip, stop, deps: TripDeps, places, *, trip_purpo
     if deps.claude is None:
         return [], [{"purpose": None, "reason": "no model configured"}], history
     lines = gather_context(now, vault=deps.vault, events=deps.events, conversations_dir=deps.conversations_dir,
-                           chat_id=deps.chat_id(), tz=deps.tz)
+                           chat_id=deps.chat_id(), tz=deps.tz, place_lines=_place_lines(deps, trip, stop))
     kept, dropped = guess(subject, describe_trip(trip, stop, places, now, deps.tz, visits=visits), history, lines,
                           deps.claude, model=deps.model, timeout_s=deps.timeout_s, map_places=map_places)
     known = _known(deps, confirmed)

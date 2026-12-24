@@ -45,11 +45,14 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import logging
 from contextlib import ExitStack
 from typing import Any
 
 from src.services.location.edits import trip_of
 from src.services.location.records import next_version
+
+logger = logging.getLogger(__name__)
 
 UNDOABLE = frozenset({"name_trip", "name_stop", "add_stop", "split_stop", "merge_stops", "set_stop_times",
                       "remove_stop", "end_trip_at", "split_trip", "join_trips", "pause"})
@@ -354,7 +357,11 @@ def _take_back(rec: dict[str, Any], entry: dict[str, Any], other: dict[str, Any]
     next_version(rec)
     deps.records.save(rec)
     # 5. Places the edit added (a pause spot, a newly learned name), unless a stop still uses them.
-    _drop_places(entry.get("places_added") or [], rec, deps)
+    # Best effort: the undo is saved already, and a place kept is the safe way to fail.
+    try:
+        _drop_places(entry.get("places_added") or [], rec, deps)
+    except Exception as exc:
+        logger.warning("undo: kept the places the edit added: %s", type(exc).__name__)
     return failed
 
 
@@ -438,25 +445,38 @@ def _unmerge(m: dict[str, Any], deps) -> None:
 
 
 def _drop_places(ids: list[str], rec: dict[str, Any], deps) -> None:
-    from src.services.fast_lane.places import load_places, match_place, save_places
+    """Drop the places the edit added, unless a stop still uses them; then the cards Mazkir made for them.
+
+    Under the places write lock, so a place learned meanwhile is never lost.
+    The JSON goes first: a crash before the card is deleted leaves a card
+    pointing at nothing, never an entry with no name. A card edited since, or
+    a hand-made one the place was linked to, is kept (`delete_created`).
+    """
+    from src.services.cards import place_cards
+    from src.services.fast_lane.places import match_place, places_for_write, save_places
 
     if not ids:
         return
-    places = load_places(deps.places_path)
-    used: set[str] = set()
-    named: list[str] = []
-    for r in deps.records.all():
-        for s in (r.get("trip") or {}).get("stops") or []:
-            if s.get("place_id"):
-                used.add(s["place_id"])
-        named += [i.get("place") for i in (r.get("stops") or {}).values() if isinstance(i, dict) and i.get("place")]
-    for name in named:
-        hit = match_place(name, places)
-        if hit is not None:
-            used.add(hit.id)
-    keep = [p for p in places if p.id not in ids or p.id in used]
-    if len(keep) != len(places):
-        save_places(deps.places_path, keep)
+    with places_for_write(deps.places_path) as places:
+        used: set[str] = set()
+        named: list[str] = []
+        for r in deps.records.all():
+            for s in (r.get("trip") or {}).get("stops") or []:
+                if s.get("place_id"):
+                    used.add(s["place_id"])
+            named += [i.get("place") for i in (r.get("stops") or {}).values()
+                      if isinstance(i, dict) and i.get("place")]
+        for name in named:
+            hit = match_place(name, places)
+            if hit is not None:
+                used.add(hit.id)
+        present = {p.id for p in places if not p.card_only}
+        dropped = {i for i in ids if i in present and i not in used}
+        if not dropped:
+            return
+        save_places(deps.places_path, [p for p in places if p.id not in dropped], drop=dropped)
+        for pid in sorted(dropped):
+            place_cards.delete_created(pid)
 
 
 def _rehome(rec: dict[str, Any], homeless: list[tuple[str, str, list[dict]]], deps) -> None:

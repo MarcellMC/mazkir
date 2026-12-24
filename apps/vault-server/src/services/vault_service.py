@@ -1,11 +1,34 @@
 from pathlib import Path
 from datetime import datetime
+import os
+import uuid
 import frontmatter
 import pytz
 import re
 from typing import Dict, List, Optional
 
 from src.tracing_setup import fs_span
+
+
+def _replace_atomically(file_path: Path, text: str) -> None:
+    """Write `text` to a hidden temp file beside `file_path`, then rename it over the target.
+
+    A reader (the card index, Obsidian) sees the old file or the new one, never
+    a truncated one. The temp name starts with a dot, which the card index and
+    Obsidian skip. An existing file keeps its permissions; a symlink keeps
+    pointing where it did.
+    """
+    target = file_path.resolve() if file_path.is_symlink() else file_path
+    tmp = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            f.write(text)
+        if target.exists():
+            os.chmod(tmp, target.stat().st_mode & 0o7777)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class VaultService:
@@ -86,8 +109,7 @@ class VaultService:
         rendered = frontmatter.dumps(post)
         with fs_span("write", relative_path, "vault") as span:
             span.set_attribute("fs.bytes", len(rendered.encode("utf-8")))
-            with open(file_path, 'w', encoding='utf-8') as f:
-                f.write(rendered)
+            _replace_atomically(file_path, rendered)
 
     def update_file(self, relative_path: str, metadata_updates: Dict):
         """Update frontmatter of existing file

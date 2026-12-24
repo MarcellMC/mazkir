@@ -68,11 +68,41 @@ def test_create_rejects_store_owned_field(store):
     assert code_of(e) == ErrorCode.SCHEMA_INVALID and "created" in e.value.message
 
 
-def test_create_rejects_place_category(store):
+def test_store_creates_a_place_card_with_system_place_id(store, vault, index):
+    card = store.create(
+        "place", "Corner Café", {"aliases": ["the café"]}, "# Corner Café\n",
+        today=TODAY, system_fields={"place_id": "corner-cafe"},
+    )
+    assert card.path == "20-cards/places/Corner Café.md"
+    assert card.meta["place_id"] == "corner-cafe"
+    text = (vault.vault_path / card.path).read_text()
+    assert "lat" not in text and "lng" not in text
+    assert index.place_card("corner-cafe").path == card.path
+
+
+def test_store_refuses_place_id_from_fields(store, vault):
     with pytest.raises(CardWriteError) as e:
-        store.create("place", "Studio", {}, today=TODAY)
+        store.create("place", "X", {"place_id": "x"}, today=TODAY)
+    assert code_of(e) == ErrorCode.SCHEMA_INVALID and "managed by Mazkir" in e.value.message
+    store.create("place", "X", {}, today=TODAY, system_fields={"place_id": "x"})
+    with pytest.raises(CardWriteError) as e:
+        store.update("X", set_fields={"place_id": "y"}, today=TODAY)
     assert code_of(e) == ErrorCode.SCHEMA_INVALID
-    assert e.value.message == "place cards arrive with the places migration"
+    with pytest.raises(CardWriteError) as e:
+        store.update("X", unset=["place_id"], today=TODAY)
+    assert code_of(e) == ErrorCode.SCHEMA_INVALID
+
+
+def test_store_update_takes_place_id_only_as_system_field(store):
+    store.create("place", "X", {}, today=TODAY)
+    card = store.update("X", today=TODAY, system_fields={"place_id": "x"})
+    assert card.meta["place_id"] == "x"
+
+
+def test_system_field_must_fit_the_category(store):
+    with pytest.raises(CardWriteError) as e:
+        store.create("person", "Dani", {}, today=TODAY, system_fields={"place_id": "x"})
+    assert code_of(e) == ErrorCode.SCHEMA_INVALID
 
 
 def test_create_rejects_taken_name_and_alias(store, vault):
