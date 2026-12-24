@@ -37,25 +37,41 @@ class CardFacts:
     time_spent_30d_min: int
 
 
+def block_target(index: CardIndex, name: str) -> Card | None:
+    """The one card a block may link to by this name or alias, else None.
+
+    A block's card names what it is for: an activity, a person or a group,
+    never a place (ruling R9; a block's place is `place_id` / `place_text`).
+    Place cards are left out before the uniqueness check, so a place and an
+    activity a hand edit gave one name still link the activity.
+    """
+    found = [c for c in index.candidates(name) if c.category != "place"]
+    return found[0] if len(found) == 1 else None
+
+
 def card_ref(index: CardIndex | None, *names: str | None) -> str | None:
-    """`[[<card name>]]` for the first name that resolves to exactly one card, else None."""
+    """`[[<card name>]]` for the first name that resolves to exactly one non-place card, else None."""
     if index is None:
         return None
     for name in names:
         if not name or not str(name).strip():
             continue
-        card = index.get(str(name))
+        card = block_target(index, str(name))
         if card is not None:
             return f"[[{card.name}]]"
     return None
 
 
 def block_card(index: CardIndex | None, block: dict) -> Card | None:
-    """The card a block's `card` link points at, by name or alias, so a renamed card still owns it."""
+    """The card a block's `card` link points at, by name or alias, so a renamed card still owns it.
+
+    A link to a place card reads as no link (R9), so nothing is attributed to,
+    or matched through, a place.
+    """
     if index is None:
         return None
     for target in wikilink_targets(block.get("card")):
-        card = index.get(target)
+        card = block_target(index, target)
         if card is not None:
             return card
     return None
@@ -68,7 +84,7 @@ def _owner_lookup(index: CardIndex) -> Callable[[dict], Card | None]:
     def owner(block: dict) -> Card | None:
         for target in wikilink_targets(block.get("card")):
             if target not in seen:
-                seen[target] = index.get(target)
+                seen[target] = block_target(index, target)
             if seen[target] is not None:
                 return seen[target]
         return None

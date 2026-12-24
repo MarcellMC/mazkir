@@ -1373,7 +1373,7 @@ class AgentService:
                             "wikilinks": {"type": "array", "items": {"type": "string"}, "description": "Wikilinks (optional)"},
                             "card": {
                                 "type": "string",
-                                "description": "A memory card this block belongs to (its name or alias). Optional.",
+                                "description": "A memory card this block belongs to (its name or alias): an activity, person or group, never a place (a place goes in `location`). Optional.",
                             },
                             "proposed": {
                                 "type": "boolean",
@@ -1468,7 +1468,7 @@ class AgentService:
                             },
                             "card": {
                                 "type": ["string", "null"],
-                                "description": "A memory card this block belongs to (its name or alias). Optional. Send null to remove the link.",
+                                "description": "A memory card this block belongs to (its name or alias): an activity, person or group, never a place (a place goes in `location`). Optional. Send null to remove the link.",
                             },
                             "revert_fields": {
                                 "type": "array", "items": {"type": "string"},
@@ -4230,13 +4230,21 @@ class AgentService:
         """`(link, error)` for an event tool's `card` param.
 
         With no card index the param is ignored. A name that resolves to no
-        single card is an error, since writing it would link the block to nothing.
+        single card is an error, since writing it would link the block to nothing,
+        and so is a place card: a block's place is its location (ruling R9).
         """
         name = params.get("card")
         if self.cards is None or not name:
             return None, None
         from src.services.cards.facts import card_ref
         link = card_ref(self.cards, name)
+        named = self.cards.get(name) if link is None else None
+        if named is not None and named.category == "place":
+            return None, err(
+                ErrorCode.SCHEMA_INVALID,
+                f"{named.name!r} is a place card; a block's place is set with its location "
+                "(the `location` field), not `card`, which names an activity, person or group",
+            )
         if link is None:
             return None, err(
                 ErrorCode.PATH_NOT_FOUND,
