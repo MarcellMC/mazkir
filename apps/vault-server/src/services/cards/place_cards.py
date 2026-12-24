@@ -75,6 +75,11 @@ def _card(place_id: str) -> tuple[Attached, Card] | tuple[None, None]:
     return (att, card) if card is not None else (None, None)
 
 
+def card_for(place_id: str) -> Card | None:
+    """The active or paused place card linked to `place_id`; None when there is none or cards are off."""
+    return _card(place_id)[1]
+
+
 def ensure_card(name: str, place_id: str) -> Card | None:
     """The place card for `place_id`: the one already linked, a hand-made one of this name, or a new one.
 

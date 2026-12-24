@@ -16,7 +16,6 @@ shadow's own thread, so the reply never waits for them.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import logging
 import statistics
 from dataclasses import dataclass, field, replace
@@ -26,6 +25,7 @@ from typing import Any
 from src.services.conversation_text import conversation_log_text
 from src.services.daily_tasks import parse_all_todos
 from src.services.fast_lane.contract import extract_hashtags
+from src.services.fast_lane.places import PAUSE_KIND, load_places
 
 logger = logging.getLogger(__name__)
 
@@ -154,12 +154,18 @@ def habits_of(vault) -> tuple[HabitView, ...]:
 
 
 def _places(path: Path | None) -> tuple[str, ...]:
-    if path is None or not path.exists():
+    """Every place's name and aliases, read as the rest of Mazkir reads them: from place cards when attached.
+
+    A pause spot names nothing, so it is left out, as `match_place` leaves it.
+    """
+    if path is None:            # a place card needs no places.json: load_places reads a missing file as empty
         return ()
     names: list[str] = []
-    for place in json.loads(path.read_text(encoding="utf-8")).get("places", []):
-        names.append(str(place["name"]))
-        names += [str(a) for a in place.get("aliases", [])]
+    for place in load_places(path):
+        if place.kind == PAUSE_KIND:
+            continue
+        names.append(place.name)
+        names += list(place.aliases)
     return tuple(names)
 
 

@@ -236,7 +236,11 @@ class LocationRuntime:
         notices: list[dict[str, Any]] = []
         with self._lock:
             events = self.tracker.tick(now)
-            self._maybe_find_home(now)
+            try:
+                self._maybe_find_home(now)
+            except Exception as exc:
+                # Writing home can fail (a card that cannot be written): this tick's events still queue.
+                logger.warning("location trips: learning home failed: %s", safe_error(exc))
             # Places learned from answers, and pause spots, reach the tracker
             # within a minute rather than at the next restart.
             self.tracker.places = self._places()[1]

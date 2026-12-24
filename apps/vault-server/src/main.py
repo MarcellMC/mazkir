@@ -205,6 +205,7 @@ async def lifespan(app: FastAPI):
             coding_tasks=coding_tasks,
             cards=cards,
             card_store=card_store,
+            places_path=settings.events_data_path.parent / "places.json",
         )
         memory._claude = claude
         logger.info("Agent service initialized")

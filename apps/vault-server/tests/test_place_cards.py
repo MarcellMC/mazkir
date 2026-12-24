@@ -28,8 +28,8 @@ LAT2, LNG2 = 11.987654, 21.345678
 CAFE = slug("Corner Café")          # the id a new "Corner Café" gets
 
 
-@pytest.fixture
-def cards(tmp_path):
+def attached_cards(tmp_path) -> SimpleNamespace:
+    """A card vault under `tmp_path`, attached to the places module (conftest detaches after each test)."""
     root = tmp_path / "vault"
     root.mkdir()
     (root / "AGENTS.md").write_text("# agents")
@@ -37,8 +37,13 @@ def cards(tmp_path):
     index = CardIndex(root, timezone="Asia/Jerusalem")
     store = CardStore(vault, index)
     attach_cards(index, store, lambda: TODAY)
-    yield SimpleNamespace(vault=vault, index=index, store=store, root=root / "20-cards",
-                          path=tmp_path / "places.json")
+    return SimpleNamespace(vault=vault, index=index, store=store, root=root / "20-cards",
+                           path=tmp_path / "places.json")
+
+
+@pytest.fixture
+def cards(tmp_path):
+    yield attached_cards(tmp_path)
     detach_cards()
 
 

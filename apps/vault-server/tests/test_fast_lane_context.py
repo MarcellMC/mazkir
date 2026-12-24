@@ -3,10 +3,13 @@ import json
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
+import pytest
+
 import src.services.fast_lane.context as context_module
 from src.services.fast_lane.context import (
     FastContext, assemble_fast_context, clean_turn_text, complete_fast_context, typical_minutes,
 )
+from tests.test_place_cards import TODAY, attached_cards, write_raw
 
 TZ = ZoneInfo("Asia/Jerusalem")
 
@@ -132,3 +135,36 @@ def test_todos_distinguish_timed_from_untimed():
         events=events_with({}), vault=vault,
     )
     assert ctx.todos == ("09:00 Team meeting", "Buy milk")
+
+
+# -- memory cards step 3: place names come from place cards ----------------------------------
+
+
+@pytest.fixture
+def cards(tmp_path):
+    return attached_cards(tmp_path)          # conftest detaches after every test
+
+
+def test_fast_lane_context_places_come_from_cards(cards):
+    write_raw(cards.path,
+              {"id": "corner-cafe", "name": "Old café name", "kind": None, "lat": 10.5, "lng": 20.5},
+              {"id": "gym", "name": "Gym", "aliases": ["the gym"], "kind": None},
+              {"id": "pause-1", "name": "pause", "kind": "pause", "lat": 10.6, "lng": 20.6})
+    cards.store.create("place", "Corner Café", {"aliases": ["the café"]}, today=TODAY,
+                       system_fields={"place_id": "corner-cafe"})
+    cards.store.create("place", "Dog park", {}, today=TODAY)          # a card with no entry yet
+    ctx = assemble_fast_context(text="coffee", chat_id=1, now=dt.datetime(2026, 12, 24, 9, 0, tzinfo=TZ),
+                                memory=MagicMock(), events=MagicMock(), vault=MagicMock(), places_path=cards.path)
+    names = ctx.places
+    assert "Corner Café" in names and "the café" in names and "Dog park" in names
+    assert "Old café name" not in names                               # shadowed by its card
+    assert "Gym" in names and "the gym" in names                      # no card yet: its JSON name
+    assert "pause" not in names
+
+
+def test_fast_lane_context_places_without_cards_read_the_json(tmp_path):
+    path = tmp_path / "places.json"
+    write_raw(path, {"id": "gym", "name": "Gym", "aliases": ["the gym"], "kind": None})
+    assert context_module._places(path) == ("Gym", "the gym")
+    assert context_module._places(tmp_path / "missing.json") == ()
+    assert context_module._places(None) == ()

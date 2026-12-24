@@ -438,25 +438,38 @@ def _unmerge(m: dict[str, Any], deps) -> None:
 
 
 def _drop_places(ids: list[str], rec: dict[str, Any], deps) -> None:
-    from src.services.fast_lane.places import load_places, match_place, save_places
+    """Drop the places the edit added, unless a stop still uses them; then the cards Mazkir made for them.
+
+    Under the places write lock, so a place learned meanwhile is never lost.
+    The JSON goes first: a crash before the card is deleted leaves a card
+    pointing at nothing, never an entry with no name. A card edited since, or
+    a hand-made one the place was linked to, is kept (`delete_created`).
+    """
+    from src.services.cards import place_cards
+    from src.services.fast_lane.places import match_place, places_for_write, save_places
 
     if not ids:
         return
-    places = load_places(deps.places_path)
-    used: set[str] = set()
-    named: list[str] = []
-    for r in deps.records.all():
-        for s in (r.get("trip") or {}).get("stops") or []:
-            if s.get("place_id"):
-                used.add(s["place_id"])
-        named += [i.get("place") for i in (r.get("stops") or {}).values() if isinstance(i, dict) and i.get("place")]
-    for name in named:
-        hit = match_place(name, places)
-        if hit is not None:
-            used.add(hit.id)
-    keep = [p for p in places if p.id not in ids or p.id in used]
-    if len(keep) != len(places):
-        save_places(deps.places_path, keep)
+    with places_for_write(deps.places_path) as places:
+        used: set[str] = set()
+        named: list[str] = []
+        for r in deps.records.all():
+            for s in (r.get("trip") or {}).get("stops") or []:
+                if s.get("place_id"):
+                    used.add(s["place_id"])
+            named += [i.get("place") for i in (r.get("stops") or {}).values()
+                      if isinstance(i, dict) and i.get("place")]
+        for name in named:
+            hit = match_place(name, places)
+            if hit is not None:
+                used.add(hit.id)
+        present = {p.id for p in places if not p.card_only}
+        dropped = {i for i in ids if i in present and i not in used}
+        if not dropped:
+            return
+        save_places(deps.places_path, [p for p in places if p.id not in dropped], drop=dropped)
+        for pid in sorted(dropped):
+            place_cards.delete_created(pid)
 
 
 def _rehome(rec: dict[str, Any], homeless: list[tuple[str, str, list[dict]]], deps) -> None:

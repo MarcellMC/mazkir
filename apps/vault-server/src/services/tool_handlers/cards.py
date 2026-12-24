@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import logging
+from pathlib import Path
 from typing import Any
 
 from src.services.cards.facts import card_facts, linked_block_count
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore, CardWriteError
 from src.services.tool_response import ErrorCode, err, ok
+
+logger = logging.getLogger(__name__)
 
 # A list field handed over as one string would be stored as its characters.
 _LIST_FIELDS = ("aliases", "tags")
@@ -80,7 +84,13 @@ def read_card(index: CardIndex, events: Any, vault: Any, params: dict, today: dt
     return ok(data)
 
 
-def create_card(store: CardStore, params: dict, today: dt.date) -> dict:
+def create_card(store: CardStore, params: dict, today: dt.date, places_path: Path | None = None) -> dict:
+    """A new card. A place card also gets its place in `places.json` (`places_path`), whose id it is linked to.
+
+    The card is written first, so a refused field or a name another card holds
+    writes nothing. With no places file, or place cards not attached, a place
+    card is written alone, with no `place_id`; learning the place links it later.
+    """
     fields = params.get("fields") or {}
     bad = _string_lists(fields)
     if bad:
@@ -91,7 +101,25 @@ def create_card(store: CardStore, params: dict, today: dt.date) -> dict:
         )
     except CardWriteError as e:
         return err(e.code, e.message)
+    if card.category == "place" and places_path is not None:
+        _give_place_an_entry(card, places_path)
     return ok({"name": card.name, "path": card.path}, items=[card.path])
+
+
+def _give_place_an_entry(card: Any, places_path: Path) -> None:
+    """The place for a new place card, through `add_place`, and the card linked to its id (Mazkir's)."""
+    from src.services.cards import place_cards
+    from src.services.fast_lane import places as places_mod
+
+    if not places_mod.cards_attached():
+        return
+    try:
+        place = places_mod.add_place(places_path, card.name)
+        if place_cards.card_for(place.id) is None:
+            # A place named in places.json before the migration: this card is its card from now on.
+            place_cards.ensure_card(card.name, place.id)
+    except Exception as e:  # the card is written; its place gets an entry when it is first learned
+        logger.warning("Place card %s has no entry in places.json yet: %s", card.path, type(e).__name__)
 
 
 def update_card(store: CardStore, params: dict, today: dt.date) -> dict:

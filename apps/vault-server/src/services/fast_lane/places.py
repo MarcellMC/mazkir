@@ -30,9 +30,10 @@ import logging
 import re
 import threading
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator
 
 from src.services.cards import place_cards
 from src.services.geo import haversine_m
@@ -138,6 +139,19 @@ def _load_for_write(path: Path) -> list[Place]:
     entries = _raw_entries(path)
     att = place_cards.attached()
     return _load_with_cards(att, entries) if att is not None else _load_plain(entries)
+
+
+@contextmanager
+def places_for_write(path: Path) -> Iterator[list[Place]]:
+    """A read-modify-write from outside this module: the places, read under the write lock.
+
+    Hold it across the `save_places` and any card change that goes with it
+    (lock order: places, then the card store), so the trip worker and a
+    request never interleave. As in this module's own writers, a card-layer
+    error during the read propagates and nothing is written.
+    """
+    with _write_lock:
+        yield _load_for_write(path)
 
 
 def _load_with_cards(att, entries: list[dict]) -> list[Place]:
