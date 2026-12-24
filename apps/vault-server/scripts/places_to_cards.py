@@ -27,7 +27,9 @@ Run it with nothing else writing places.json: stop the live server for the minut
 trip worker and its routes also save places.json and write cards, and the places lock is per
 process, so a save between this script's read and write would be lost). If the server cannot be
 stopped, run it while no location is being shared and no message or tap is sent. `--write` exits
-1 when something needs triage; a dry run always exits 0. The dry run prints `card as 'X'` when a
+1 when an entry kept its names because its card could not take one, or when it refuses unknown
+fields; a clash is not an exit-1 case: the dry run lists it and `--write` leaves it named in
+places.json, so read the dry run first. A dry run always exits 0. The dry run prints `card as 'X'` when a
 --rename gives a new name.
 
 Re-running finds "has card" for what is done and writes nothing new. The dry run prints names

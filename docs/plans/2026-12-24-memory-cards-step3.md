@@ -334,6 +334,8 @@ place loads the place card, the activities usually there and their people).
   **Deploy note.** Run steps 3 and 4 with nothing else writing `places.json`: stop the live server for the
   minute they run, then start it again. The places lock is per process, so a save by the server's trip
   worker or routes between the script's read and its write would be lost. If the server cannot be stopped,
-  run them while no location is being shared and no message or tap is sent. `--write` exits 1 when triage
-  is needed (a clash, a name a card could not take, or unknown fields); a dry run always exits 0. Go
+  run them while no location is being shared and no message or tap is sent. `--write` exits 1 when an
+  entry kept its names because its card could not take one, or when it refuses unknown fields; a clash
+  exits 0, listed by the dry run and left named in the JSON, so read the dry run first. A dry run always
+  exits 0. Go
   through any triage with the owner before running `--write` again.
