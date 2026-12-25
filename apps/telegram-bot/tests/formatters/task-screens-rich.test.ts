@@ -68,6 +68,14 @@ describe("the /tasks list", () => {
     expect(row).toContain("<sub>31 Dec</sub>");
   });
 
+  it("ends with a full-width rule, so a short list does not shrink the message", () => {
+    // A rich message is as wide as its widest content: one short task made the
+    // bubble narrow when the nav redrew /day as /tasks (owner, 25 Dec).
+    for (const board of [FULL, emptyBoard({ coming_up: [BIKE] }), emptyBoard()]) {
+      expect(html(buildTaskListRich(board)).endsWith("<p>&nbsp;</p><hr>")).toBe(true);
+    }
+  });
+
   it("the summary counts what is pending, and leaves zero counts out", () => {
     expect(html(buildTaskListRich(FULL))).toContain("<sub>4 active · 1 coming up · 2 need a decision</sub>");
     expect(html(buildTaskListRich(emptyBoard({ by_priority: [BIKE] })))).toContain("<sub>1 active</sub>");

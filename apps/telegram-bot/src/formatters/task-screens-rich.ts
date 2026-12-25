@@ -190,6 +190,9 @@ export function buildTaskListRich(board: TaskBoard, last?: LastAction): Rich {
     ...section("REPEATING", board.repeating.map(pendingRow)),
     ...section("DONE TODAY", done),
     ...section("DROPPED", dropped),
+    // A rich message is only as wide as its widest content, so one short task
+    // made a narrow bubble. A closing rule spans the width, as in /day.
+    "<p>&nbsp;</p><hr>",
   ];
   return { html: parts.filter(Boolean).join("\n") };
 }
