@@ -217,5 +217,6 @@ fields), §10 step 2.
 - [ ] **Step 4 (with the owner, at deploy).** No deploy-order trap: legacy habits list until migrated.
   1. Apply the vault patch.
   2. Pull, which restarts the server and the bot.
-  3. Run `habits_to_cards.py` dry, then `--write` while no habit is being ticked.
+  3. Run `habits_to_cards.py` dry, then `--write` with the live server stopped (it writes completions to
+     these files), then start it again; if it cannot be stopped, at least while no habit is being ticked.
   4. Check that `/habits`, today's `/day` and a habit tick behave as before.
