@@ -714,3 +714,59 @@ def test_delete_task_without_a_task_book_cancels_its_event(vault_service, fake_c
 
     assert result["ok"] is True and result["data"]["cancel_event_id"] == "ev-groceries"
     fake_calendar.cancel_event.assert_awaited_once_with("ev-groceries")
+
+
+# --- the card tools: retiring or deleting a habit or task card cancels its event --------------
+
+def test_update_card_retiring_a_habit_cancels_and_reopening_uncancels(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    _habit_card(card_vault, google_event_id="ev-stretch")
+
+    retired = _run_tool(agent, "update_card", name="Stretch", fields={"status": "retired"})
+    assert retired["ok"] is True
+    assert retired["data"]["cancel_event_id"] == "ev-stretch"
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-stretch")
+    assert retired["data"]["calendar_sync"]["ok"] is True
+    fake_calendar.sync_habit.assert_not_awaited()      # the card tools never re-sync
+
+    back = _run_tool(agent, "update_card", name="Stretch", fields={"status": "active"})
+    assert back["data"]["reopened_event_id"] == "ev-stretch"
+    fake_calendar.uncancel_event.assert_awaited_once_with("ev-stretch")
+
+
+def test_update_card_on_a_task_card_retiring_cancels(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Pay rent", due=_TODAY, today=_TODAY)
+    card_vault.update_google_event_id("20-cards/activities/Pay rent.md", "ev-rent")
+
+    result = _run_tool(agent, "update_card", name="Pay rent", fields={"status": "retired"})
+
+    assert result["ok"] is True
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-rent")
+
+
+def test_delete_card_of_a_habit_cancels_its_event(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    _habit_card(card_vault, google_event_id="ev-stretch")
+
+    result = _run_tool(agent, "delete_card", name="Stretch")
+
+    assert result["ok"] is True
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-stretch")
+    assert not (card_vault.vault_path / "20-cards/activities/Stretch.md").exists()
+
+
+def test_card_tools_leave_other_changes_and_cards_alone(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    _habit_card(card_vault, google_event_id="ev-stretch")
+    _habit_card(card_vault, name="Read")                       # a habit with no event
+
+    tagged = _run_tool(agent, "update_card", name="Stretch", fields={"tags": ["habit", "health", "morning"]})
+    no_event = _run_tool(agent, "update_card", name="Read", fields={"status": "retired"})
+
+    assert "cancel_event_id" not in tagged["data"] and "cancel_event_id" not in no_event["data"]
+    # Nothing to touch in Google: the result says nothing about the calendar at all.
+    assert "calendar_sync" not in tagged["data"] and "calendar_sync" not in no_event["data"]
+    fake_calendar.cancel_event.assert_not_awaited()
+    fake_calendar.uncancel_event.assert_not_awaited()
+    fake_calendar.sync_habit.assert_not_awaited()
