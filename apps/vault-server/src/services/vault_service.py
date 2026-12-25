@@ -49,10 +49,24 @@ class VaultService:
 
         # With a TaskBook attached, tasks are cards and 40-tasks/active/ is never read or written.
         self.task_book = None
+        # With a HabitBook attached, habits are cards; 20-habits/ files list only until migrated.
+        self.habit_book = None
 
     def attach_task_book(self, book) -> None:
         """Hold tasks as cards from now on (memory cards step 4, spec §9)."""
         self.task_book = book
+
+    def attach_habit_book(self, book) -> None:
+        """Hold habits as cards from now on (memory cards step 2)."""
+        self.habit_book = book
+
+    def _habit_path(self, habit_name: str) -> str:
+        if self.habit_book is None:
+            return f"20-habits/{habit_name}.md"
+        habit = self.habit_book.find(habit_name)
+        if habit is None:
+            raise FileNotFoundError(f"No active habit named {habit_name!r}")
+        return habit["path"]
 
     def _today(self):
         return datetime.now(self.tz).date()
@@ -346,18 +360,21 @@ class VaultService:
         """Read habit file
 
         Args:
-            habit_name: Name of habit (e.g., 'gym-workout')
+            habit_name: Name of habit (e.g., 'gym-workout'); with a habit book,
+                its name, an alias or the old slug
         """
-        return self.read_file(f"20-habits/{habit_name}.md")
+        return self.read_file(self._habit_path(habit_name))
 
     def update_habit(self, habit_name: str, updates: Dict) -> Dict:
         """Update habit file and return updated data"""
-        path = f"20-habits/{habit_name}.md"
+        path = self._habit_path(habit_name)
         self.update_file(path, updates)
         return self.read_file(path)
 
     def list_active_habits(self) -> List[Dict]:
         """Get all active habits with their data"""
+        if self.habit_book is not None:
+            return self.habit_book.list_active()
         habit_files = self.list_files("20-habits")
         habits = []
 
@@ -689,6 +706,17 @@ class VaultService:
         Returns:
             Dict with created habit data and path
         """
+        if self.habit_book is not None:
+            return self.habit_book.create(
+                name,
+                frequency=frequency,
+                category=category,
+                difficulty=difficulty,
+                tokens_per_completion=tokens_per_completion,
+                scheduled_at=scheduled_at,
+                duration_minutes=duration_minutes,
+                today=self._today(),
+            )
         today = datetime.now(self.tz).strftime('%Y-%m-%d')
 
         # Load and process template
@@ -1018,6 +1046,8 @@ class VaultService:
         Returns:
             List of habit dicts needing calendar sync
         """
+        if self.habit_book is not None:
+            return self.habit_book.needs_sync()
         habits = self.list_active_habits()
         return [h for h in habits if not h['metadata'].get('google_event_id')]
 
@@ -1042,6 +1072,9 @@ class VaultService:
             file_path: Path to file (relative to vault)
             event_id: Google Calendar event ID
         """
+        if self.habit_book is not None and self.habit_book.at_path(file_path) is not None:
+            self.habit_book.set_google_event_id(file_path, event_id, today=self._today())
+            return
         if self.task_book is not None and file_path.startswith("20-cards/"):
             self.task_book.set_google_event_id(file_path, event_id, today=self._today())
             return
