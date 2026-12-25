@@ -29,6 +29,14 @@ TEMPLATE = "_habit_.md"
 _DEFAULT_BODY = "# {name}\n\n## Goal\n\n\n## Schedule\n\n\n## Completion Log\n\n\n## Notes\n"
 
 
+def _aliases(meta: dict) -> list[str]:
+    """A habit's aliases as a list: a legacy file may hold a bare string, which is one alias."""
+    raw = meta.get("aliases") or []
+    if isinstance(raw, str):
+        return [raw]
+    return [str(a) for a in raw]
+
+
 class HabitBook:
     def __init__(self, vault, index: CardIndex, store: CardStore):
         self._vault = vault
@@ -82,7 +90,7 @@ class HabitBook:
             habit_name = str(meta.get("name", ""))
             if (
                 name_key(habit_name) == key
-                or any(name_key(a) == key for a in (meta.get("aliases") or []))
+                or any(name_key(a) == key for a in _aliases(meta))
                 or Path(habit["path"]).stem.casefold() == stem
                 or self._vault._sanitize_filename(habit_name) == stem
             ):
@@ -92,6 +100,16 @@ class HabitBook:
     def at_path(self, path: str) -> Card | None:
         """The habit card stored at `path` (vault-relative), in any status."""
         return next((c for c in self._habit_cards() if c.path == path), None)
+
+    def _legacy_holder(self, name: str) -> dict | None:
+        """The active, unmigrated `20-habits/` habit whose name or alias is `name`."""
+        key = name_key(name)
+        card_names = {name_key(c.name) for c in self._habit_cards()}
+        for habit in self._legacy_active(card_names):
+            meta = habit["metadata"]
+            if name_key(str(meta.get("name", ""))) == key or any(name_key(a) == key for a in _aliases(meta)):
+                return habit
+        return None
 
     # -- writes ----------------------------------------------------------
 
@@ -118,6 +136,14 @@ class HabitBook:
         duration_minutes: int | None = None,
         today: date,
     ) -> dict:
+        legacy = self._legacy_holder(name)
+        if legacy is not None:
+            # A new card would replace it in every list and hide its streak.
+            raise CardWriteError(
+                ErrorCode.STATE_CONFLICT,
+                f"{name.strip()!r} is the habit {legacy['metadata'].get('name')!r} in {legacy['path']}, "
+                "not yet moved to a card. Use that habit, or give the new one another name.",
+            )
         tags = [HABIT_TAG]
         category_tag = str(category or "").strip().lstrip("#")
         if category_tag and category_tag != HABIT_TAG:

@@ -243,3 +243,66 @@ def test_events_route_habit_completion_honours_the_target():
     assert "is_complete_today(h, date)" in src
     assert 'meta.get("last_completed")' not in src
     assert is_complete_today(partial, today) is False
+
+
+# -- habit cards (memory cards step 2, task 2) --------------------------------
+
+
+@pytest.fixture
+def habit_book_vault(vault_path):
+    from src.services.cards.habitbook import HabitBook
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.vault_service import VaultService
+
+    vault = VaultService(vault_path, settings.vault_timezone)
+    index = CardIndex(vault.vault_path)
+    vault.attach_habit_book(HabitBook(vault, index, CardStore(vault, index)))
+    return vault
+
+
+def _post_habit(client, vault, **body):
+    with patch("src.api.routes.habits.get_vault", return_value=vault), \
+         patch("src.api.routes.habits.get_calendar", return_value=None):
+        return client.post("/habits", json=body)
+
+
+def test_create_habit_route_reports_old_category(client, habit_book_vault):
+    resp = _post_habit(client, habit_book_vault, name="Stretch", category="health")
+
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["category"] == "health"          # the tag, not the card's "activity"
+    assert body["path"] == "20-cards/activities/Stretch.md"
+
+
+def test_create_habit_route_answers_a_taken_name_with_409(client, habit_book_vault):
+    assert _post_habit(client, habit_book_vault, name="Stretch").status_code == 201
+
+    resp = _post_habit(client, habit_book_vault, name="Stretch")
+
+    assert resp.status_code == 409
+    assert "Stretch" in resp.json()["detail"]
+
+
+def test_create_habit_route_answers_an_invalid_card_with_422(client, habit_book_vault):
+    from src.services.cards.store import CardWriteError
+    from src.services.tool_response import ErrorCode
+
+    with patch.object(habit_book_vault, "create_habit",
+                      side_effect=CardWriteError(ErrorCode.SCHEMA_INVALID, "bad frequency")):
+        resp = _post_habit(client, habit_book_vault, name="Stretch")
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "bad frequency"
+
+
+def test_create_habit_route_without_a_book_reports_the_file_category(client, vault_path):
+    from src.services.vault_service import VaultService
+
+    resp = _post_habit(client, VaultService(vault_path, settings.vault_timezone),
+                       name="Stretch", category="health")
+
+    assert resp.status_code == 201
+    assert resp.json()["category"] == "health"
+    assert resp.json()["path"] == "20-habits/stretch.md"

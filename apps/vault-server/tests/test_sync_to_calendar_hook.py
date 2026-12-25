@@ -425,3 +425,193 @@ def test_every_stamp_carries_attempted():
         output = _output()
         sync_to_calendar({}, output, _ctx(calendar, vault, tool))
         assert "attempted" in output["data"]["calendar_sync"]
+
+
+# -- habit cards and cancel-on-delete (memory cards step 2, task 2) -----------
+#
+# A real vault with a habit book and a task book attached, as production runs;
+# only Google Calendar is a fake.
+
+import datetime as dt
+from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
+
+import frontmatter
+
+from src.services.cards.habitbook import HabitBook
+from src.services.cards.index import CardIndex
+from src.services.cards.store import CardStore
+from src.services.cards.taskbook import TaskBook
+
+_TZ = "Asia/Jerusalem"
+_TODAY = dt.datetime.now(ZoneInfo(_TZ)).date()
+
+
+@pytest.fixture
+def card_vault(vault_service):
+    index = CardIndex(vault_service.vault_path)
+    store = CardStore(vault_service, index)
+    vault_service.attach_task_book(TaskBook(vault_service, index, store, _TZ))
+    vault_service.attach_habit_book(HabitBook(vault_service, index, store))
+    return vault_service
+
+
+@pytest.fixture
+def fake_calendar():
+    cal = MagicMock()
+    cal.is_initialized = True
+    cal.mark_event_complete = AsyncMock(return_value=True)
+    cal.sync_habit = AsyncMock(return_value="ev-new")
+    cal.cancel_event = AsyncMock(return_value=True)
+    cal.uncancel_event = AsyncMock(return_value=True)
+    return cal
+
+
+def _habit_card(vault, name="Stretch", **extra):
+    meta = {"type": "card", "category": "activity", "name": name, "status": "active",
+            "tags": ["habit", "health"], "frequency": "daily", "streak": 0, "longest_streak": 0,
+            "tokens_per_completion": 5, **extra}
+    path = f"20-cards/activities/{name}.md"
+    vault.write_file(path, meta, f"# {name}\n\n## Completion Log\n")
+    return path
+
+
+def _on_disk(vault, path) -> dict:
+    return dict(frontmatter.load(vault.vault_path / path).metadata)
+
+
+def _agent(vault, calendar):
+    from src.services.agent_service import AgentService
+    book = vault.task_book
+    return AgentService(claude=MagicMock(), vault=vault, memory=MagicMock(), calendar=calendar,
+                        events=MagicMock(), cards=book._index, card_store=book._store)
+
+
+def _run_tool(agent, tool, **params) -> dict:
+    """Through the executor: pre-hooks, handler, post-hooks (so the calendar hook runs)."""
+    risk = agent.tools[tool]["risk"]
+    return agent._execute_tool_inner(tool, {**params, "_confidence": 0.99}, risk=risk)
+
+
+def test_complete_habit_card_marks_event_complete(card_vault, fake_calendar):
+    path = _habit_card(card_vault, google_event_id="ev-stretch")
+    output = _output(path)
+
+    sync_to_calendar({}, output, _ctx(fake_calendar, card_vault, "complete_habit"))
+
+    fake_calendar.mark_event_complete.assert_awaited_once_with("ev-stretch")
+    fake_calendar.sync_habit.assert_not_awaited()
+    assert output["data"]["calendar_sync"] == {"ok": True, "attempted": True, "event_id": "ev-stretch"}
+
+
+def test_update_habit_card_syncs_and_stores_new_event_id(card_vault, fake_calendar):
+    path = _habit_card(card_vault, google_event_id="ev-gone")   # Google lost it: sync made a new one
+    output = _output(path)
+
+    sync_to_calendar({}, output, _ctx(fake_calendar, card_vault, "update_habit"))
+
+    fake_calendar.sync_habit.assert_awaited_once()
+    assert fake_calendar.sync_habit.await_args.args[0]["metadata"]["name"] == "Stretch"
+    meta = _on_disk(card_vault, path)
+    assert meta["google_event_id"] == "ev-new"
+    assert meta["type"] == "card" and meta["category"] == "activity"
+    assert meta["tags"] == ["habit", "health"]
+    assert output["data"]["calendar_sync"]["event_id"] == "ev-new"
+
+
+def test_create_habit_card_through_the_tool_syncs_it(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+
+    result = _run_tool(agent, "create_habit", name="Stretch", category="health")
+
+    assert result["ok"] is True
+    fake_calendar.sync_habit.assert_awaited_once()
+    assert _on_disk(card_vault, "20-cards/activities/Stretch.md")["google_event_id"] == "ev-new"
+
+
+def test_delete_task_cancels_its_event(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Pay rent", due=_TODAY, today=_TODAY)
+    card_vault.update_google_event_id("20-cards/activities/Pay rent.md", "ev-rent")
+    card_vault.task_book.create("Call the bank", today=_TODAY)
+
+    result = _run_tool(agent, "delete_task", task_name="Pay rent")
+
+    assert result["ok"] is True
+    assert result["data"]["cancel_event_id"] == "ev-rent"
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-rent")
+    sync = result["data"]["calendar_sync"]
+    assert sync["ok"] is True and sync["attempted"] is True and sync["event_id"] == "ev-rent"
+
+    fake_calendar.cancel_event.reset_mock()
+    plain = _run_tool(agent, "delete_task", task_name="Call the bank")
+    assert "cancel_event_id" not in plain["data"]
+    fake_calendar.cancel_event.assert_not_awaited()
+    assert plain["data"]["calendar_sync"]["reason"] == "not_applicable"
+
+
+def test_archive_task_cancels_its_event(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Pay rent", due=_TODAY, today=_TODAY)
+    card_vault.update_google_event_id("20-cards/activities/Pay rent.md", "ev-rent")
+    card_vault.task_book.create("Call the bank", today=_TODAY)
+
+    result = _run_tool(agent, "archive_task", task_name="Pay rent")
+
+    assert result["ok"] is True
+    assert result["data"]["cancel_event_id"] == "ev-rent"
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-rent")
+    assert result["data"]["calendar_sync"]["ok"] is True
+
+    fake_calendar.cancel_event.reset_mock()
+    plain = _run_tool(agent, "archive_task", task_name="Call the bank")
+    fake_calendar.cancel_event.assert_not_awaited()
+    assert plain["data"]["calendar_sync"]["reason"] == "not_applicable"
+
+
+def test_archive_task_without_a_task_book_cancels_its_event(vault_service, fake_calendar):
+    from src.services.agent_service import AgentService
+    agent = AgentService(claude=MagicMock(), vault=vault_service, memory=MagicMock(),
+                         calendar=fake_calendar, events=MagicMock())
+    vault_service.update_file("40-tasks/active/buy-groceries.md", {"google_event_id": "ev-groceries"})
+
+    result = _run_tool(agent, "archive_task", task_name="Buy groceries")
+
+    assert result["ok"] is True and result["data"]["cancel_event_id"] == "ev-groceries"
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-groceries")
+
+
+def test_delete_habit_cancels_its_event(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    _habit_card(card_vault, "Stretch", google_event_id="ev-stretch")
+    _habit_card(card_vault, "Juggle")
+
+    result = _run_tool(agent, "delete_habit", habit_name="Stretch")
+
+    assert result["ok"] is True
+    assert result["data"]["cancel_event_id"] == "ev-stretch"
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-stretch")
+    assert result["data"]["calendar_sync"]["event_id"] == "ev-stretch"
+
+    fake_calendar.cancel_event.reset_mock()
+    plain = _run_tool(agent, "delete_habit", habit_name="Juggle")
+    fake_calendar.cancel_event.assert_not_awaited()
+    assert plain["data"]["calendar_sync"]["reason"] == "not_applicable"
+
+
+def test_a_failed_cancel_is_an_attempted_failure(fake_calendar):
+    fake_calendar.cancel_event = AsyncMock(return_value=False)
+    output = {"ok": True, "data": {"deleted": "X", "cancel_event_id": "ev-x"}, "_items": ["x.md"]}
+
+    sync_to_calendar({}, output, _ctx(fake_calendar, MagicMock(), "delete_task"))
+
+    assert output["data"]["calendar_sync"] == {
+        "ok": False, "attempted": True, "event_id": "ev-x", "reason": "cancel_failed",
+    }
+
+
+def test_archive_goal_cancels_nothing(fake_calendar):
+    output = {"ok": True, "data": {"archived": "G"}, "_items": ["30-goals/g.md"]}
+    sync_to_calendar({}, output, _ctx(fake_calendar, MagicMock(), "archive_goal"))
+    fake_calendar.cancel_event.assert_not_awaited()
+    assert output["data"]["calendar_sync"]["reason"] == "not_applicable"

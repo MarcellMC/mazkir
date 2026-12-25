@@ -3,6 +3,8 @@
 Wired into tools that create/update/complete/archive/delete a task or habit.
 Reads the affected vault path from output._items, loads the metadata, and
 dispatches to CalendarService.sync_task / sync_habit / mark_event_complete.
+A delete or archive that names the item's event in `data["cancel_event_id"]`
+cancels that event (restorable in Google, never deleted).
 
 Hook failures log at WARNING and never re-raise — calendar sync is
 best-effort.
@@ -57,6 +59,31 @@ def _as_task_card(path: str, item: dict) -> dict | None:
     return TaskBook.legacy(card) if TaskBook.is_task(card) else None
 
 
+def _is_habit_card(path: str, item: dict) -> bool:
+    """A card under 20-cards/ tagged `habit`: its frontmatter already carries every field
+    the calendar reads, so it syncs as it is."""
+    if not path.startswith(_CARDS_PREFIX):
+        return False
+    from src.services.cards.habitbook import HabitBook
+    from src.services.cards.model import parse_card
+
+    return HabitBook.is_habit(parse_card(path, item.get("metadata", {}), item.get("content", "")))
+
+
+def _cancel(output: dict, calendar: Any) -> None:
+    """A deleted or dropped item's Google event is cancelled, so Google can still restore it."""
+    data = output.get("data")
+    event_id = data.get("cancel_event_id") if isinstance(data, dict) else None
+    if not event_id:
+        _record(output, ok=False, attempted=False, reason="not_applicable")
+        return
+    # cancel_event swallows HttpError and answers False, as mark_event_complete does.
+    if _maybe_await(calendar.cancel_event(event_id)):
+        _record(output, ok=True, attempted=True, event_id=event_id, reason="cancelled")
+    else:
+        _record(output, ok=False, attempted=True, event_id=event_id, reason="cancel_failed")
+
+
 def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
     """Post-hook: push changes to Google Calendar (best-effort)."""
     try:
@@ -72,7 +99,7 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
         tool_name = ctx.get("tool", {}).get("schema", {}).get("name", "")
 
         if tool_name in _DELETE_TOOLS:
-            _record(output, ok=False, attempted=False, reason="not_applicable")
+            _cancel(output, calendar)
             return
 
         items = output.get("_items") or []
@@ -96,6 +123,9 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
         task_card = _as_task_card(path, item)
         if task_card is not None:
             item, meta, item_type = task_card, task_card["metadata"], "task"
+        habit_card = task_card is None and _is_habit_card(path, item)
+        if habit_card:
+            item_type = "habit"
         # A repeating task card completed is not done: its event moves to the next due date.
         moves_on = task_card is not None and bool(meta.get("repeat")) and meta.get("status") == "active"
 
@@ -136,7 +166,7 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
         # sync_task answers a failed update by creating a new event: store that id too,
         # or every later sync recreates it and the old ones pile up in the calendar.
         if event_id and event_id != meta.get("google_event_id"):
-            if task_card is not None:
+            if task_card is not None or habit_card:
                 vault.update_google_event_id(path, event_id)   # through the card store
             else:
                 vault.update_file(path, {"google_event_id": event_id})

@@ -78,6 +78,14 @@ def _fmt_priority(value: Any) -> str:
         return str(value)
 
 
+def _with_cancel(data: dict, event_id: str | None) -> dict:
+    """A delete or drop result naming the item's Google event, read before it went, for the
+    sync_to_calendar hook to cancel (restorably)."""
+    if event_id:
+        data["cancel_event_id"] = event_id
+    return data
+
+
 def _event_activity(params: dict) -> str | None:
     """The event's activity, accepting the pre-rename `category` spelling.
 
@@ -3385,13 +3393,16 @@ class AgentService:
         )
 
     def _tool_create_habit(self, params: dict) -> dict:
-        result = self.vault.create_habit(
-            name=params["name"],
-            frequency=params.get("frequency", "daily"),
-            category=params.get("category", "personal"),
-            scheduled_at=params.get("scheduled_at"),
-            duration_minutes=params.get("duration_minutes"),
-        )
+        try:
+            result = self.vault.create_habit(
+                name=params["name"],
+                frequency=params.get("frequency", "daily"),
+                category=params.get("category", "personal"),
+                scheduled_at=params.get("scheduled_at"),
+                duration_minutes=params.get("duration_minutes"),
+            )
+        except CardWriteError as e:   # a habit card: a taken name, an invalid field
+            return err(e.code, e.message)
         return ok(
             {
                 "created": result["metadata"]["name"],
@@ -3674,11 +3685,12 @@ class AgentService:
             card, error = self._task_card(params["task_name"])
             if error is not None:
                 return error
+            event_id = card.meta.get("google_event_id")
             try:
                 path = book.delete(card.name)
             except CardWriteError as e:
                 return err(e.code, e.message)
-            return ok({"deleted": card.name}, items=[path])
+            return ok(_with_cancel({"deleted": card.name}, event_id), items=[path])
 
         resolved = resolve_item("task", params["task_name"], self.vault)
         if not resolved["ok"]:
@@ -3687,7 +3699,10 @@ class AgentService:
         path = resolved["data"]["path"]
         task = self.vault.read_file(path)
         self.vault.delete_file(path)
-        return ok({"deleted": task["metadata"].get("name", "")}, items=[path])
+        return ok(
+            _with_cancel({"deleted": task["metadata"].get("name", "")}, task["metadata"].get("google_event_id")),
+            items=[path],
+        )
 
     def _tool_archive_task(self, params: dict) -> dict:
         from src.services.resolver import resolve_item
@@ -3704,19 +3719,27 @@ class AgentService:
                 book.decide(card.name, "drop", today=self._card_today())
             except CardWriteError as e:
                 return err(e.code, e.message)
-            return ok({"task": card.name, "status": "retired", "path": card.path}, items=[card.path])
+            return ok(
+                _with_cancel({"task": card.name, "status": "retired", "path": card.path},
+                             card.meta.get("google_event_id")),
+                items=[card.path],
+            )
 
         resolved = resolve_item("task", params["task_name"], self.vault)
         if not resolved["ok"]:
             return resolved
 
         path = resolved["data"]["path"]
+        event_id = self.vault.read_file(path)["metadata"].get("google_event_id")
         result = self.vault.archive_task(path)
         return ok(
-            {
-                "task": result["task_name"],
-                "archived_to": result["archive_path"],
-            },
+            _with_cancel(
+                {
+                    "task": result["task_name"],
+                    "archived_to": result["archive_path"],
+                },
+                event_id,
+            ),
             items=[result["archive_path"]],
         )
 
@@ -3730,7 +3753,10 @@ class AgentService:
         path = resolved["data"]["path"]
         habit = self.vault.read_file(path)
         self.vault.delete_file(path)
-        return ok({"deleted": habit["metadata"].get("name", "")}, items=[path])
+        return ok(
+            _with_cancel({"deleted": habit["metadata"].get("name", "")}, habit["metadata"].get("google_event_id")),
+            items=[path],
+        )
 
     def _tool_archive_goal(self, params: dict) -> dict:
         from src.services.resolver import resolve_item

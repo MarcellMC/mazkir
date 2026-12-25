@@ -258,3 +258,54 @@ def test_without_a_habit_book_nothing_changes(vault):
     result = vault.create_habit("Meditate")
     assert result["path"] == "20-habits/meditate.md"
     assert result["metadata"]["type"] == "habit"
+
+
+# -- review carry-ins (task 2) -------------------------------------------------
+
+
+def test_create_refuses_the_name_of_an_unmigrated_legacy_habit(vault, book):
+    from src.services.cards.store import CardWriteError
+    from src.services.tool_response import ErrorCode
+
+    with pytest.raises(CardWriteError) as caught:
+        book.create("workout", frequency="daily", category="health", difficulty="easy",
+                    tokens_per_completion=5, today=TODAY)
+
+    assert caught.value.code == ErrorCode.STATE_CONFLICT
+    assert "Workout" in caught.value.message and "20-habits/workout.md" in caught.value.message
+    assert not (vault.vault_path / "20-cards/activities/workout.md").exists()
+    # An inactive legacy habit holds no name.
+    created = book.create("Old habit", frequency="daily", category="personal", difficulty="easy",
+                          tokens_per_completion=5, today=TODAY)
+    assert created["path"] == "20-cards/activities/Old habit.md"
+
+
+def test_create_refuses_a_legacy_habits_alias(vault, book):
+    from src.services.cards.store import CardWriteError
+
+    seed_legacy(vault, "stretching", "Stretching", aliases=["Stretch"])
+    with pytest.raises(CardWriteError):
+        book.create("Stretch", frequency="daily", category="health", difficulty="easy",
+                    tokens_per_completion=5, today=TODAY)
+
+
+def test_a_bare_string_alias_on_a_legacy_habit_is_one_alias(vault, book):
+    seed_legacy(vault, "stretching", "Stretching", aliases="Limber")
+
+    assert book.find("Limber")["metadata"]["name"] == "Stretching"
+    assert book.find("L") is None          # not one alias per letter
+
+
+def test_create_habit_tool_returns_the_card_error(vault, index, store, book):
+    from unittest.mock import MagicMock
+
+    from src.services.agent_service import AgentService
+
+    agent = AgentService(claude=MagicMock(), vault=vault, memory=MagicMock(), events=MagicMock(),
+                         cards=index, card_store=store)
+
+    result = agent._tool_create_habit({"name": "Workout"})
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "STATE_CONFLICT"
+    assert "Workout" in result["error"]["message"]
