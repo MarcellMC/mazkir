@@ -28,7 +28,8 @@ Nothing is lost:
     from the older copy is taken back, so the newer file stays the habit; re-run to move it;
   * 20-habits/ is removed only when it is empty.
 
-Run it with the live server stopped: the server writes completions to these files.
+Run it with the live server stopped: the server writes completions to these files. If it cannot
+be stopped, run it while no habit is being ticked and no message or tap is sent.
 
 Exit status: 1 when anything was kept or clashed (dry run included), 0 otherwise. A re-run
 finds the cards ("has card") and writes nothing new; a file left behind by an interrupted run
