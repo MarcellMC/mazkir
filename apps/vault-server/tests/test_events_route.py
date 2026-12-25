@@ -143,6 +143,7 @@ class TestMergeFromSourcesAvailability:
             vault.list_active_habits.return_value = habits or []
         vault.read_daily_note.return_value = {"metadata": {}, "content": ""}
         vault.vault_path = vault_path
+        vault.habit_book = None   # as VaultService has it until a habit book is attached
         return vault
 
     def test_missing_habits_directory_makes_habit_source_unavailable(self, tmp_path):

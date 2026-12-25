@@ -8,11 +8,14 @@ from src.auth import verify_api_key
 from src.config import settings
 from src.api.routes import item_name
 from src.services import habit_completion
+from src.services.cards.habitbook import HABIT_TAG
+from src.services.cards.store import CardWriteError
 from src.services.habit_completion import (
     completions_today,
     daily_target_of,
     is_complete_today,
 )
+from src.services.tool_response import ErrorCode
 
 router = APIRouter(prefix="/habits", tags=["habits"], dependencies=[Depends(verify_api_key)])
 
@@ -29,6 +32,14 @@ class HabitCreate(BaseModel):
 
 class HabitComplete(BaseModel):
     completed: bool = True
+
+
+def _category_of(meta: dict) -> str | None:
+    """A habit's category: a habit card keeps it as its first tag that is not `habit`
+    ("personal", the create default, when there is none)."""
+    if meta.get("type") != "card":
+        return meta.get("category")
+    return next((str(t) for t in meta.get("tags") or [] if str(t) != HABIT_TAG), "personal")
 
 
 @router.get("")
@@ -65,13 +76,16 @@ async def create_habit(body: HabitCreate):
     vault = get_vault()
     calendar = get_calendar()
 
-    result = vault.create_habit(
-        name=body.name,
-        frequency=body.frequency,
-        category=body.category,
-        difficulty=body.difficulty,
-        tokens_per_completion=body.tokens_per_completion,
-    )
+    try:
+        result = vault.create_habit(
+            name=body.name,
+            frequency=body.frequency,
+            category=body.category,
+            difficulty=body.difficulty,
+            tokens_per_completion=body.tokens_per_completion,
+        )
+    except CardWriteError as e:   # a habit card: a taken name, an invalid field
+        raise HTTPException(422 if e.code == ErrorCode.SCHEMA_INVALID else 409, e.message)
 
     # Sync to calendar
     if calendar and calendar.is_initialized:
@@ -86,7 +100,7 @@ async def create_habit(body: HabitCreate):
     return {
         "name": result["metadata"]["name"],
         "frequency": result["metadata"]["frequency"],
-        "category": result["metadata"]["category"],
+        "category": _category_of(result["metadata"]),
         "path": result["path"],
         "google_event_id": result["metadata"].get("google_event_id"),
     }

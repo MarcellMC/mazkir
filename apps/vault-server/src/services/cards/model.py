@@ -26,6 +26,7 @@ LIST_FIELDS: tuple[str, ...] = ("aliases", "tags", "inferred")
 HABIT_FIELDS: frozenset[str] = frozenset({
     "frequency", "daily_target", "streak", "longest_streak", "last_completed",
     "tokens_per_completion", "scheduled_at", "google_event_id",
+    "difficulty", "scheduled_days", "duration_minutes", "activity",
 })
 TASK_FIELDS: frozenset[str] = frozenset(
     {"due", "priority", "done", "repeat", "heads_up", "tokens_on_completion"}

@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from rapidfuzz import fuzz
 
 from src.config import settings
+from src.services.cards.habitbook import aliases_of
 from src.services.habit_completion import complete_habit
 
 FUZZY_FLOOR = 85.0
@@ -51,12 +52,12 @@ def match_habit(activity: str | None, tags, habits: list[dict]) -> HabitMatch | 
             return HabitMatch(h["path"], str(meta.get("name", "")), "exact")
     for h in habits:
         meta = h.get("metadata", {})
-        if {_norm(a) for a in meta.get("aliases") or ()} & wanted:
+        if {_norm(a) for a in aliases_of(meta)} & wanted:
             return HabitMatch(h["path"], str(meta.get("name", "")), "alias")
     best, score = None, 0.0
     for h in habits:
         meta = h.get("metadata", {})
-        for label in (meta.get("name"), *(meta.get("aliases") or ())):
+        for label in (meta.get("name"), *aliases_of(meta)):
             if activity and label:
                 s = fuzz.token_set_ratio(_norm(activity), _norm(label))
                 if s > score:

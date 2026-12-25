@@ -80,7 +80,9 @@ async def merge_from_sources(date: date_type) -> tuple[list[dict], set[str]]:
         # availability-by-exception mistake the calendar and timeline
         # branches above already correct for. Gate on the directory
         # resolving, which is the actual "did this source answer" question.
-        if (vault.vault_path / "20-habits").exists():
+        # With habits on cards (memory cards step 2) the folder may be gone,
+        # and an attached habit book is the source answering.
+        if getattr(vault, "habit_book", None) is not None or (vault.vault_path / "20-habits").exists():
             available_sources.add("habit")
     except Exception:
         pass

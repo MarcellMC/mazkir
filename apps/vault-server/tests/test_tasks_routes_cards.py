@@ -42,6 +42,8 @@ def calendar():
     cal.mark_event_complete = AsyncMock(return_value=True)
     # Google keeps an event's id when it is updated.
     cal.sync_task = AsyncMock(side_effect=lambda task: task["metadata"].get("google_event_id") or "ev-new")
+    cal.cancel_event = AsyncMock(return_value=True)
+    cal.uncancel_event = AsyncMock(return_value=True)
     return cal
 
 
@@ -290,6 +292,42 @@ def test_restore_dropped(client, vault):
     assert resp.json() == {"ok": True, "toast": "↶ Back"}
     assert meta_of(vault, "Old idea")["status"] == "active"
     assert client.post("/tasks/Live idea/restore").status_code == 409
+
+
+def test_drop_cancels_and_restore_uncancels(client, vault, calendar):
+    """✕ cancels the task's Google entry (restorable), and both ways back put it back."""
+    seed(vault, "Renew passport", due=TODAY + timedelta(days=5), google_event_id="ev-passport")
+    seed(vault, "Old idea")
+
+    assert decide(client, "Renew passport", "drop").status_code == 200
+    calendar.cancel_event.assert_awaited_once_with("ev-passport")
+    calendar.uncancel_event.assert_not_awaited()
+
+    assert client.post("/tasks/Renew passport/restore").status_code == 200
+    calendar.uncancel_event.assert_awaited_once_with("ev-passport")
+
+    calendar.reset_mock()
+    undo = decide(client, "Renew passport", "drop").json()["undo"]
+    calendar.cancel_event.assert_awaited_once_with("ev-passport")
+    assert client.post("/tasks/Renew passport/undo", json=undo).status_code == 200
+    calendar.uncancel_event.assert_awaited_once_with("ev-passport")
+
+    # No event, nothing to cancel.
+    calendar.reset_mock()
+    assert decide(client, "Old idea", "drop").status_code == 200
+    assert client.post("/tasks/Old idea/restore").status_code == 200
+    calendar.cancel_event.assert_not_awaited()
+    calendar.uncancel_event.assert_not_awaited()
+
+
+def test_a_failed_cancel_never_fails_the_drop(client, vault, calendar):
+    seed(vault, "Renew passport", google_event_id="ev-passport")
+    calendar.cancel_event = AsyncMock(side_effect=RuntimeError("Google down"))
+
+    resp = decide(client, "Renew passport", "drop")
+
+    assert resp.status_code == 200
+    assert meta_of(vault, "Renew passport")["status"] == "retired"
 
 
 # -- detail and links ---------------------------------------------------------

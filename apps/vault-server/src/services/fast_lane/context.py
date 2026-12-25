@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from src.services.cards.habitbook import aliases_of
 from src.services.conversation_text import conversation_log_text
 from src.services.daily_tasks import parse_all_todos
 from src.services.fast_lane.contract import extract_hashtags
@@ -149,7 +150,7 @@ def habits_of(vault) -> tuple[HabitView, ...]:
     out = []
     for habit in vault.list_active_habits():
         meta = habit.get("metadata", {})
-        out.append(HabitView(str(meta.get("name", "")), tuple(str(a) for a in meta.get("aliases") or ())))
+        out.append(HabitView(str(meta.get("name", "")), tuple(aliases_of(meta))))
     return tuple(out)
 
 

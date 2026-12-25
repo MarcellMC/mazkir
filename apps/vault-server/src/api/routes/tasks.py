@@ -23,7 +23,7 @@ from src.api.routes import item_name
 from src.services.cards.model import Card
 from src.services.cards.store import CardWriteError
 from src.services.cards.taskbook import TaskBook, due_of, notes_of, priority_of, tokens_of
-from src.services.hooks.sync_to_calendar import sync_to_calendar
+from src.services.hooks.sync_to_calendar import set_event_cancelled, sync_to_calendar
 from src.services.note_links import link_labels, note_title, resolve_note, wikilinks
 from src.services.tool_response import ErrorCode
 
@@ -143,6 +143,19 @@ async def _sync_calendar(path: str, tool: str) -> dict | None:
     return outcome
 
 
+async def _set_event_cancelled(card: Card, cancelled: bool) -> bool | None:
+    """Cancel a dropped task's Google event, or put it back when the task returns.
+
+    By the hook's own rule (`set_event_cancelled`: cancelled, never deleted; best-effort,
+    logged, never raised). None when there is nothing to do.
+    """
+    event_id = card.meta.get("google_event_id")
+    calendar = get_calendar()
+    if not event_id or calendar is None or not getattr(calendar, "is_initialized", False):
+        return None
+    return await asyncio.to_thread(set_event_cancelled, calendar, event_id, cancelled)
+
+
 # -- routes -------------------------------------------------------------------
 
 
@@ -226,6 +239,7 @@ async def decide_task(slug: str, body: TaskDecision):
             toast += f" · next {_day(result['next_due'])}"
             out["undo"]["prev_due"] = result["prev_due"]
     elif body.action == "drop":
+        await _set_event_cancelled(card, True)
         toast = "Dropped — ↶ Undo to bring it back"
         out["undo"] = {"action": "drop"}
     elif body.action == "pause":
@@ -250,6 +264,8 @@ async def undo_task(slug: str, body: TaskUndo):
         raise _http(e)
     if body.action == "done":
         await _sync_calendar(result["path"], "update_task")
+    else:
+        await _set_event_cancelled(card, False)
     return {"ok": True, "toast": "↶ Undone"}
 
 
@@ -263,6 +279,7 @@ async def restore_task(slug: str):
         _book().undo(card.name, "drop", today=_today())
     except CardWriteError as e:
         raise _http(e)
+    await _set_event_cancelled(card, False)
     return {"ok": True, "toast": "↶ Back"}
 
 
