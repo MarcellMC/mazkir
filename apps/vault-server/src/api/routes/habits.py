@@ -35,10 +35,11 @@ class HabitComplete(BaseModel):
 
 
 def _category_of(meta: dict) -> str | None:
-    """A habit's category: a habit card keeps it as its first tag that is not `habit`."""
+    """A habit's category: a habit card keeps it as its first tag that is not `habit`
+    ("personal", the create default, when there is none)."""
     if meta.get("type") != "card":
         return meta.get("category")
-    return next((str(t) for t in meta.get("tags") or [] if str(t) != HABIT_TAG), None)
+    return next((str(t) for t in meta.get("tags") or [] if str(t) != HABIT_TAG), "personal")
 
 
 @router.get("")

@@ -306,3 +306,10 @@ def test_create_habit_route_without_a_book_reports_the_file_category(client, vau
     assert resp.status_code == 201
     assert resp.json()["category"] == "health"
     assert resp.json()["path"] == "20-habits/stretch.md"
+
+
+def test_create_habit_route_with_no_category_tag_reports_personal(client, habit_book_vault):
+    resp = _post_habit(client, habit_book_vault, name="Stretch", category="habit")
+
+    assert resp.status_code == 201
+    assert resp.json()["category"] == "personal"

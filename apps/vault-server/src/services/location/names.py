@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
+from src.services.cards.habitbook import aliases_of
+
 _WORD = re.compile(r"[\w']+", re.UNICODE)
 
 
@@ -37,7 +39,7 @@ def known_names(history_purposes: Iterable[str], habits: Iterable[dict]) -> dict
         name = meta.get("name")
         if not name:
             continue
-        for alias in [name, *(meta.get("aliases") or [])]:
+        for alias in [name, *aliases_of(meta)]:
             if isinstance(alias, str) and alias.strip():
                 out.setdefault(name_key(alias), out.get(name_key(name), name))
     return out

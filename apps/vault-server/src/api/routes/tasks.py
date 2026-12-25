@@ -20,11 +20,10 @@ from pydantic import BaseModel
 from src.main import get_vault, get_calendar, get_cards
 from src.auth import verify_api_key
 from src.api.routes import item_name
-from src.services.async_bridge import maybe_await
 from src.services.cards.model import Card
 from src.services.cards.store import CardWriteError
 from src.services.cards.taskbook import TaskBook, due_of, notes_of, priority_of, tokens_of
-from src.services.hooks.sync_to_calendar import sync_to_calendar
+from src.services.hooks.sync_to_calendar import set_event_cancelled, sync_to_calendar
 from src.services.note_links import link_labels, note_title, resolve_note, wikilinks
 from src.services.tool_response import ErrorCode
 
@@ -147,25 +146,14 @@ async def _sync_calendar(path: str, tool: str) -> dict | None:
 async def _set_event_cancelled(card: Card, cancelled: bool) -> bool | None:
     """Cancel a dropped task's Google event, or put it back when the task returns.
 
-    Cancelled, never deleted: Google keeps the entry, so a restore can bring it back.
-    Best-effort, like `_sync_calendar`: None when there is nothing to do, False (logged)
-    when Google refused or failed, never raised.
+    By the hook's own rule (`set_event_cancelled`: cancelled, never deleted; best-effort,
+    logged, never raised). None when there is nothing to do.
     """
     event_id = card.meta.get("google_event_id")
     calendar = get_calendar()
     if not event_id or calendar is None or not getattr(calendar, "is_initialized", False):
         return None
-    call = calendar.cancel_event if cancelled else calendar.uncancel_event
-    try:
-        done = bool(await asyncio.to_thread(lambda: maybe_await(call(event_id))))
-    except Exception as e:
-        logger.warning("%s of %s's event %s failed: %s",
-                       "cancel" if cancelled else "uncancel", card.name, event_id, e)
-        return False
-    if not done:
-        logger.warning("%s of %s's event %s failed",
-                       "cancel" if cancelled else "uncancel", card.name, event_id)
-    return done
+    return await asyncio.to_thread(set_event_cancelled, calendar, event_id, cancelled)
 
 
 # -- routes -------------------------------------------------------------------

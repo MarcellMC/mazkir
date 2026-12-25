@@ -615,3 +615,102 @@ def test_archive_goal_cancels_nothing(fake_calendar):
     sync_to_calendar({}, output, _ctx(fake_calendar, MagicMock(), "archive_goal"))
     fake_calendar.cancel_event.assert_not_awaited()
     assert output["data"]["calendar_sync"]["reason"] == "not_applicable"
+
+
+# -- fix round 1: a reopened task gets its event back; a raising cancel --------
+
+
+def test_reopening_a_dropped_task_uncancels_its_event_before_the_sync(card_vault, fake_calendar):
+    order = []
+    fake_calendar.uncancel_event = AsyncMock(side_effect=lambda i: order.append(("uncancel", i)) or True)
+    fake_calendar.sync_task = AsyncMock(side_effect=lambda t: order.append(("sync", None)) or "ev-rent")
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Pay rent", due=_TODAY, today=_TODAY)
+    card_vault.update_google_event_id("20-cards/activities/Pay rent.md", "ev-rent")
+    assert _run_tool(agent, "archive_task", task_name="Pay rent")["ok"] is True
+
+    result = _run_tool(agent, "update_task", name="Pay rent", status="active")
+
+    assert result["ok"] is True
+    assert result["data"]["reopened_event_id"] == "ev-rent"
+    assert order == [("uncancel", "ev-rent"), ("sync", None)]
+    sync = result["data"]["calendar_sync"]
+    assert sync["ok"] is True and sync["event_id"] == "ev-rent"
+    assert sync["reopened"] == {"ok": True, "event_id": "ev-rent"}
+
+
+def test_reopening_a_done_task_uncancels_too(card_vault, fake_calendar):
+    fake_calendar.sync_task = AsyncMock(return_value="ev-bike")
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Fix bike", due=_TODAY, today=_TODAY)
+    card_vault.update_google_event_id("20-cards/activities/Fix bike.md", "ev-bike")
+    card_vault.task_book.complete("Fix bike", today=_TODAY)
+
+    result = _run_tool(agent, "update_task", name="Fix bike", status="active")
+
+    assert result["data"]["reopened_event_id"] == "ev-bike"
+    fake_calendar.uncancel_event.assert_awaited_once_with("ev-bike")
+
+
+def test_reopening_a_task_with_no_event_uncancels_nothing(card_vault, fake_calendar):
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Call the bank", today=_TODAY)
+    _run_tool(agent, "archive_task", task_name="Call the bank")
+
+    result = _run_tool(agent, "update_task", name="Call the bank", status="active")
+
+    assert result["ok"] is True
+    assert "reopened_event_id" not in result["data"]
+    fake_calendar.uncancel_event.assert_not_awaited()
+    assert "reopened" not in result["data"]["calendar_sync"]
+
+
+def test_an_update_that_reopens_nothing_uncancels_nothing(card_vault, fake_calendar):
+    fake_calendar.sync_task = AsyncMock(return_value="ev-rent")
+    agent = _agent(card_vault, fake_calendar)
+    card_vault.task_book.create("Pay rent", due=_TODAY, today=_TODAY)
+    card_vault.update_google_event_id("20-cards/activities/Pay rent.md", "ev-rent")
+
+    result = _run_tool(agent, "update_task", name="Pay rent", priority=5)
+
+    assert "reopened_event_id" not in result["data"]
+    fake_calendar.uncancel_event.assert_not_awaited()
+
+
+def test_a_raising_uncancel_is_reported_and_the_sync_still_runs(fake_calendar):
+    fake_calendar.uncancel_event = AsyncMock(side_effect=OSError("timed out"))
+    fake_calendar.sync_task = AsyncMock(return_value="ev-x")
+    vault = MagicMock()
+    vault.read_file.return_value = {
+        "metadata": {"type": "task", "name": "X", "due_date": "2026-12-30", "google_event_id": "ev-x"},
+        "content": "",
+    }
+    output = {"ok": True, "data": {"reopened_event_id": "ev-x"}, "_items": ["40-tasks/active/x.md"]}
+
+    sync_to_calendar({}, output, _ctx(fake_calendar, vault, "update_task"))
+
+    fake_calendar.sync_task.assert_awaited_once()
+    assert output["data"]["calendar_sync"]["reopened"] == {"ok": False, "event_id": "ev-x"}
+
+
+def test_a_raising_cancel_is_a_cancel_failure_with_the_event_id(fake_calendar):
+    fake_calendar.cancel_event = AsyncMock(side_effect=OSError("timed out"))
+    output = {"ok": True, "data": {"deleted": "X", "cancel_event_id": "ev-x"}, "_items": ["x.md"]}
+
+    sync_to_calendar({}, output, _ctx(fake_calendar, MagicMock(), "delete_task"))
+
+    assert output["data"]["calendar_sync"] == {
+        "ok": False, "attempted": True, "event_id": "ev-x", "reason": "cancel_failed",
+    }
+
+
+def test_delete_task_without_a_task_book_cancels_its_event(vault_service, fake_calendar):
+    from src.services.agent_service import AgentService
+    agent = AgentService(claude=MagicMock(), vault=vault_service, memory=MagicMock(),
+                         calendar=fake_calendar, events=MagicMock())
+    vault_service.update_file("40-tasks/active/buy-groceries.md", {"google_event_id": "ev-groceries"})
+
+    result = _run_tool(agent, "delete_task", task_name="Buy groceries")
+
+    assert result["ok"] is True and result["data"]["cancel_event_id"] == "ev-groceries"
+    fake_calendar.cancel_event.assert_awaited_once_with("ev-groceries")

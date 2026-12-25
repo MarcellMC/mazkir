@@ -309,3 +309,20 @@ def test_create_habit_tool_returns_the_card_error(vault, index, store, book):
     assert result["ok"] is False
     assert result["error"]["code"] == "STATE_CONFLICT"
     assert "Workout" in result["error"]["message"]
+
+
+def test_every_habit_reader_takes_a_bare_string_alias_as_one(vault, book):
+    from src.services.fast_lane.context import habits_of
+    from src.services.fast_lane.habits import match_habit
+    from src.services.location.names import known_names, name_key as trip_key
+
+    seed_legacy(vault, "stretching", "Stretching", aliases="Limber")
+    habits = vault.list_active_habits()
+
+    assert match_habit("Limber", (), habits).kind == "alias"
+    assert match_habit("L", (), habits) is None
+    view = next(h for h in habits_of(vault) if h.name == "Stretching")
+    assert view.aliases == ("Limber",)
+    known = known_names([], habits)
+    assert known[trip_key("Limber")] == "Stretching"
+    assert trip_key("L") not in known

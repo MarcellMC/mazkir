@@ -29,7 +29,7 @@ TEMPLATE = "_habit_.md"
 _DEFAULT_BODY = "# {name}\n\n## Goal\n\n\n## Schedule\n\n\n## Completion Log\n\n\n## Notes\n"
 
 
-def _aliases(meta: dict) -> list[str]:
+def aliases_of(meta: dict) -> list[str]:
     """A habit's aliases as a list: a legacy file may hold a bare string, which is one alias."""
     raw = meta.get("aliases") or []
     if isinstance(raw, str):
@@ -90,7 +90,7 @@ class HabitBook:
             habit_name = str(meta.get("name", ""))
             if (
                 name_key(habit_name) == key
-                or any(name_key(a) == key for a in _aliases(meta))
+                or any(name_key(a) == key for a in aliases_of(meta))
                 or Path(habit["path"]).stem.casefold() == stem
                 or self._vault._sanitize_filename(habit_name) == stem
             ):
@@ -107,7 +107,7 @@ class HabitBook:
         card_names = {name_key(c.name) for c in self._habit_cards()}
         for habit in self._legacy_active(card_names):
             meta = habit["metadata"]
-            if name_key(str(meta.get("name", ""))) == key or any(name_key(a) == key for a in _aliases(meta)):
+            if name_key(str(meta.get("name", ""))) == key or any(name_key(a) == key for a in aliases_of(meta)):
                 return habit
         return None
 

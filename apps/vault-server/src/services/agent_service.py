@@ -3445,6 +3445,10 @@ class AgentService:
             result = book.update(card.name, changes, note=params.get("append_note"), today=self._card_today())
         except CardWriteError as e:
             return err(e.code, e.message)
+        event_id = card.meta.get("google_event_id")
+        if event_id and card.status in ("retired", "done") and changes.get("status") == "active":
+            # archive_task cancelled it: the sync_to_calendar hook puts it back before syncing.
+            result["reopened_event_id"] = event_id
         return ok(result, items=[result["path"]])
 
     def _update_task_file(self, params: dict) -> dict:
