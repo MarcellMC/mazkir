@@ -121,7 +121,7 @@ def test_seed_includes_every_matrix_key(vault, capsys, caplog):
     mod = _script()
     (vault / "00-system" / "time-matrix.yaml").write_text(MATRIX, encoding="utf-8")
     # "meeting" is in use, but the matrix says "meetings": the matrix key stays the key.
-    note(vault, "60-knowledge/notes/a.md", "#meeting notes, #sleeping badly\n")
+    note(vault, "60-knowledge/notes/a.md", "#meeting notes, #sleeping badly, #meet up\n")
 
     text, tags = draft(mod, vault, capsys)
 
@@ -130,6 +130,7 @@ def test_seed_includes_every_matrix_key(vault, capsys, caplog):
     assert tags["meetings"]["variants"] == ["meeting"]
     assert tags["sleep"]["variants"] == ["sleeping"]
     assert "meeting" not in tags
+    assert tags["meet"] in ({}, None)            # not the parent of the matrix key's form
 
     # Installed, the Task 1 check finds every matrix key.
     src = vault.parent / "draft.yaml"

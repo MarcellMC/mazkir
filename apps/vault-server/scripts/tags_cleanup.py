@@ -8,12 +8,18 @@ It needs an installed list (00-system/tags.yaml; see tags_seed.py) and exits 2 w
 
 The dry run reports four things:
   1. variant tags it would rewrite to their canonical form, per file: in frontmatter `tags`
-     (block list, flow list or a plain string, each kept in its own style; a duplicate the rewrite
-     makes is dropped) and inline `#tags` in prose. It never touches code (fenced or inline), URLs,
-     wikilinks, link targets, HTML tags or heading lines, and only the tags lines of the
-     frontmatter: every other field and the body stay byte for byte (it checks the frontmatter
-     reads back with only `tags` changed, and leaves it alone otherwise). A case-only difference
-     is not a variant and is left as written. `updated` is not restamped;
+     (block list, flow list or a plain string, each item kept in its own quote style, trailing
+     `# comments` kept; a duplicate the rewrite makes is dropped, and a file whose duplicate line
+     carries a comment is left alone and reported) and inline `#tags` in prose. It never touches
+     code, comments (`<!-- -->`, `%% %%`), URLs, wikilinks, link targets, HTML tags or heading
+     lines. A code fence counts at any indentation, after a list marker or inside a `>` callout,
+     with 3+ backticks or tildes, closed only by the same character at least as long; an unclosed
+     fence runs to the end of the note, and its lines are listed as left alone, as are lines
+     indented in a list after a blank line (they may be code). Only the tags lines of the
+     frontmatter change: every other field and the body stay byte for byte (it checks the
+     frontmatter reads back with only `tags` changed, and leaves it alone otherwise). A case-only
+     difference is not a variant and is left as written. `updated` is not restamped. A rewrite
+     on a daily-note checkbox is flagged: if it is timed, its /day block gets a new id;
   2. unknown tags (in no entry of the list), with the number of notes using each;
   3. every distinct block `activity` value in the ledger (a legacy `activity_category` counts as
      one) with the tags the mapping file gives it. The mapping is YAML the owner writes:
@@ -23,15 +29,17 @@ The dry run reports four things:
      in the list. A value with no entry blocks --write, and so does a bad entry;
   4. the Explore board (a note with `kanban-plugin` whose tags carry explore and moc): each
      checkbox line under Watch, Read, Listen or Play and the tag it gets appended
-     (#explore/watch, …), unless the line already carries it. Other columns are left alone. The
+     (#explore/watch, …, before a trailing `^block-id`), unless the line already carries it.
+     Other columns are left alone. The
      four tags must be in the list, or --write is refused.
 
 --write, after the owner has read the dry run:
   * copies every file it will change to <data>/backups/tags-<YYYYMMDD-HHMMSS-us>/ first
-    (vault/<path> and events/<date>.json), never over an earlier backup;
+    (vault/<path> and events/<date>.json), never over an earlier backup, and syncs it to disk;
   * writes each file atomically, and only if its bytes are still those this run read: a file
     changed meanwhile (say, in Obsidian) is skipped and reported, and the run exits 1;
-  * on blocks, removes `activity` (and `activity_category`) and adds the mapped tags;
+  * on blocks, removes `activity` (and `activity_category`) and adds the mapped tags; an empty
+    or null value is removed with no mapping needed;
   * re-running it finds nothing to do and writes nothing (no backup either).
 Stop the live server while it runs: the server writes the event day files too.
 Exit status: 0 done (or a dry run), 1 refused or a file skipped, 2 no tag list or a bad argument.
@@ -41,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -56,7 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # apps/vault-serv
 from src.config import settings  # noqa: E402
 from src.services.daily_tasks import is_todo_line  # noqa: E402
 from src.services.tag_search import (  # noqa: E402
-    _FENCE, _INLINE_CODE, _NOT_TAGS, _frontmatter_tags, _vault_notes, inline_tags,
+    _NOT_TAGS, _frontmatter_tags, _vault_notes, inline_tags,
 )
 from src.services.tags import TAGS_FILE, TagList  # noqa: E402
 from src.services.vault_service import _replace_atomically  # noqa: E402
@@ -76,7 +85,17 @@ _HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t][^\n]*)?$", re.M)
 _INLINE = re.compile(r"(?<![^\s(\[{,;:'\"*])#(\w[\w/-]*)")
 _SAFE_TAG = re.compile(r"\w(?:[\w/-]*\w)?")
 _TAGS_KEY = re.compile(r"^tags[ \t]*:(?P<rest>[^\r\n]*)(?P<eol>\r?\n?)$")
-_ITEM = re.compile(r"^(?P<lead>[ \t]*-[ \t]+)(?P<value>.*?)(?P<trail>[ \t]*)(?P<eol>\r?\n?)$")
+_ITEM = re.compile(r"^(?P<lead>[ \t]*-[ \t]+)(?P<body>[^\r\n]*)(?P<eol>\r?\n?)$")
+_COMMENT_LINE = re.compile(r"^[ \t]*#[^\r\n]*\r?\n?$")
+# What may stand before a fence on its line: indentation, `>` callout marks, list markers.
+_CONTAINER = re.compile(r"(?:[ \t>]+|[-*+][ \t]+|\d+[.)][ \t]+)*")
+_FENCE_OPEN = re.compile(r"(`{3,}|~{3,})")
+_FENCE_CLOSE = re.compile(r"(`{3,}|~{3,})[ \t]*")
+_LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_OBSIDIAN_COMMENT = re.compile(r"%%.*?%%", re.S)
+_BLOCK_ID = re.compile(r"[ \t]+\^[A-Za-z0-9-]+$")
 _COLUMN = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
 
 
@@ -123,6 +142,7 @@ class Plan:
     board: list[str] = field(default_factory=list)                      # report lines
     board_missing: set[str] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
+    left_alone: list[str] = field(default_factory=list)                 # variants on maybe-code lines
 
     @property
     def unmapped(self) -> list[str]:
@@ -183,8 +203,140 @@ def _mapped(tags: list[str], tag_list: TagList) -> tuple[list[str], list[tuple[s
     return deduped, rewrites
 
 
+def _split_comment(text: str) -> tuple[str, str] | None:
+    """`text` as (value, comment): the comment starts at the space before an unquoted `#` and
+    runs to the end. None when a quote does not close, so the line cannot be read safely."""
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                if text[i + 1:i + 2] == "'":
+                    i += 2
+                    continue
+                quote = None
+        elif quote == '"':
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+        elif c in "'\"" and (i == 0 or text[i - 1] in " \t[{,"):
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t"):
+            end = len(text[:i].rstrip(" \t"))
+            return text[:end], text[end:]
+        i += 1
+    if quote is not None:
+        return None
+    return text, ""
+
+
+def _block_scalar(value: str) -> str:
+    """`value` as a block-context YAML scalar (a plain `idea, dog` stays plain)."""
+    out = yaml.safe_dump(value, allow_unicode=True, width=1 << 30)
+    if out.endswith("\n...\n"):
+        out = out[:-5]
+    return out.rstrip("\n")
+
+
+def _render_like(original: str, value: str, flow: bool) -> str:
+    """`value` written in the quote style `original` used."""
+    text = original.strip()
+    if text.startswith('"'):
+        return json.dumps(value, ensure_ascii=False)
+    if text.startswith("'"):
+        return "'" + value.replace("'", "''") + "'"
+    return _scalar(value) if flow else _block_scalar(value)
+
+
+def _flow_items(content: str) -> list[str] | None:
+    """The raw items of a flow list's inside, split on commas outside quotes; None for nested
+    collections or an unclosed quote."""
+    items: list[str] = []
+    quote: str | None = None
+    start = 0
+    i = 0
+    while i < len(content):
+        c = content[i]
+        if quote == "'":
+            if c == "'":
+                if content[i + 1:i + 2] == "'":
+                    i += 2
+                    continue
+                quote = None
+        elif quote == '"':
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c in "[]{}":
+            return None
+        elif c == ",":
+            items.append(content[start:i])
+            start = i + 1
+        i += 1
+    if quote is not None:
+        return None
+    items.append(content[start:])
+    return items
+
+
+def _one(text: str, tag_list: TagList) -> tuple[str, str] | None:
+    """(old, new) for one scalar's text, new == old when it is no variant; None if unreadable."""
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if parsed is None or isinstance(parsed, (list, dict)):
+        return None
+    old = str(parsed)
+    return old, _mapped([old], tag_list)[0][0]
+
+
+class _LeaveAlone(Exception):
+    pass
+
+
+def _rewrite_flow(value: str, tag_list: TagList) -> str:
+    """A flow list rewritten item by item, each in its own quote style."""
+    inner = value.strip()
+    items = _flow_items(inner[1:-1]) if inner.startswith("[") and inner.endswith("]") else None
+    if items is None:
+        raise _LeaveAlone("frontmatter `tags` flow list is not a simple list: left alone")
+    out: list[str] = []
+    seen: set[str] = set()
+    first_lead = items[0][: len(items[0]) - len(items[0].lstrip())]
+    for raw in items:
+        text = raw.strip()
+        if not text:                                  # `[]` or a trailing comma
+            out.append(raw)
+            continue
+        pair = _one(text, tag_list)
+        if pair is None:
+            out.append(raw)
+            continue
+        old, new = pair
+        if _fold(new) in seen:
+            continue                                  # a duplicate the rewrite made
+        seen.add(_fold(new))
+        if new != old:
+            lead = raw[: len(raw) - len(raw.lstrip())]
+            trail = raw[len(raw.rstrip()):]
+            raw = lead + _render_like(text, new, flow=True) + trail
+        out.append(raw)
+    if out:
+        out[0] = first_lead + out[0].lstrip()
+    return "[" + ",".join(out) + "]"
+
+
 def rewrite_frontmatter(fm: str, tag_list: TagList) -> tuple[str, list[tuple[str, str]], str | None]:
-    """The frontmatter with variant tags rewritten in their own style; (new, rewrites, problem)."""
+    """The frontmatter with variant tags rewritten in their own style, comments and quote styles
+    kept; (new, rewrites, problem). Anything it cannot rewrite exactly is left alone, reported."""
     try:
         meta = yaml.safe_load(fm)
     except yaml.YAMLError:
@@ -201,46 +353,60 @@ def rewrite_frontmatter(fm: str, tag_list: TagList) -> tuple[str, list[tuple[str
         return fm, [], "frontmatter `tags` is not a plain top-level key: left alone"
     m = _TAGS_KEY.match(lines[k])
     rest, eol = m["rest"], m["eol"]
-    value = rest.strip()
     gap = rest[: len(rest) - len(rest.lstrip())]
+    split = _split_comment(rest.lstrip())
+    if split is None:
+        return fm, [], "frontmatter `tags` line could not be read: left alone"
+    value, comment = split
     new_lines = lines[:k]
-    if not value or value.startswith("#"):                       # a block list
-        new_lines.append(lines[k])
-        seen: set[str] = set()
-        j = k + 1
-        while j < len(lines) and (item := _ITEM.match(lines[j])):
-            try:
-                parsed = yaml.safe_load(item["value"])
-            except yaml.YAMLError:
-                parsed = None
-            if parsed is None or isinstance(parsed, (list, dict)):
-                new_lines.append(lines[j])
+    try:
+        if not value.strip():                                      # a block list
+            new_lines.append(lines[k])
+            seen: set[str] = set()
+            j = k + 1
+            while j < len(lines):
+                if _COMMENT_LINE.match(lines[j]):
+                    new_lines.append(lines[j])
+                    j += 1
+                    continue
+                item = _ITEM.match(lines[j])
+                if not item:
+                    break
+                parts = _split_comment(item["body"])
+                if parts is None:
+                    raise _LeaveAlone("a frontmatter tag line could not be read: left alone")
+                text, item_comment = parts
+                pair = _one(text, tag_list)
+                if pair is None:
+                    new_lines.append(lines[j])
+                    j += 1
+                    continue
+                old, new = pair
+                if _fold(new) in seen:
+                    if item_comment.strip():
+                        raise _LeaveAlone("a duplicate tag line to drop carries a comment: left alone")
+                    j += 1                                         # a duplicate the rewrite made
+                    continue
+                seen.add(_fold(new))
+                new_lines.append(lines[j] if new == old else
+                                 item["lead"] + _render_like(text, new, flow=False) + item_comment + item["eol"])
                 j += 1
-                continue
-            old = str(parsed)
-            new, _r = _mapped([old], tag_list)
-            new_tag = new[0]
-            if _fold(new_tag) in seen:
-                j += 1                                             # a duplicate the rewrite made
-                continue
-            seen.add(_fold(new_tag))
-            new_lines.append(lines[j] if new_tag == old
-                             else item["lead"] + _scalar(new_tag) + item["trail"] + item["eol"])
-            j += 1
-        new_lines.extend(lines[j:])
-    else:
-        try:
-            parsed = yaml.safe_load(value)
-        except yaml.YAMLError:
-            return fm, [], "frontmatter `tags` could not be read on its line: left alone"
-        if isinstance(parsed, list):
-            rendered = "[" + ", ".join(_scalar(t) for t in expected) + "]"
-        elif isinstance(parsed, str):
-            rendered = _scalar((", " if "," in parsed else " ").join(expected))
+            new_lines.extend(lines[j:])
         else:
-            return fm, [], "frontmatter `tags` is neither a list nor text: left alone"
-        new_lines.append(f"tags:{gap}{rendered}{eol}")
-        new_lines.extend(lines[k + 1:])
+            try:
+                parsed = yaml.safe_load(value)
+            except yaml.YAMLError:
+                raise _LeaveAlone("frontmatter `tags` could not be read on its line: left alone")
+            if isinstance(parsed, list):
+                rendered = _rewrite_flow(value, tag_list)
+            elif isinstance(parsed, str):
+                rendered = _render_like(value, (", " if "," in parsed else " ").join(expected), flow=False)
+            else:
+                raise _LeaveAlone("frontmatter `tags` is neither a list nor text: left alone")
+            new_lines.append(f"tags:{gap}{rendered}{comment}{eol}")
+            new_lines.extend(lines[k + 1:])
+    except _LeaveAlone as e:
+        return fm, [], str(e)
     new_fm = "".join(new_lines)
 
     try:
@@ -263,16 +429,78 @@ def _blank(match: re.Match) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _masked(text: str) -> str:
-    """`text` with code, URLs, wikilinks, link targets, HTML tags and heading lines blanked,
-    same length and line structure, so positions in it are positions in `text`."""
-    for rx in (_FENCE, _INLINE_CODE, _NOT_TAGS, _HTML, _HEADING):
+def code_lines(body: str) -> tuple[set[int], dict[int, str]]:
+    """Line indexes that are code, and those that may be (with why), never to be rewritten.
+
+    A fence opens at any indentation or inside a `>` callout with 3+ backticks or tildes and
+    closes only on a fence of the same character at least as long (or when its callout ends);
+    an unclosed fence runs to the end of the note. Lines indented 4+ spaces or a tab after a
+    blank line are indented code, or, inside a list, may be."""
+    lines = body.split("\n")
+    code: set[int] = set()
+    unsure: dict[int, str] = {}
+    fence: tuple[str, int, bool, int] | None = None     # char, length, in a callout, opening line
+    prev_blank, prev_code, in_list = True, False, False
+    for i, raw in enumerate(lines):
+        line = raw.rstrip("\r")
+        prefix = _CONTAINER.match(line).group(0)
+        content = line[len(prefix):]
+        quoted = ">" in prefix
+        if fence is not None and fence[2] and not quoted:
+            fence = None                                  # the callout ended, and its fence with it
+        if fence is not None:
+            code.add(i)
+            close = _FENCE_CLOSE.fullmatch(content)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= fence[1]:
+                fence = None
+            prev_blank, prev_code = False, False
+            continue
+        opener = _FENCE_OPEN.match(content)
+        if opener and opener.group(1)[0] == "`" and "`" in content[opener.end():]:
+            opener = None                                 # ```x``` is a code span, not a fence
+        if opener:
+            fence = (opener.group(1)[0], len(opener.group(1)), quoted, i)
+            code.add(i)
+            prev_blank, prev_code = False, False
+            continue
+        blank = not line.strip()
+        indented = not blank and (line.startswith("    ") or line.startswith("\t"))
+        if indented and (prev_blank or prev_code):
+            if in_list:
+                unsure[i] = "indented in a list, may be code"
+            else:
+                code.add(i)
+            prev_code = True
+        elif not blank:
+            prev_code = False
+            if not indented:
+                in_list = bool(_LIST_ITEM.match(line))
+        prev_blank = blank
+    if fence is not None:
+        for i in range(fence[3] + 1, len(lines)):
+            unsure[i] = f"inside a code fence opened on body line {fence[3] + 1} and never closed"
+    return code, unsure
+
+
+def _masked(text: str) -> tuple[str, dict[int, str]]:
+    """`text` with code, comments, URLs, wikilinks, link targets, HTML tags and heading lines
+    blanked, same length and line structure, so positions in it are positions in `text`; with
+    the lines that may be code."""
+    code, unsure = code_lines(text)
+    lines = text.split("\n")
+    for i in code | set(unsure):
+        lines[i] = " " * len(lines[i])
+    text = "\n".join(lines)
+    for rx in (_HTML_COMMENT, _OBSIDIAN_COMMENT, _CODE_SPAN, _NOT_TAGS, _HTML, _HEADING):
         text = rx.sub(_blank, text)
-    return text
+    return text, unsure
 
 
-def rewrite_inline(body: str, tag_list: TagList, first_line: int) -> tuple[str, list[str]]:
-    masked = _masked(body)
+def rewrite_inline(body: str, tag_list: TagList, first_line: int,
+                   daily: bool = False) -> tuple[str, list[str], list[str]]:
+    """(new body, rewrites, variants left alone on lines that may be code)."""
+    masked, unsure = _masked(body)
+    lines = body.split("\n")
     pieces: list[str] = []
     report: list[str] = []
     at = 0
@@ -285,11 +513,22 @@ def rewrite_inline(body: str, tag_list: TagList, first_line: int) -> tuple[str, 
         pieces.append(body[at:start])
         pieces.append(canon)
         at = start + len(tag)
-        report.append(f"line {first_line + masked.count(chr(10), 0, start)}: #{tag} → #{canon}")
+        index = masked.count("\n", 0, start)
+        note = ""
+        if daily and is_todo_line(lines[index].rstrip("\r")):
+            note = "  (a checkbox in a daily note: if it is timed, its /day block gets a new id)"
+        report.append(f"line {first_line + index}: #{tag} → #{canon}{note}")
+    left: list[str] = []
+    for index, why in sorted(unsure.items()):
+        for m in _INLINE.finditer(lines[index]):
+            tag = m.group(1).rstrip("/-")
+            canon = tag_list.normalize(tag)
+            if canon is not None and _fold(canon) != _fold(tag):
+                left.append(f"line {first_line + index}: #{tag} left alone ({why})")
     if not report:
-        return body, []
+        return body, [], left
     pieces.append(body[at:])
-    return "".join(pieces), report
+    return "".join(pieces), report, left
 
 
 def _is_board(meta: dict, tag_list: TagList) -> bool:
@@ -299,16 +538,18 @@ def _is_board(meta: dict, tag_list: TagList) -> bool:
 
 def tag_board(body: str, tag_list: TagList, plan: Plan, rel: str) -> tuple[str, list[str]]:
     lines = body.split("\n")
-    masked = _FENCE.sub(_blank, body).split("\n")
+    code, unsure = code_lines(body)
     column: str | None = None
     report: list[str] = []
     untagged: Counter = Counter()
-    for i, (line, mline) in enumerate(zip(lines, masked)):
-        mline = mline.rstrip("\r")
-        if heading := _COLUMN.match(mline):
+    for i, line in enumerate(lines):
+        if i in code or i in unsure:
+            continue
+        bare = line.rstrip("\r")
+        if heading := _COLUMN.match(bare):
             column = heading.group(1)
             continue
-        if column is None or not is_todo_line(mline):
+        if column is None or not is_todo_line(bare):
             continue
         target = BOARD_COLUMNS.get(column.casefold())
         if target is None:
@@ -322,8 +563,12 @@ def tag_board(body: str, tag_list: TagList, plan: Plan, rel: str) -> tuple[str, 
         if _fold(canon) in have:
             continue
         cr = "\r" if line.endswith("\r") else ""
-        core = line[:-1] if cr else line
-        lines[i] = core.rstrip(" \t") + f" #{canon}{cr}"
+        core = bare.rstrip(" \t")
+        block_id = _BLOCK_ID.search(core)             # Obsidian wants a `^id` last on the line
+        if block_id:
+            lines[i] = f"{core[:block_id.start()]} #{canon}{core[block_id.start():]}{cr}"
+        else:
+            lines[i] = f"{core} #{canon}{cr}"
         report.append(f"{column}: {core.strip()}  → #{canon}")
     plan.board.append(f"{rel}: {len(report)} lines to tag")
     plan.board.extend(f"    {line}" for line in report)
@@ -364,8 +609,10 @@ def plan_notes(vault_path: Path, tag_list: TagList, plan: Plan) -> None:
             plan.problems.append(f"{rel}: {problem}")
         report += [f"frontmatter: {old} → {new}" for old, new in fm_rewrites]
         first_line = (head + fm).count("\n") + 1
-        new_body, inline_report = rewrite_inline(body, tag_list, first_line)
+        new_body, inline_report, left = rewrite_inline(
+            body, tag_list, first_line, daily=rel.startswith("10-daily/"))
         report += [f"inline {line}" for line in inline_report]
+        plan.left_alone += [f"{rel}: {line}" for line in left]
         if _is_board(meta, tag_list):
             new_body, board_report = tag_board(new_body, tag_list, plan, rel)
             report += [f"board {line}" for line in board_report]
@@ -440,7 +687,7 @@ def plan_days(events_path: Path, tag_list: TagList, plan: Plan) -> None:
                 plan.activity.setdefault(value.casefold(), Activity(value)).blocks += 1
             if not values:
                 plan.empty_activity += 1
-            if plan.mapping is None or any(v.casefold() not in plan.mapping for v in values):
+            if values and (plan.mapping is None or any(v.casefold() not in plan.mapping for v in values)):
                 new_blocks.append(block)              # never drop a value nobody mapped
                 continue
             tags = block.get("tags")
@@ -448,7 +695,7 @@ def plan_days(events_path: Path, tag_list: TagList, plan: Plan) -> None:
                 plan.problems.append(f"events/{path.name}: {block.get('id')} has tags that are not a list, left alone")
                 new_blocks.append(block)
                 continue
-            add = [t for v in values for t in plan.mapping[v.casefold()]]
+            add = [t for v in values for t in plan.mapping[v.casefold()]] if values else []
             new = {k: v for k, v in block.items() if k not in ACTIVITY_KEYS}
             if add:
                 merged = list(tags or [])
@@ -477,6 +724,10 @@ def report(plan: Plan, mapping_path: Path | None) -> None:
     for rel, lines in rewritten:
         print(rel)
         for line in lines:
+            print(f"    {line}")
+    if plan.left_alone:
+        print(f"Left alone, on lines that are or may be code ({len(plan.left_alone)}): fix by hand if they are prose")
+        for line in plan.left_alone:
             print(f"    {line}")
 
     print(f"\n== 2. Unknown tags ({len(plan.unknown)})")
@@ -534,7 +785,19 @@ def backup_files(changes: list[Change], data_path: Path) -> Path:
         dest = folder / change.kind / change.rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(change.path, dest)
+        _fsync(dest)
+    for directory in sorted({p for c in changes for p in (folder / c.kind / c.rel).parents
+                             if p == folder or folder in p.parents}, reverse=True):
+        _fsync(directory)                    # the backup is on disk before the first file is replaced
     return folder
+
+
+def _fsync(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def apply(changes: list[Change]) -> list[Change]:

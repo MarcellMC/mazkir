@@ -325,3 +325,124 @@ def test_rerun_is_a_no_op(world, tmp_path, capsys):
     assert "nothing to do" in capsys.readouterr().out
     assert snapshot(tmp_path) == first
     assert len(list((data / "backups").glob("tags-*"))) == 1
+
+
+CODE_NOTE = """\
+Prose #ideas here.
+
+- item
+  ```
+  #ideas in a fence nested in a list
+  ```
+
+> [!note]
+> ```
+> #ideas in a callout fence
+> ```
+
+````
+```
+#ideas inside a four-backtick fence
+```
+#ideas still inside it
+````
+
+  ~~~
+  #ideas in an indented tilde fence
+  ~~~
+
+A paragraph.
+
+    #ideas in indented code
+
+<!-- #ideas in an HTML comment -->
+%% #ideas in an Obsidian comment %%
+Inline ``#ideas`` in a double-backtick span.
+After all that, #ideas.
+"""
+
+
+def test_code_is_never_rewritten(world, capsys):
+    mod = _script()
+    vault, _data, _events = world
+    note = put(vault, "60-knowledge/notes/code.md", CODE_NOTE)
+    callout = put(vault, "60-knowledge/notes/callout.md", "> ```\n> #ideas\nAfter the callout #ideas\n")
+    unclosed = put(vault, "60-knowledge/notes/unclosed.md",
+                   "Before #ideas\n```python\n#ideas never closed\nmore #ideas\n")
+    listed = put(vault, "60-knowledge/notes/listed.md", "- item\n\n    #ideas maybe code\n")
+    marker = put(vault, "60-knowledge/notes/marker.md", "- ```\n  #ideas\n  ```\nThen #ideas, and ```#ideas``` inline\n")
+
+    assert mod.main(args(world)) == 0
+    out = capsys.readouterr().out
+    assert "unclosed.md: line 3: #ideas left alone (inside a code fence" in out
+    assert "unclosed.md: line 4: #ideas left alone" in out
+    assert "listed.md: line 3: #ideas left alone (indented in a list, may be code)" in out
+
+    assert mod.main(args(world, "--write")) == 0
+    assert note.read_text(encoding="utf-8") == (
+        CODE_NOTE.replace("Prose #ideas here.", "Prose #idea here.")
+        .replace("After all that, #ideas.", "After all that, #idea."))
+    # A callout's fence ends with the callout.
+    assert callout.read_text(encoding="utf-8") == "> ```\n> #ideas\nAfter the callout #idea\n"
+    assert unclosed.read_text(encoding="utf-8") == (
+        "Before #idea\n```python\n#ideas never closed\nmore #ideas\n")
+    assert listed.read_text(encoding="utf-8") == "- item\n\n    #ideas maybe code\n"
+    assert marker.read_text(encoding="utf-8") == "- ```\n  #ideas\n  ```\nThen #idea, and ```#ideas``` inline\n"
+
+
+def test_frontmatter_comments_and_quote_styles_kept(world, capsys):
+    mod = _script()
+    vault, _data, _events = world
+    flow = put(vault, "n/flow.md", "---\ntags: [\"ideas\", 'dog']  # why\nname: x\n---\nbody\n")
+    block = put(vault, "n/block.md", "---\ntags:  # mine\n  # first the topic\n  - ideas # why\n  - dog\n---\n")
+    quoted = put(vault, "n/quoted.md", "---\ntags: \"ideas dog\"  # note\n---\n")
+    plain = put(vault, "n/plain.md", "---\ntags: ideas, dog\n---\n")
+    dup = "---\ntags:\n- ideas\n- idea  # keep this\n---\n"
+    dup_path = put(vault, "n/dup.md", dup)
+
+    assert mod.main(args(world)) == 0
+    out = capsys.readouterr().out
+    assert "n/dup.md: a duplicate tag line to drop carries a comment: left alone" in out
+
+    assert mod.main(args(world, "--write")) == 0
+    assert flow.read_text(encoding="utf-8") == "---\ntags: [\"idea\", 'dog']  # why\nname: x\n---\nbody\n"
+    assert block.read_text(encoding="utf-8") == (
+        "---\ntags:  # mine\n  # first the topic\n  - idea # why\n  - dog\n---\n")
+    assert quoted.read_text(encoding="utf-8") == "---\ntags: \"idea dog\"  # note\n---\n"
+    assert plain.read_text(encoding="utf-8") == "---\ntags: idea, dog\n---\n"
+    assert dup_path.read_text(encoding="utf-8") == dup
+
+
+def test_board_tag_goes_before_a_block_id(world):
+    mod = _script()
+    vault, _data, _events = world
+    board = put(vault, "00-system/mocs/b.md",
+                "---\nkanban-plugin: basic\ntags: [explore, moc]\n---\n## Read\n- [ ] A Made Up Book ^ab12cd\n")
+    assert mod.main(args(world, "--write")) == 0
+    assert board.read_text(encoding="utf-8").endswith("- [ ] A Made Up Book #explore/read ^ab12cd\n")
+
+
+def test_empty_activity_keys_go_without_a_mapping(world):
+    mod = _script()
+    _vault, _data, events = world
+    path = day(events, "2026-10-02", [{"id": "e1", "name": "X", "activity": None, "activity_category": ""}])
+    assert mod.main(args(world, "--write")) == 0
+    assert json.loads(path.read_text(encoding="utf-8")) == [{"id": "e1", "name": "X"}]
+
+
+def test_daily_checkbox_rewrite_is_flagged(world, capsys):
+    mod = _script()
+    vault, _data, _events = world
+    put(vault, "10-daily/2026-10-01.md", "## Tasks\n- [ ] 10:00 Think #ideas\n")
+    assert mod.main(args(world)) == 0
+    assert "its /day block gets a new id" in capsys.readouterr().out
+
+
+def test_crlf_and_bom_survive(world):
+    mod = _script()
+    vault, _data, _events = world
+    crlf = put(vault, "n/crlf.md", "---\r\ntags:\r\n- ideas # c\r\n- x\r\n---\r\nhi #ideas\r\n")
+    bom = put(vault, "n/bom.md", "﻿---\nBC: '#ideas'\ntags: [ideas]\n---\nx #ideas &#ideas a#ideas\n")
+    assert mod.main(args(world, "--write")) == 0
+    assert crlf.read_bytes() == b"---\r\ntags:\r\n- idea # c\r\n- x\r\n---\r\nhi #idea\r\n"
+    assert bom.read_bytes() == "﻿---\nBC: '#ideas'\ntags: [idea]\n---\nx #idea &#ideas a#ideas\n".encode()

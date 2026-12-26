@@ -189,16 +189,19 @@ def propose(usage: Usage, matrix: list[str]) -> dict[str, Entry]:
     known = used | set(always)
 
     parent_of: dict[str, str] = {}
-    for tag in sorted(used - set(always)):
-        for stem in stem_candidates(tag):
-            if stem in known:
-                parent_of[tag] = stem
-                break
-    # A listed-anyway tag is never a variant; a used form it reduces to goes under it instead.
+    # A listed-anyway tag is never a variant; a used form it reduces to goes under it instead,
+    # before anything else can claim that form (`meeting` under `meetings`, not under `meet`).
     for key in sorted(always):
         for stem in stem_candidates(key):
             if stem in used and stem not in always and stem not in parent_of:
                 parent_of[stem] = key
+                break
+    for tag in sorted(used - set(always)):
+        if tag in parent_of:
+            continue
+        for stem in stem_candidates(tag):
+            if stem in known:
+                parent_of[tag] = stem
                 break
 
     def root(tag: str) -> str:
