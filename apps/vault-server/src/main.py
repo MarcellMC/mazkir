@@ -18,6 +18,7 @@ from src.services.cards.habitbook import HabitBook
 from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore
 from src.services.cards.taskbook import TaskBook, warn_legacy_task_files
+from src.services.tags import TagList
 from src.services.fast_lane import places as places_mod
 from src.services.memory_service import MemoryService
 from src.services.agent_service import AgentService
@@ -42,6 +43,7 @@ claude: ClaudeService | None = None
 calendar: CalendarService | None = None
 memory: MemoryService | None = None
 cards: CardIndex | None = None
+tags: TagList | None = None
 agent: AgentService | None = None
 timeline: "TimelineService | None" = None
 generation: "GenerationService | None" = None
@@ -104,7 +106,7 @@ async def _location_clock_loop(runtime, notifier: "TelegramNotifier", interval_s
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global vault, claude, calendar, memory, cards, agent, timeline, generation, imagery, events, notes
+    global vault, claude, calendar, memory, cards, tags, agent, timeline, generation, imagery, events, notes
     global coding_tasks, _coding_tasks_poller_task, _location_clock_task
 
     sandbox_guard.enforce(settings)
@@ -129,6 +131,8 @@ async def lifespan(app: FastAPI):
 
     # Memory cards: the index reads 20-cards/ (absent folder is fine), the store writes it.
     cards = CardIndex(settings.vault_path)
+    # The owner's tag list (00-system/tags.yaml): absent or malformed means no list.
+    tags = TagList(settings.vault_path)
     card_store = CardStore(vault, cards)
     logger.info("Card index initialized: %d card(s)", len(cards.all(include_retired=True)))
     # Tasks are activity cards tagged `task` (spec §9); the vault's task methods go through the book.
@@ -325,6 +329,10 @@ def get_memory() -> MemoryService | None:
 
 def get_cards() -> CardIndex | None:
     return cards
+
+
+def get_tags() -> TagList | None:
+    return tags
 
 
 def get_agent() -> AgentService | None:
