@@ -64,6 +64,7 @@ _TOOL_STAGES = {
     "list_goals": "Checking your goals…", "get_tokens": "Counting tokens…",
     "create_event": "Writing…", "update_event": "Writing…", "delete_event": "Writing…",
     "read_card": "Reading a card…", "create_card": "Writing…", "update_card": "Writing…",
+    "find_by_tag": "Searching tags…",
 }
 
 # Canonical task-priority scale (matches memory/AGENTS.md and the Telegram UI):
@@ -581,6 +582,39 @@ class AgentService:
                 },
                 "handler": self._tool_get_trip,
                 "risk": "safe",
+                "pre_hooks": ["validate_schema"],
+            },
+            "find_by_tag": {
+                "schema": {
+                    "name": "find_by_tag",
+                    "description": (
+                        "Find everything that carries one of the owner's tags: knowledge and other "
+                        "vault notes (MOC boards too), cards, ledger blocks (their own tags and the "
+                        "linked card's) and checkbox lines in daily notes. A parent tag includes its "
+                        "children (explore finds explore/watch). By default only what is still open: "
+                        "no done todos, done or retired cards and tasks, or blocks that ended before "
+                        "today; pass open_only=false to include them. Each group lists at most 20 "
+                        "items, and `more` counts the rest per group. Use it for 'my watch list' or "
+                        "'what is tagged dev'. A tag not on the owner's list answers with the "
+                        "closest listed tags."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "tag": {"type": "string", "description": "The tag, with or without #; a variant works"},
+                            "open_only": {"type": "boolean", "description": "Drop done and past items (default true)"},
+                            "kinds": {
+                                "type": "array",
+                                "items": {"type": "string", "enum": ["notes", "cards", "blocks", "todos"]},
+                                "description": "Only these groups (default all four)",
+                            },
+                        },
+                        "required": ["tag"],
+                    },
+                },
+                "handler": self._tool_find_by_tag,
+                "risk": "safe",
+                "safe_for_parallel": True,
                 "pre_hooks": ["validate_schema"],
             },
             "find_place": {
@@ -3899,6 +3933,11 @@ class AgentService:
         if self.card_store is None:
             return err(ErrorCode.EXTERNAL_FAILURE, "The card store is not available.")
         return None
+
+    def _tool_find_by_tag(self, params: dict) -> dict:
+        from src.services.tag_search import find_by_tag
+        return find_by_tag(params, tag_list=self.tag_list, vault=self.vault, events=self.events,
+                           cards=self.cards, today=self._card_today())
 
     def _tool_read_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import read_card
