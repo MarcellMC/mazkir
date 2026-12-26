@@ -22,6 +22,7 @@ from src.services.fast_lane.contract import FAST_OPS, Clause, ParseResult
 from src.services.fast_lane.habits import match_habit
 from src.services.fast_lane.matching import activity_keys_of, activity_tags, instant, match_record
 from src.services.fast_lane.places import Place, match_place
+from src.services.tags import normalize_or_keep
 from src.services.fast_lane.time_resolver import (
     BLOCK_OPS, EDIT_OPS, ClauseResolution, Placement, to_wire,
 )
@@ -81,17 +82,10 @@ def _card(c: Clause, inputs: PlanInputs) -> str | None:
     return card_ref(inputs.cards, c.project, c.name)
 
 
-def _tags(c: Clause, inputs: PlanInputs) -> list[str]:
-    """The clause's hashtags as its block will store them: as typed, each a listed tag when it is one."""
-    tag_list = inputs.tag_list
-    if tag_list is None or not tag_list.active():
-        return list(c.typed_tags)
-    return list(dict.fromkeys(tag_list.normalize(t) or t for t in c.typed_tags))
-
-
-def _activity(c: Clause, inputs: PlanInputs) -> set[str]:
-    """The clause's tags that say what the time was: those that are the time matrix's activities."""
-    return activity_tags(_tags(c, inputs), activity_keys_of(inputs.tag_list))
+def _activity(c: Clause, inputs: PlanInputs, keys: frozenset[str]) -> set[str]:
+    """The clause's tags that say what the time was: as its block will store them (each a
+    listed tag when it is one), those that are `keys`, the time matrix's activities."""
+    return activity_tags(normalize_or_keep(c.typed_tags, inputs.tag_list), keys)
 
 
 def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) -> dict[str, Any]:
@@ -179,8 +173,8 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     p = r.placement
     known_place = match_place(c.place, inputs.places)
     common: dict[str, Any] = {"placement": p, "place_text": c.place if c.place and known_place is None else None}
-    activity = _activity(c, inputs)
     keys = activity_keys_of(inputs.tag_list)
+    activity = _activity(c, inputs, keys)
     habit = match_habit(name, activity, inputs.habits)
     candidate = {"path": habit.path, "name": habit.name} if habit and habit.kind == "fuzzy" else None
     if r.outcome == "proposal":
@@ -272,7 +266,7 @@ def _habit(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     rejected.
     """
     name = c.name or c.evidence
-    match = match_habit(name, _activity(c, inputs), inputs.habits)
+    match = match_habit(name, _activity(c, inputs, activity_keys_of(inputs.tag_list)), inputs.habits)
     if match is None:
         return [PlannedLine("question", "question", name, reason="no habit by that name")]
     step = Step("complete_habit", {"habit_name": match.name})

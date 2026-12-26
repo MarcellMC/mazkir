@@ -314,3 +314,13 @@ class TagList:
             self._path,
             yaml.safe_dump(expected, allow_unicode=True, sort_keys=False, default_flow_style=False),
         )
+
+
+def normalize_or_keep(tags, tag_list: TagList | None) -> list[str]:
+    """Each tag as its listed key when it has one, else as given; in order, each once.
+
+    For reading tags (matching, routing), never for writing: an unknown tag is kept, not
+    asked about. No list, or an inactive one, returns the tags as given."""
+    if tag_list is None or not tag_list.active():
+        return list(dict.fromkeys(tags or ()))
+    return list(dict.fromkeys(tag_list.normalize(t) or t for t in tags or ()))

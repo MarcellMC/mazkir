@@ -60,7 +60,7 @@ _DELETABLE_SOURCE_SYSTEMS = frozenset({"calendar", "timeline"})
 # other means, and letting `user_set` reach them would turn a stray key into
 # a way to rewrite reconciliation's own bookkeeping.
 USER_SETTABLE_FIELDS = frozenset({
-    "name", "start_time", "end_time", "location", "activity",
+    "name", "start_time", "end_time", "location",
 })
 
 # What a fast-lane block records about itself (fast-lane spec §9.1). Every one

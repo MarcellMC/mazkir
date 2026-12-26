@@ -120,27 +120,68 @@ def test_fast_lane_with_no_list_stores_hashtags_as_typed(tmp_path, vault_service
     assert block["tags"] == ["dev-session", "green"] and fast.tag_questions == []
 
 
-def test_fast_lane_questions_reach_the_reply(monkeypatch, tmp_path):
-    from tests.test_fast_lane_on_route import fast_turn as route_fast_turn, make, post
+def test_a_mixed_turn_asks_about_a_tag_once_for_the_fast_lane_and_the_agent(
+        monkeypatch, tmp_path, vault_service, tag_list):
+    """One question per tag per turn (tags spec §5): the fast lane's block and the agent's note
+    both carry the owner's unlisted #mazkir, and the reply and the store hold one record with
+    both refs, so a tap on it acts on both items."""
+    from unittest.mock import MagicMock
 
-    fast = route_fast_turn()
-    fast.tag_questions = [{"id": "q1", "kind": "new", "tag": "dev-session", "closest": "dev", "refs": []}]
-    client, _agent = make(monkeypatch, tmp_path, fast)
-    assert post(client).json()["tag_questions"] == fast.tag_questions
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
-
-def test_a_mixed_turn_carries_both_the_fast_lanes_and_the_agents_questions(monkeypatch, tmp_path):
+    import src.services.calendar_push as calendar_push
+    import src.services.fast_lane.context as context_module
+    import src.services.fast_lane.turn as turn_module
+    from src.api.routes import message as route
+    from src.config import settings
+    from src.services import tag_questions
     from src.services.agent_service import AgentResponse
-    from src.services.fast_lane.turn import FastTurn
-    from tests.test_fast_lane_on_route import a_turn, make, post
+    from src.services.fast_lane.context import FastContext
+    from src.services.fast_lane.turn import FastDeps
+    from tests.test_tag_questions import make_agent
 
-    fast = FastTurn(route="mixed", turn={**a_turn(), "route": "mixed"}, receipt=None,
-                    tag_questions=[{"id": "q1", "kind": "new", "tag": "dev-session", "closest": "dev", "refs": []}])
-    client, agent = make(monkeypatch, tmp_path, fast)
-    agent.handle_message.return_value = AgentResponse(
-        response="skill reply", iterations=1,
-        tag_questions=[{"id": "q2", "kind": "propose", "tag": "cooking", "closest": None, "refs": []}])
-    assert [q["id"] for q in post(client).json()["tag_questions"]] == ["q1", "q2"]
+    text = "Coding 18:00-19:00 #mazkir and save a note about it"
+    events = EventsService(tmp_path / "events")
+    store = TagQuestionStore(tmp_path / "data" / "tag_questions.json", "Asia/Jerusalem")
+    agent = make_agent(tmp_path, tag_list=tag_list, store=store, vault=vault_service, events=events)
+    seen = {}
+
+    def inner(*a, **k):   # the agent's half: a note carrying the same owner's tag
+        seen["message"] = tag_questions.current_message()
+        agent.run_tool("save_knowledge", {"name": "Mazkir idea", "content": "c", "tags": ["mazkir"]})
+        return AgentResponse(response="noted")
+
+    agent._handle_message_inner = inner
+    deps = FastDeps(claude=None, run_tool=agent.run_tool, events=events, vault=vault_service, memory=MagicMock(),
+                    actions_dir=tmp_path / "actions", places_path=tmp_path / "places.json",
+                    suggestions_path=tmp_path / "suggestions.json", skills_dir=None,
+                    tag_list=tag_list, tag_questions=store)
+    raw = {"clauses": [raw_clause("Coding 18:00-19:00 #mazkir", name="Coding"),
+                       {**raw_clause("save a note about it", op="other"), "name": None, "time": None}],
+           "fallthrough_skill": "knowledge-management"}
+    monkeypatch.setattr(settings, "fast_lane_mode", "on")
+    monkeypatch.setattr(route, "get_agent", lambda: agent)
+    monkeypatch.setattr(route, "get_fast_turn_deps", lambda a: (deps, MagicMock()))
+    monkeypatch.setattr(context_module, "assemble_fast_context", lambda **kw: FastContext(
+        now=dt.datetime(2026, 1, 10, 20, 0, tzinfo=TZ), chat_id=1, text=kw["text"]))
+    monkeypatch.setattr(turn_module, "parse_message",
+                        lambda ctx, claude, **kw: validate(raw, ctx.text, tag_list=kw.get("tag_list")))
+    monkeypatch.setattr(calendar_push, "sync_block", lambda *a: {"ok": True, "attempted": True, "event_id": "g1"})
+    app = FastAPI()
+    app.include_router(route.router)
+
+    body = TestClient(app).post("/message", json={"text": text, "chat_id": 1, "message_id": 9}).json()
+
+    assert body["route"] == "mixed" and body["response"] == "noted" and seen["message"] == text
+    [block] = events.get_events("2026-01-10")
+    assert block["tags"] == ["mazkir"]
+    [q] = body["tag_questions"]
+    assert (q["kind"], q["tag"]) == ("new", "mazkir")
+    refs = [{"kind": "event", "date": "2026-01-10", "event_id": block["id"]},
+            {"kind": "file", "path": "60-knowledge/notes/Mazkir idea.md"}]
+    assert q["refs"] == refs
+    assert store.get(q["id"])["refs"] == refs   # what a ✓, swap or ✕ tap acts on
 
 
 # -- routing --------------------------------------------------------------------
@@ -240,7 +281,7 @@ def test_event_tools_have_no_activity_param(tmp_path):
                                              "activity": "walk", "category": "walk"}, source="test")
     assert result["ok"]
     [stored] = events.get_events("2026-09-28")
-    assert "activity" not in stored or stored["activity"] is None
+    assert "activity" not in stored
 
 
 # -- habits match on stored activity tags -------------------------------------------
@@ -264,3 +305,19 @@ def test_a_block_ticks_its_habit_by_a_stored_activity_tag(vault_service, tmp_pat
     assert tick_if_habit(vault_service, events, "2026-09-27", tagged["id"], now=now) is None   # not an activity key
     done = tick_if_habit(vault_service, events, "2026-09-27", tagged["id"], now=now, activity_keys=keys)
     assert done["name"] == "Dog Walk"
+
+
+def test_activity_leaves_the_remaining_paths():
+    """Ruling R4: no PATCH, pin, undo comparison or merge carries the retired `activity`."""
+    from pydantic import ValidationError
+
+    from src.api.routes.events import PatchEventBody
+    from src.services.events_service import USER_SETTABLE_FIELDS
+    from src.services.fast_lane import undo
+    from src.services.merger_service import MergedEvent
+
+    with pytest.raises(ValidationError):
+        PatchEventBody(activity="walk")
+    assert "activity" not in USER_SETTABLE_FIELDS
+    assert "activity" not in undo._COMPARED
+    assert "activity" not in MergedEvent.model_fields

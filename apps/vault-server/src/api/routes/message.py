@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from src.auth import verify_api_key
 from src.config import settings
+from src.services import tag_questions
 from src.services.tracing_helpers import set_payload_provenance
 
 logger = logging.getLogger(__name__)
@@ -281,9 +282,7 @@ async def _settle_syncs(turn: dict, deps, calendar, now, emit) -> None:
             logger.warning("fast lane could not send a receipt update", exc_info=True)
 
 
-def _on_reply(*, response: str, route: str, receipt: dict | None, result=None,
-              fast_questions: list | None = None) -> dict:
-    """`fast_questions`: the tag questions the fast lane's writes raised, before the agent's."""
+def _on_reply(*, response: str, route: str, receipt: dict | None, result=None) -> dict:
     return {
         "response": response,
         "awaiting_confirmation": bool(result and result.awaiting_confirmation),
@@ -292,7 +291,7 @@ def _on_reply(*, response: str, route: str, receipt: dict | None, result=None,
         "receipt": receipt,
         "route": route,
         "trip_receipts": result.trip_receipts if result else [],
-        "tag_questions": [*(fast_questions or []), *(result.tag_questions if result else [])],
+        "tag_questions": result.tag_questions if result else [],
     }
 
 
@@ -340,11 +339,7 @@ async def _on_turn(body: MessageRequest, agent, *, stream: bool, emit) -> dict:
 async def _on_turn_claimed(body: MessageRequest, agent, *, stream: bool, emit) -> dict:
     from zoneinfo import ZoneInfo
 
-    from src.services.fast_lane import act
     from src.services.fast_lane import context as context_module
-    from src.services.fast_lane import turn as turn_module
-    from src.services.fast_lane.receipt import render_receipt
-    from src.services.fast_lane.shadow import ShadowSettings
 
     kwargs = _prepare_agent_kwargs(body)
     now = datetime.datetime.now(ZoneInfo(settings.vault_timezone))
@@ -366,6 +361,23 @@ async def _on_turn_claimed(body: MessageRequest, agent, *, stream: bool, emit) -
             stage_callback=lambda s: emit({"stage": s}),
         )
         return _on_reply(response=result.response, route="router_fallback", receipt=None, result=result)
+
+    # One tag-question turn for the whole request (tags spec §5): the fast lane and the
+    # agent share it, so a tag both write is one question whose refs cover both items.
+    # The worker threads see it through asyncio.to_thread's copied context.
+    with tag_questions.collecting(deps.tag_questions) as asked:
+        reply = await _on_turn_fast(body, agent, deps, calendar, ctx, kwargs, now, stream=stream, emit=emit)
+    reply["tag_questions"] = list(asked)
+    return reply
+
+
+async def _on_turn_fast(body: MessageRequest, agent, deps, calendar, ctx, kwargs: dict, now, *,
+                        stream: bool, emit) -> dict:
+    """The fast lane, then the skill for what it leaves, inside the request's question turn."""
+    from src.services.fast_lane import act
+    from src.services.fast_lane import turn as turn_module
+    from src.services.fast_lane.receipt import render_receipt
+    from src.services.fast_lane.shadow import ShadowSettings
 
     fast_settings = ShadowSettings(model=settings.fast_parse_model, timeout_s=settings.fast_parse_timeout_s,
                                    day_boundary_hour=settings.fast_lane_day_boundary_hour,
@@ -451,8 +463,7 @@ async def _on_turn_claimed(body: MessageRequest, agent, *, stream: bool, emit) -
             receipt = render_receipt(saved, now)     # with each line's sync result
         except Exception:
             logger.error("fast lane receipt failed to re-render on turn %s", record.get("turn_id"), exc_info=True)
-    return _on_reply(response=response, route=route, receipt=receipt, result=result,
-                     fast_questions=fast.tag_questions)
+    return _on_reply(response=response, route=route, receipt=receipt, result=result)
 
 
 async def _await_syncs(syncs) -> None:

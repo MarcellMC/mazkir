@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # The fields you can change in /day or by talking; a difference in any means "changed since".
 # `date` is deliberately absent: `find_event` adds it to every snapshot and to
 # the current copy alike, and a move between days already shows in the times.
-_COMPARED = ("name", "state", "location", "activity", "proposed")
+_COMPARED = ("name", "state", "location", "proposed")
 _TIMES = ("start_time", "end_time")
 # Keys that exist only on `find_event`'s copies, or that must never be rewritten.
 _NOT_FIELDS = {"id", "date"}

@@ -265,14 +265,14 @@ def test_unplanned_stop_source_id_is_stable_for_the_same_visit():
 
 
 def test_merger_no_longer_guesses_an_activity():
-    """CATEGORY_KEYWORDS targeted the single-facet model Phase 1 replaced.
-    Blocks must arrive unclassified; Ship 6 fills `activity`."""
+    """CATEGORY_KEYWORDS targeted the single-facet model Phase 1 replaced, and the free-form
+    `activity` retired (tags spec §6): a merged block carries no such field at all."""
     m = MergerService()
     events = m.merge(
         calendar_events=[_cal(summary="Gym session")],
         timeline_data={"visits": [], "activities": []},
     )
-    assert events[0].activity is None
+    assert "activity" not in events[0].model_dump()
 
 
 def test_merged_event_survives_a_reopen_with_its_id_and_state(tmp_path):

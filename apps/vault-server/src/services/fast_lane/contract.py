@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
+from src.services.tags import normalize_or_keep
+
 OPS = ("log_block", "start_block", "end_block", "edit_block", "tick_habit",
        "add_todo", "check_todo", "rollover_todos", "other")
 FAST_OPS = frozenset(OPS[:-1])
@@ -172,13 +174,6 @@ def _clause(item: dict[str, Any], own: int, index: dict[int, int]) -> Clause:
     )
 
 
-def _routing_keys(tags: tuple[str, ...], tag_list) -> set[str]:
-    """The tags as routing reads them: each normalised by the owner's list when it has it."""
-    if tag_list is None or not tag_list.active():
-        return set(tags)
-    return {tag_list.normalize(t) or t for t in tags}
-
-
 def _apply_hashtags(clauses: list[Clause], skill: str | None,
                     tag_list=None) -> tuple[list[Clause], str | None]:
     """Your hashtags are rules, not hints: code wins over the model (spec §5.4).
@@ -192,7 +187,7 @@ def _apply_hashtags(clauses: list[Clause], skill: str | None,
     for c in clauses:
         tags = extract_hashtags(c.evidence)
         c = replace(c, tags=tags, typed_tags=typed_hashtags(c.evidence))
-        keys = _routing_keys(tags, tag_list)
+        keys = set(normalize_or_keep(tags, tag_list))   # routing reads normalised tags
         if keys & KNOWLEDGE_TAGS:
             if c.op != "other":
                 c = replace(c, op="other")

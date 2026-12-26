@@ -156,7 +156,15 @@ _turn: ContextVar[_Turn | None] = ContextVar("tag_questions", default=None)
 
 @contextmanager
 def collecting(store: TagQuestionStore | None = None) -> Iterator[list[dict]]:
-    """The questions this turn raised. With a store they persist, and today's dismissals hold."""
+    """The questions this turn raised. With a store they persist, and today's dismissals hold.
+
+    Inside a turn already open, this is that turn: a /message request opens one around its
+    fast lane and its agent alike, so a tag both write is one question with both items'
+    refs, and a tap on it acts on every one. The inner block yields the shared list."""
+    outer = _turn.get()
+    if outer is not None:
+        yield outer.questions
+        return
     turn = _Turn(store)
     token = _turn.set(turn)
     try:
