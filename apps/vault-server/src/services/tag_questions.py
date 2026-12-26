@@ -123,6 +123,26 @@ class TagQuestionStore:
         return when == self._today().isoformat()
 
 
+# The owner's message the current turn answers (tags spec §10 call 1). It lives on the
+# turn, not on AgentService, so two overlapping turns never read each other's words, and a
+# tool run in a worker thread sees it through the copied context.
+_message: ContextVar[str | None] = ContextVar("tag_owner_message", default=None)
+
+
+@contextmanager
+def owner_message(text: str | None) -> Iterator[None]:
+    """Within this block, `text` is the owner's message tags are judged against."""
+    token = _message.set(text)
+    try:
+        yield
+    finally:
+        _message.reset(token)
+
+
+def current_message() -> str | None:
+    return _message.get()
+
+
 @dataclass
 class _Turn:
     store: TagQuestionStore | None
@@ -153,7 +173,7 @@ def sort_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None
     drop, or ask again about, an unlisted tag the owner left there."""
     if isinstance(tags, str):
         tags = [tags]
-    kept = {_clean(t).casefold() for t in keep or ()}
+    kept = {_clean(t).casefold(): _clean(t) for t in keep or () if _clean(t)}
     active = tag_list is not None and tag_list.active()
     write: list[str] = []
     asks: list[Ask] = []
@@ -177,7 +197,7 @@ def sort_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None
         if tag.casefold() in kept:
             if tag.casefold() not in seen:
                 seen.add(tag.casefold())
-                write.append(tag)
+                write.append(kept[tag.casefold()])   # as the item has it, not as sent
             continue
         owners = tag_list.owner_typed(tag, message)
         if owners and tag.casefold() not in seen:

@@ -304,8 +304,6 @@ class AgentService:
         self.events = events
         self.coding_tasks = coding_tasks
         self._current_chat_id: int | None = None
-        # The owner's message this turn answers, read by the tag rules (`_sort_tags`).
-        self._current_message: str | None = None
         # The owner's tag list (tags spec §5). None: tags pass through as given.
         self.tag_list = tag_list
         self.tag_question_store = tag_question_store
@@ -859,7 +857,7 @@ class AgentService:
                             "repeat": {"type": "string", "description": "How it recurs: daily, weekly, 'weekly, <weekday>', monthly, 'monthly, last working day' or yearly (counted from `due`). A repeating task is never finished: completing it moves `due` to the next occurrence."},
                             "heads_up": {"type": "string", "description": "How long before `due` it starts showing as coming up, e.g. '3d', '2w' (default from priority)."},
                             "belongs_to": {"type": "string", "description": "Name of the card (a project or larger activity) this task is part of."},
-                            "category": {"type": "string", "description": "Category tag, from the owner's tag list (## Tags). Optional."},
+                            "category": {"type": "string", "description": "Category tag, from the owner's tag list (## Tags, when there is one). Optional."},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
                         },
@@ -879,7 +877,7 @@ class AgentService:
                         "properties": {
                             "name": {"type": "string", "description": "Habit name"},
                             "frequency": {"type": "string", "description": "daily, weekly, 2x/week, 3x/week"},
-                            "category": {"type": "string", "description": "Category tag, from the owner's tag list (## Tags). Optional."},
+                            "category": {"type": "string", "description": "Category tag, from the owner's tag list (## Tags, when there is one). Optional."},
                             "scheduled_at": {"type": ["string", "null"], "description": "Recurring daily slot HH:MM"},
                             "duration_minutes": {"type": ["integer", "null"]},
                             "_confidence": {"type": "number"},
@@ -1043,7 +1041,7 @@ class AgentService:
                         "properties": {
                             "name": {"type": "string", "description": "Note title"},
                             "content": {"type": "string", "description": "Note content"},
-                            "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags from the owner's tag list (## Tags)"},
+                            "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags from the owner's tag list (## Tags, when there is one)"},
                             "links": {"type": "array", "items": {"type": "string"}, "description": "[[wikilinks]]"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
@@ -1394,7 +1392,7 @@ class AgentService:
                                 "type": "array", "items": {"type": "string"},
                                 "description": (
                                     "Tags for what the time was, from the owner's tag list "
-                                    "(## Tags). Optional."
+                                    "(## Tags, when there is one). Optional."
                                 ),
                             },
                             "photo_path": {"type": "string", "description": "Path to photo (optional)"},
@@ -1502,7 +1500,7 @@ class AgentService:
                             "tags": {
                                 "type": "array", "items": {"type": "string"},
                                 "description": (
-                                    "The block's tags, from the owner's tag list (## Tags). "
+                                    "The block's tags, from the owner's tag list (## Tags, when there is one). "
                                     "Replaces its own tags: send the full list."
                                 ),
                             },
@@ -1777,7 +1775,6 @@ class AgentService:
         self._stream_callback = stream_callback
         self._stage_callback = stage_callback
         self._current_chat_id = chat_id
-        self._current_message = text
         self._selected_date = selected_date
         session_id = str(chat_id)
         user_id = str(chat_id)
@@ -1797,7 +1794,8 @@ class AgentService:
                     },
                 ) as span:
                     with with_span_status(span), turn_receipts.collecting() as trip_receipts, \
-                            tag_questions.collecting(self.tag_question_store) as questions:
+                            tag_questions.collecting(self.tag_question_store) as questions, \
+                            tag_questions.owner_message(text):
                         if len(text or "") > 2000:
                             span.set_attribute("truncated", True)
                         result = self._handle_message_inner(
@@ -1823,7 +1821,6 @@ class AgentService:
             self._stream_callback = None
             self._stage_callback = None
             self._current_chat_id = None
-            self._current_message = None
 
     def _handle_message_inner(
         self,
@@ -1970,8 +1967,10 @@ class AgentService:
             ) as span:
                 if len(user_response) > 2000:
                     span.set_attribute("truncated", True)
+                # A confirmed call's tags are judged against the message that asked, not the "yes".
                 with turn_receipts.collecting() as trip_receipts, \
-                        tag_questions.collecting(self.tag_question_store) as questions:
+                        tag_questions.collecting(self.tag_question_store) as questions, \
+                        tag_questions.owner_message(pending.message if pending else None):
                     result = self._handle_confirmation_inner(chat_id, action_id, user_response)
                     result.trip_receipts = list(trip_receipts)
                     result.tag_questions = list(questions)
@@ -1991,7 +1990,6 @@ class AgentService:
             pending = self.pending_confirmations.pop(action_id, None)
             if not pending:
                 return AgentResponse(response="No pending action found.")
-            self._current_message = pending.message
 
             answer = user_response.lower().strip()
             chosen_mode = answer if answer in _CHOICE_VALUES else None
@@ -2067,7 +2065,6 @@ class AgentService:
                 )
         finally:
             self._current_chat_id = None
-            self._current_message = None
 
     def _run_loop(
         self,
@@ -2305,7 +2302,7 @@ class AgentService:
                                 executed_results=executed,
                                 pending_calls=needs_confirmation,
                                 parent_span_context=current_ctx if current_ctx.is_valid else None,
-                                message=self._current_message,
+                                message=tag_questions.current_message(),
                             )
 
                             for call in needs_confirmation:
@@ -3014,7 +3011,7 @@ class AgentService:
     def _sort_tags(self, tags: Any, keep: Any = ()) -> tuple[list[str], list]:
         """A tool's tags through the owner's list (tags spec §5): what to write, and the
         questions to ask once the item is written (`_ask_tags`). `keep`: the item's tags now."""
-        return tag_questions.sort_tags(tags, tag_list=self.tag_list, message=self._current_message,
+        return tag_questions.sort_tags(tags, tag_list=self.tag_list, message=tag_questions.current_message(),
                                        keep=keep)
 
     def _ask_tags(self, asks: list, item_ref: dict) -> None:
@@ -3023,7 +3020,8 @@ class AgentService:
     def _tags_listed(self) -> bool:
         return self.tag_list is not None and self.tag_list.active()
 
-    def run_tool(self, name: str, params: dict, *, source: str = "fast_lane") -> dict:
+    def run_tool(self, name: str, params: dict, *, source: str = "fast_lane",
+                 message: str | None = None) -> dict:
         """Run one registered tool the way the agent loop does (fast-lane spec §7.5).
 
         The same pre-hooks, handler, post-hooks, audit log and span as an agent
@@ -3032,7 +3030,14 @@ class AgentService:
 
         This is the only entry point that lets a hidden `_fast` argument
         reach the handler — see `_execute_tool`'s `_trusted_fast` guard.
+
+        `message` is the owner's message the call answers, for a caller outside a turn
+        (the fast lane runs before `handle_message`): tags in it are the owner's
+        (tags spec §10 call 1). Without it the turn's own message, if any, holds.
         """
+        if message is not None:
+            with tag_questions.owner_message(message):
+                return self._execute_tool(name, params, confidence=1.0, action=source, _trusted_fast=True)
         return self._execute_tool(name, params, confidence=1.0, action=source, _trusted_fast=True)
 
     def _execute_tool_batch(self, calls: list[dict], gate_info: dict) -> list[tuple[dict, float, str | None, dict]]:
@@ -3525,10 +3530,19 @@ class AgentService:
         }
         if "due_date" in params and "due" not in params:
             changes["due"] = params["due_date"]  # the old name, written as `due`
+        # The category is a tag under the tag list's rules, as in create_task (call 3).
+        tag_asks: list = []
+        if changes.get("category") and self._tags_listed():
+            written, tag_asks = self._sort_tags([changes["category"]], keep=card.tags)
+            if written:
+                changes["category"] = written[0]
+            else:
+                changes.pop("category")   # Mazkir's unlisted category: proposed, not written
         try:
             result = book.update(card.name, changes, note=params.get("append_note"), today=self._card_today())
         except CardWriteError as e:
             return err(e.code, e.message)
+        self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
         event_id = card.meta.get("google_event_id")
         if event_id and card.status in ("retired", "done") and changes.get("status") == "active":
             # archive_task cancelled it: the sync_to_calendar hook puts it back before syncing.
@@ -3920,14 +3934,14 @@ class AgentService:
         from src.services.tool_handlers.cards import create_card
         return self._card_store_or_error() or create_card(
             self.card_store, params, self._card_today(), places_path=self.places_path,
-            tag_list=self.tag_list, message=self._current_message)
+            tag_list=self.tag_list, message=tag_questions.current_message())
 
     def _tool_update_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import update_card
         current = self.cards.get(params.get("name") or "") if self.cards is not None else None
         return self._card_store_or_error() or update_card(
             self.card_store, params, self._card_today(),
-            tag_list=self.tag_list, message=self._current_message,
+            tag_list=self.tag_list, message=tag_questions.current_message(),
             current_tags=current.tags if current is not None else ())
 
     def _tool_delete_card(self, params: dict) -> dict:
@@ -4914,7 +4928,7 @@ class AgentService:
 
     # What a block *is*, as opposed to when its piece of the day is: shared by
     # every fragment of a block split at midnight.
-    _SHARED_FRAGMENT_FIELDS = ("name", "activity", "location")
+    _SHARED_FRAGMENT_FIELDS = ("name", "activity", "location", "tags")
 
     def _update_fragments(self, date: str, event_id: str, event: dict, updates: dict,
                           user_set_fields: list[str], revert_fields: list[str] | None,

@@ -72,13 +72,9 @@ def make_agent(tmp_path, *, tag_list=None, store=None, vault=None, events=None, 
 
 def run(agent, message, name, params):
     """One tool call inside a turn whose owner's message is `message`."""
-    agent._current_message = message
-    try:
-        with collecting(agent.tag_question_store) as questions:
-            result = agent.run_tool(name, {"_confidence": 0.99, **params}, source="test")
-        return result, list(questions)
-    finally:
-        agent._current_message = None
+    with collecting(agent.tag_question_store) as questions:
+        result = agent.run_tool(name, {"_confidence": 0.99, **params}, source="test", message=message)
+    return result, list(questions)
 
 
 # -- apply_tags --------------------------------------------------------------
@@ -119,8 +115,7 @@ def test_owner_variant_is_canonical_without_question(tmp_path, tag_list, store):
 
 def test_one_question_per_tag_per_turn(tmp_path, tag_list, store):
     agent = make_agent(tmp_path, tag_list=tag_list, store=store)
-    agent._current_message = "two recipes"
-    with collecting(store) as questions:
+    with collecting(store) as questions, tag_questions.owner_message("two recipes"):
         for name in ("Pasta", "Soup"):
             agent.run_tool("save_knowledge", {"name": name, "content": "x", "tags": ["Cooking"],
                                               "_confidence": 0.99})
@@ -194,15 +189,15 @@ def test_outside_a_turn_nothing_is_recorded(tag_list):
 
 def test_parallel_tool_batch_still_collects(tmp_path, tag_list, store):
     agent = make_agent(tmp_path, tag_list=tag_list, store=store)
-    agent._current_message = "two notes"
     calls = [
         {"id": "t1", "name": "save_knowledge", "input": {"name": "A", "content": "a", "tags": ["cooking"]}},
         {"id": "t2", "name": "save_knowledge", "input": {"name": "B", "content": "b", "tags": ["baking"]}},
     ]
     gate = {"t1": (0.99, None), "t2": (0.99, None)}
-    with collecting(store) as questions:
+    with collecting(store) as questions, tag_questions.owner_message("two notes on #cooking"):
         agent._execute_tool_batch(calls, gate)
-    assert sorted(q["tag"] for q in questions) == ["baking", "cooking"]
+    # The worker threads see the turn's message as well as its collector.
+    assert sorted((q["tag"], q["kind"]) for q in questions) == [("baking", "propose"), ("cooking", "new")]
 
 
 # -- create tools ------------------------------------------------------------
@@ -315,11 +310,64 @@ def test_event_tags_param_normalised(tmp_path, tag_list, store):
 
     # Sending the full list back keeps an unlisted tag already on the block, unasked.
     result, questions = run(agent, "add music to it", "update_event", {
-        "event_id": event_id, "date": "2026-12-20", "tags": ["dev", "violin", "music"],
+        "event_id": event_id, "date": "2026-12-20", "tags": ["dev", "VIOLIN", "music"],
     })
     stored = next(e for e in events.get_events("2026-12-20") if e["id"] == event_id)
     assert stored["tags"] == ["dev", "violin", "music"]
     assert questions == []
+
+
+def test_update_event_tags_reach_both_halves_of_a_split_block(tmp_path, tag_list, store):
+    from src.services.events_service import EventsService
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tag_list, store=store, events=events)
+    result, _ = run(agent, "late session", "create_event", {
+        "name": "Hacking", "date": "2026-12-20",
+        "start_time": "2026-12-20T23:00", "end_time": "2026-12-21T01:00",
+    })
+    first, second = result["data"]["days"]
+    run(agent, "it was #development", "update_event",
+        {"event_id": first["event_id"], "date": first["date"], "tags": ["development"]})
+    other = next(e for e in events.get_events(second["date"]) if e["id"] == second["event_id"])
+    assert other["tags"] == ["dev"]
+
+
+def test_update_task_category_goes_through_the_list(tmp_path, vault_path, store):
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.cards.taskbook import TaskBook
+    from src.services.vault_service import VaultService
+    write_list(vault_path)
+    tags = TagList(vault_path)
+    vault = VaultService(vault_path, TZ)
+    vault.attach_tag_list(tags)
+    index = CardIndex(vault.vault_path)
+    vault.attach_task_book(TaskBook(vault, index, CardStore(vault, index), TZ))
+    agent = make_agent(tmp_path, tag_list=tags, store=store, vault=vault)
+    result, _ = run(agent, "tune the piano", "create_task", {"name": "Tune piano", "category": "music"})
+    path = result["data"]["path"]
+
+    def tags_now():
+        return frontmatter.load(vault_path / path).metadata["tags"]
+
+    # Mazkir's unlisted category: not written, proposed.
+    result, questions = run(agent, "file it somewhere sensible", "update_task",
+                            {"name": "Tune piano", "category": "chores"})
+    assert result["ok"], result
+    assert tags_now() == ["task", "music"]
+    assert [(q["kind"], q["tag"]) for q in questions] == [("propose", "chores")]
+    assert questions[0]["refs"] == [{"kind": "file", "path": path}]
+
+    # A variant is written as its tag, with no question.
+    result, questions = run(agent, "it's a keys thing", "update_task", {"name": "Tune piano", "category": "Keys"})
+    assert tags_now() == ["task", "piano"]
+    assert questions == []
+
+    # The owner's unlisted category: written, asked about.
+    result, questions = run(agent, "put it under #maintenance", "update_task",
+                            {"name": "Tune piano", "category": "maintenance"})
+    assert tags_now() == ["task", "maintenance"]
+    assert [(q["kind"], q["tag"]) for q in questions] == [("new", "maintenance")]
 
 
 def test_card_tools_normalise_tags(tmp_path, vault_path, store):
@@ -374,7 +422,7 @@ def test_handle_message_collects_tag_questions_and_keeps_the_message(tmp_path, t
     seen = {}
 
     def inner(*a, **k):
-        seen["message"] = agent._current_message
+        seen["message"] = tag_questions.current_message()
         agent.run_tool("save_knowledge", {"name": "N", "content": "c", "tags": ["violin"]})
         return AgentResponse(response="ok")
 
@@ -382,7 +430,43 @@ def test_handle_message_collects_tag_questions_and_keeps_the_message(tmp_path, t
     res = agent.handle_message(text="a #violin note", chat_id=1)
     assert seen["message"] == "a #violin note"
     assert [(q["kind"], q["tag"]) for q in res.tag_questions] == [("new", "violin")]
-    assert agent._current_message is None
+    assert tag_questions.current_message() is None
+
+
+def test_two_overlapping_turns_keep_their_own_message(tmp_path, tag_list, store):
+    import threading
+    agent = make_agent(tmp_path, tag_list=tag_list, store=store)
+    both_in = threading.Barrier(2, timeout=5)
+    results = {}
+
+    def inner(text, *a, **k):
+        both_in.wait()      # both turns are open before either calls a tool
+        agent.run_tool("save_knowledge", {"name": text[:5], "content": "c", "tags": ["violin"]})
+        both_in.wait()      # neither ends (and resets) before the other has run its tool
+        return AgentResponse(response="ok")
+
+    agent._handle_message_inner = inner
+
+    def turn(text):
+        results[text] = agent.handle_message(text=text, chat_id=1)
+
+    threads = [threading.Thread(target=turn, args=(t,)) for t in ("owner #violin", "plain words")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert [(q["kind"], q["tag"]) for q in results["owner #violin"].tag_questions] == [("new", "violin")]
+    assert [(q["kind"], q["tag"]) for q in results["plain words"].tag_questions] == [("propose", "violin")]
+
+
+def test_run_tool_message_is_the_owners(tmp_path, tag_list, store):
+    agent = make_agent(tmp_path, tag_list=tag_list, store=store)
+    with collecting(store) as questions:
+        agent.run_tool("save_knowledge", {"name": "N", "content": "c", "tags": ["violin"]},
+                       message="#violin practice")
+    assert agent.memory.save_knowledge.call_args.kwargs["tags"] == ["violin"]
+    assert [q["kind"] for q in questions] == ["new"]
+    assert tag_questions.current_message() is None
 
 
 def test_confirmed_call_uses_the_original_message(tmp_path, tag_list, store):
