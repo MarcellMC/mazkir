@@ -180,7 +180,10 @@ def get_fast_turn_deps(agent):
                     memory=get_memory(), actions_dir=data / "actions", places_path=data / "places.json",
                     suggestions_path=data / "fast-lane-suggestions.json",
                     # Without it the parse runs with no skill catalog to pick a fallthrough skill from.
-                    skills_dir=settings.skills_dir, cards=get_cards())
+                    skills_dir=settings.skills_dir, cards=get_cards(),
+                    # The agent's own list and store, so a fast-lane write asks as the agent's does.
+                    tag_list=getattr(agent, "tag_list", None),
+                    tag_questions=getattr(agent, "tag_question_store", None))
     return deps, get_calendar()
 
 
@@ -278,7 +281,9 @@ async def _settle_syncs(turn: dict, deps, calendar, now, emit) -> None:
             logger.warning("fast lane could not send a receipt update", exc_info=True)
 
 
-def _on_reply(*, response: str, route: str, receipt: dict | None, result=None) -> dict:
+def _on_reply(*, response: str, route: str, receipt: dict | None, result=None,
+              fast_questions: list | None = None) -> dict:
+    """`fast_questions`: the tag questions the fast lane's writes raised, before the agent's."""
     return {
         "response": response,
         "awaiting_confirmation": bool(result and result.awaiting_confirmation),
@@ -287,7 +292,7 @@ def _on_reply(*, response: str, route: str, receipt: dict | None, result=None) -
         "receipt": receipt,
         "route": route,
         "trip_receipts": result.trip_receipts if result else [],
-        "tag_questions": result.tag_questions if result else [],
+        "tag_questions": [*(fast_questions or []), *(result.tag_questions if result else [])],
     }
 
 
@@ -446,7 +451,8 @@ async def _on_turn_claimed(body: MessageRequest, agent, *, stream: bool, emit) -
             receipt = render_receipt(saved, now)     # with each line's sync result
         except Exception:
             logger.error("fast lane receipt failed to re-render on turn %s", record.get("turn_id"), exc_info=True)
-    return _on_reply(response=response, route=route, receipt=receipt, result=result)
+    return _on_reply(response=response, route=route, receipt=receipt, result=result,
+                     fast_questions=fast.tag_questions)
 
 
 async def _await_syncs(syncs) -> None:

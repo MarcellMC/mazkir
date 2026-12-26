@@ -18,9 +18,9 @@ from rapidfuzz import fuzz
 
 from src.services.cards.facts import card_ref
 from src.services.cards.index import CardIndex
-from src.services.fast_lane.contract import ACTIVITY_TAGS, FAST_OPS, Clause, ParseResult
+from src.services.fast_lane.contract import FAST_OPS, Clause, ParseResult
 from src.services.fast_lane.habits import match_habit
-from src.services.fast_lane.matching import instant, match_record
+from src.services.fast_lane.matching import activity_keys_of, activity_tags, instant, match_record
 from src.services.fast_lane.places import Place, match_place
 from src.services.fast_lane.time_resolver import (
     BLOCK_OPS, EDIT_OPS, ClauseResolution, Placement, to_wire,
@@ -69,6 +69,7 @@ class PlanInputs:
     places: list[Place] = field(default_factory=list)
     todos: list[str] = field(default_factory=list)   # today's open todos; a scheduled one starts with its time
     cards: CardIndex | None = None                   # memory cards: a block names the one it belongs to
+    tag_list: Any = None                             # the owner's tag list; None: tags as typed, none match
 
 
 def _wire(moment: dt.datetime | None) -> str | None:
@@ -80,6 +81,19 @@ def _card(c: Clause, inputs: PlanInputs) -> str | None:
     return card_ref(inputs.cards, c.project, c.name)
 
 
+def _tags(c: Clause, inputs: PlanInputs) -> list[str]:
+    """The clause's hashtags as its block will store them: as typed, each a listed tag when it is one."""
+    tag_list = inputs.tag_list
+    if tag_list is None or not tag_list.active():
+        return list(c.typed_tags)
+    return list(dict.fromkeys(tag_list.normalize(t) or t for t in c.typed_tags))
+
+
+def _activity(c: Clause, inputs: PlanInputs) -> set[str]:
+    """The clause's tags that say what the time was: those that are the time matrix's activities."""
+    return activity_tags(_tags(c, inputs), activity_keys_of(inputs.tag_list))
+
+
 def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) -> dict[str, Any]:
     return {
         "intent": c.intent,
@@ -89,7 +103,6 @@ def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) ->
         "place_text": c.place if c.place and place is None else None,
         "card": _card(c, inputs),   # the parsed project words stay input only
         "evidence": {"text": c.evidence, "message_id": inputs.message_id},
-        "tags": list(c.tags) or None,   # #green is the owner's reserved tag, kept for his analysis
     }
 
 
@@ -106,9 +119,11 @@ def _create(c: Clause, p: Placement, inputs: PlanInputs, *, proposed: bool = Fal
         params["end_time"] = end
     if proposed:
         params["proposed"] = True
-    activity = next((t for t in c.tags if t in ACTIVITY_TAGS), None)
-    if activity:
-        params["activity"] = activity
+    if c.typed_tags:
+        # The hashtags as typed, no derived prefix (tags spec §10 call 5): create_event runs
+        # them through the owner's list, and run_tool's message makes them the owner's, so
+        # an unknown one is written and asked about. #green stays, for the owner's analysis.
+        params["tags"] = list(c.typed_tags)
     links = [*c.people, *([c.project] if c.project else [])]
     if links:
         params["wikilinks"] = links
@@ -164,7 +179,9 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     p = r.placement
     known_place = match_place(c.place, inputs.places)
     common: dict[str, Any] = {"placement": p, "place_text": c.place if c.place and known_place is None else None}
-    habit = match_habit(name, c.tags, inputs.habits)
+    activity = _activity(c, inputs)
+    keys = activity_keys_of(inputs.tag_list)
+    habit = match_habit(name, activity, inputs.habits)
     candidate = {"path": habit.path, "name": habit.name} if habit and habit.kind == "fuzzy" else None
     if r.outcome == "proposal":
         return [PlannedLine("block", "proposal", name, steps=(_create(c, p, inputs, proposed=True),),
@@ -175,16 +192,16 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     if r.outcome == "plan":
         # A plan moves a plan or proposal of its activity within ±2 h rather than
         # adding a second (§7.1, revised 2026-10-03); a proposal it moves is approved.
-        m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, intent="plan",
-                         card=card, cards=inputs.cards, logical_date=p.logical_date)
+        m = match_record(name, activity, p.start, p.end, inputs.candidates, tz, intent="plan",
+                         card=card, cards=inputs.cards, logical_date=p.logical_date, activity_keys=keys)
         if m.kind == "move":
             step = _update(m.block, start=_wire(p.start), end=_wire(p.end),
                            fields={"intent": "plan", **precision},
                            state="approved" if m.block.get("proposed") else None)
             return [PlannedLine("edit", "plan", m.block.get("name") or name, steps=(step,), **common)]
         return [PlannedLine("block", "plan", name, steps=(_create(c, p, inputs),), **common)]
-    m = match_record(name, c.tags, p.start, p.end, inputs.candidates, tz, card=card, cards=inputs.cards,
-                     logical_date=p.logical_date)
+    m = match_record(name, activity, p.start, p.end, inputs.candidates, tz, card=card, cards=inputs.cards,
+                     logical_date=p.logical_date, activity_keys=keys)
     if m.kind == "close":
         opened = instant(m.block.get("start_time"), tz)
         earlier = p.start is not None and opened is not None and p.start < opened
@@ -255,7 +272,7 @@ def _habit(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     rejected.
     """
     name = c.name or c.evidence
-    match = match_habit(name, c.tags, inputs.habits)
+    match = match_habit(name, _activity(c, inputs), inputs.habits)
     if match is None:
         return [PlannedLine("question", "question", name, reason="no habit by that name")]
     step = Step("complete_habit", {"habit_name": match.name})
@@ -270,9 +287,7 @@ def _habit(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
 
 def _todo_text(c: Clause, inputs: PlanInputs) -> str:
     text = c.name or c.evidence
-    # extract_hashtags yields "#dev-session" as both "dev-session" and "dev": keep the full tag once.
-    tags = [t for t in dict.fromkeys(c.tags)
-            if not any(o != t and (o.startswith(t + "-") or o.startswith(t + "/")) for o in c.tags)]
+    tags = list(c.typed_tags)   # as typed: "#dev-session" once, never its derived "dev"
     if tags:
         text += " " + " ".join(f"#{t}" for t in tags)
     if c.place:

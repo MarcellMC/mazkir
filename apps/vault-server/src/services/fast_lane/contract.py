@@ -19,10 +19,10 @@ _NEEDS = {"log_block": "name", "start_block": "name", "end_block": "target", "ed
           "tick_habit": "name", "add_todo": "name", "check_todo": "target"}
 
 # #green is the owner's reserved tag (2026-10-05): it means something to him for later
-# analysis, so it stays on the clause and routes nothing.
+# analysis, so it stays on the clause and routes nothing. Routing matches these on the
+# normalised tags (a variant of `idea` routes as `idea`; tags spec §10 call 5).
 KNOWLEDGE_TAGS = frozenset({"idea"})
 TODO_TAGS = frozenset({"buy"})
-ACTIVITY_TAGS = frozenset({"dev", "work", "explore"})
 _HASHTAG = re.compile(r"#(\w[\w/-]*)")
 
 
@@ -53,11 +53,14 @@ class Clause:
     evidence: str
     name: str | None = None
     target: str | None = None
-    tags: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()          # for routing: the hashtags plus derived prefixes (`extract_hashtags`)
     place: str | None = None
     people: tuple[str, ...] = ()
     project: str | None = None
     time: TimeWords | None = None
+    # What a block stores: the hashtags as typed, no derived prefix (`typed_hashtags`,
+    # tags spec §10 call 5); normalised by the owner's list when written.
+    typed_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,11 +123,21 @@ PARSE_SCHEMA = {
 }
 
 
-def extract_hashtags(text: str | None) -> tuple[str, ...]:
-    """Hashtags in order, lowercased; "#explore/watch" also yields "explore"."""
+def typed_hashtags(text: str | None) -> tuple[str, ...]:
+    """The hashtags as typed, in order, lowercased: what a block stores. "#dev-session" is
+    "dev-session" alone; the prefix `extract_hashtags` derives is for routing only."""
     seen: list[str] = []
     for raw in _HASHTAG.findall(text or ""):
-        full = raw.lower().rstrip("/-")
+        tag = raw.lower().rstrip("/-")
+        if tag and tag not in seen:
+            seen.append(tag)
+    return tuple(seen)
+
+
+def extract_hashtags(text: str | None) -> tuple[str, ...]:
+    """Hashtags in order, lowercased; "#explore/watch" also yields "explore". For routing."""
+    seen: list[str] = []
+    for full in typed_hashtags(text):
         first = full.split("/")[0].split("-")[0]
         for tag in (full, first):
             if tag and tag not in seen:
@@ -159,7 +172,15 @@ def _clause(item: dict[str, Any], own: int, index: dict[int, int]) -> Clause:
     )
 
 
-def _apply_hashtags(clauses: list[Clause], skill: str | None) -> tuple[list[Clause], str | None]:
+def _routing_keys(tags: tuple[str, ...], tag_list) -> set[str]:
+    """The tags as routing reads them: each normalised by the owner's list when it has it."""
+    if tag_list is None or not tag_list.active():
+        return set(tags)
+    return {tag_list.normalize(t) or t for t in tags}
+
+
+def _apply_hashtags(clauses: list[Clause], skill: str | None,
+                    tag_list=None) -> tuple[list[Clause], str | None]:
     """Your hashtags are rules, not hints: code wins over the model (spec §5.4).
 
     A clause's tags are the hashtags in its own words, read here. The model is
@@ -170,19 +191,22 @@ def _apply_hashtags(clauses: list[Clause], skill: str | None) -> tuple[list[Clau
     out = []
     for c in clauses:
         tags = extract_hashtags(c.evidence)
-        c = replace(c, tags=tags)
-        if set(tags) & KNOWLEDGE_TAGS:
+        c = replace(c, tags=tags, typed_tags=typed_hashtags(c.evidence))
+        keys = _routing_keys(tags, tag_list)
+        if keys & KNOWLEDGE_TAGS:
             if c.op != "other":
                 c = replace(c, op="other")
             skill = "knowledge-management"
-        elif set(tags) & TODO_TAGS and c.op not in ("add_todo", "check_todo"):
+        elif keys & TODO_TAGS and c.op not in ("add_todo", "check_todo"):
             c = replace(c, op="add_todo", name=c.name or c.evidence)
         out.append(c)
     return out, skill
 
 
-def validate(raw: dict[str, Any], message: str) -> ParseResult:
+def validate(raw: dict[str, Any], message: str, tag_list=None) -> ParseResult:
     """Turn the model's JSON into clauses that passed every check (spec §5.4).
+
+    `tag_list` is the owner's tag list, so routing reads normalised tags; None: as typed.
 
     Raises ParseFailure when the answer is unusable as a whole: more than
     MAX_CLAUSES clauses sends the message to today's router (spec §5.5, §10).
@@ -237,5 +261,5 @@ def validate(raw: dict[str, Any], message: str) -> ParseResult:
 
     index = {old: new for new, old in enumerate(keep)}
     clauses = [_clause(items[old], old, index) for old in keep]
-    clauses, skill = _apply_hashtags(clauses, skill)
+    clauses, skill = _apply_hashtags(clauses, skill, tag_list)
     return ParseResult(tuple(clauses), skill, tuple(dropped))

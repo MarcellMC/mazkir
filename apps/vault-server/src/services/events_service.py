@@ -84,6 +84,26 @@ def is_complete(event: dict[str, Any]) -> bool:
     return bool(event.get("start_time")) and bool(event.get("end_time"))
 
 
+def tags_as_read(event: dict[str, Any], cards) -> list[str]:
+    """A block's tags as read: its own `tags`, then those of the card it links (`card:`).
+
+    Computed whenever a block is read and never copied onto it (tags spec §6), so a
+    card's tags changing changes every block linked to it. In order, each tag once
+    (compared case-insensitively). `cards` is a `CardIndex`, or None for no cards.
+    """
+    from src.services.cards.facts import block_card
+
+    out: list[str] = []
+    seen: set[str] = set()
+    card = block_card(cards, event) if cards is not None and event.get("card") else None
+    for tag in [*(event.get("tags") or []), *(card.tags if card is not None else [])]:
+        tag = str(tag or "").strip().lstrip("#").strip()
+        if tag and tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            out.append(tag)
+    return out
+
+
 def apply_user_set(event: dict[str, Any]) -> None:
     """Re-apply the user's pinned fields over freshly merged values.
 
@@ -188,9 +208,10 @@ class EventsService:
     @staticmethod
     def _normalize(event: dict[str, Any]) -> dict[str, Any]:
         """Migrate legacy keys on read. Files stay untouched until next save."""
+        # The free-form `activity` retired (tags spec §6): no row gets one any more, and
+        # a legacy value is only read for display until the tags cleanup migrates it.
         if "activity_category" in event and "activity" not in event:
             event["activity"] = event.pop("activity_category")
-        event.setdefault("activity", None)
         event.setdefault("category", None)
         event.setdefault("tags", [])
         # `state` is deliberately NOT defaulted. Absent means "derive it from
@@ -224,7 +245,6 @@ class EventsService:
             event.setdefault("photos", [])
             event.setdefault("assets", None)
             event.setdefault("source_ids", {})
-            event.setdefault("activity", None)
             event.setdefault("category", None)
             event.setdefault("tags", [])
             event.setdefault("user_set", {})
@@ -242,13 +262,11 @@ class EventsService:
         start_time: str | None,
         end_time: str | None = None,
         location: dict | None = None,
-        activity: str | None = None,
         photo_path: str | None = None,
         caption: str | None = None,
         wikilinks: list[str] | None = None,
         event_type: str | None = None,
         source_ids: dict | None = None,
-        category: str | None = None,
         logical_id: str | None = None,
         proposed: bool = False,
         fields: dict | None = None,
@@ -258,12 +276,8 @@ class EventsService:
         `proposed` marks a block whose time Mazkir chose rather than the user
         stated; `approval.resolve_state` keeps it pending until they decide.
 
-        `activity` is what the time was spent doing (walk, work, commute).
-        `category` is a deprecated alias for it, kept for one release: it used
-        to be the only name for this field, but an event now carries `activity`
-        and `category` as two separate axes of the time matrix. `activity`
-        wins when both are given. Populating the `category` facet is a
-        separate job — this kwarg does not do it.
+        What the time was spent doing is the block's `tags` (in `fields`); the
+        free-form `activity` field retired (tags spec §6).
 
         `fields` carries the fast lane's `FAST_FIELDS`; anything else, and any
         None value, is dropped rather than stored.
@@ -304,7 +318,6 @@ class EventsService:
             "end_time": end_time,
             "duration_minutes": duration,
             "location": location,
-            "activity": activity if activity is not None else category,
             "source": "photo" if photo_path else "manual",
             "source_ids": source_ids or {},
             "confidence": "medium",

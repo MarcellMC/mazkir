@@ -212,6 +212,7 @@ class TestDailyBlocks:
         assert set(DailyBlock.model_fields) == {
             "id", "start", "end", "title", "source", "type", "completed",
             "activity", "category", "state", "habit_progress", "ongoing", "trip",
+            "tags",   # tags spec §6: the block's tags as read
         }
 
     def test_response_model_replaces_schedule_with_blocks(self):

@@ -87,18 +87,6 @@ def _with_cancel(data: dict, event_id: str | None) -> dict:
     return data
 
 
-def _event_activity(params: dict) -> str | None:
-    """The event's activity, accepting the pre-rename `category` spelling.
-
-    `category` used to be the only tool parameter for this field and wrote
-    straight through to `activity`. An event now carries `activity` and
-    `category` as two separate axes, so the old name is misleading; it is kept
-    as a deprecated alias for one release. `activity` wins when both are sent.
-    """
-    activity = params.get("activity")
-    return activity if activity is not None else params.get("category")
-
-
 def _register_destructive_previews() -> None:
     """Register human-readable preview functions for all destructive tools.
 
@@ -1381,13 +1369,6 @@ class AgentService:
                                 "properties": {"lat": {"type": "number"}, "lng": {"type": "number"}, "name": {"type": "string"}},
                                 "description": "Location (optional)",
                             },
-                            "activity": {
-                                "type": "string",
-                                "description": (
-                                    "What the time is spent doing, e.g. walk, work, commute, meal (optional). "
-                                    "This is the activity axis of the event, not its life category."
-                                ),
-                            },
                             "tags": {
                                 "type": "array", "items": {"type": "string"},
                                 "description": (
@@ -1428,7 +1409,7 @@ class AgentService:
                 "schema": {
                     "name": "update_event",
                     "description": (
-                        "Update an existing event's fields (name, start_time, end_time, location, activity). "
+                        "Update an existing event's fields (name, start_time, end_time, location, tags). "
                         "Use list_events first to find the event ID. "
                         + _HABIT_TICK_NOTE
                     ),
@@ -1485,13 +1466,6 @@ class AgentService:
                                 "type": "object",
                                 "properties": {"lat": {"type": "number"}, "lng": {"type": "number"}, "name": {"type": "string"}},
                                 "description": "New location",
-                            },
-                            "activity": {
-                                "type": "string",
-                                "description": (
-                                    "New activity — what the time is spent doing, e.g. walk, work, commute. "
-                                    "Not the event's life category."
-                                ),
                             },
                             "card": {
                                 "type": ["string", "null"],
@@ -3005,7 +2979,8 @@ class AgentService:
             params=params,
             risk=risk,
             tools=self.tools,
-            ctx={"vault": self.vault, "memory": self.memory, "calendar": self.calendar, "events": self.events},
+            ctx={"vault": self.vault, "memory": self.memory, "calendar": self.calendar, "events": self.events,
+                 "tags": self.tag_list},
         )
 
     def _sort_tags(self, tags: Any, keep: Any = ()) -> tuple[list[str], list]:
@@ -4011,7 +3986,7 @@ class AgentService:
     def _tool_list_events(self, params: dict) -> dict:
         import datetime as dt
         from src.services.approval import still_running
-        from src.services.events_service import is_complete
+        from src.services.events_service import is_complete, tags_as_read
 
         date = params.get("date", dt.date.today().isoformat())
         if not self.events:
@@ -4028,7 +4003,7 @@ class AgentService:
                 "start_time": e.get("start_time"),
                 "end_time": e.get("end_time"),
                 "location": e.get("location"),
-                "activity": e.get("activity"),
+                "tags": tags_as_read(e, self.cards),
                 "complete": is_complete(e),
                 "logical_id": e.get("logical_id"),
                 "photo_count": len(e.get("photos", [])),
@@ -4058,7 +4033,7 @@ class AgentService:
                         "start_time": e.get("start_time"),
                         "end_time": None,
                         "location": e.get("location"),
-                        "activity": e.get("activity"),
+                        "tags": tags_as_read(e, self.cards),
                         "complete": False,
                         "ongoing": True,
                         "logical_id": e.get("logical_id"),
@@ -4567,7 +4542,6 @@ class AgentService:
                 start_time=frag_start,
                 end_time=frag_end,
                 location=params.get("location"),
-                activity=_event_activity(params),
                 photo_path=params.get("photo_path"),
                 caption=params.get("caption"),
                 wikilinks=params.get("wikilinks"),
@@ -4758,12 +4732,8 @@ class AgentService:
                 )
         if "location" in params:
             updates["location"] = params["location"]
-        # `category` is the pre-rename name for this field; accept it for one
-        # release, with `activity` winning when both are supplied.
-        if "activity" in params:
-            updates["activity"] = params["activity"]
-        elif "category" in params:
-            updates["activity"] = params["category"]
+        # What the time was is the block's `tags` (below); the free-form `activity`
+        # and its older `category` spelling retired (tags spec §6).
 
         # A duration is the second half of a partial capture: "just got back
         # from the dog walk" writes an end and no start, and "it was 40
@@ -4928,7 +4898,7 @@ class AgentService:
 
     # What a block *is*, as opposed to when its piece of the day is: shared by
     # every fragment of a block split at midnight.
-    _SHARED_FRAGMENT_FIELDS = ("name", "activity", "location", "tags")
+    _SHARED_FRAGMENT_FIELDS = ("name", "location", "tags")
 
     def _update_fragments(self, date: str, event_id: str, event: dict, updates: dict,
                           user_set_fields: list[str], revert_fields: list[str] | None,
@@ -4937,7 +4907,7 @@ class AgentService:
 
         `create_event` splits a cross-midnight block into one row per day
         sharing a `logical_id`. To the user it is one block, so a name,
-        activity or place edit on either half applies to all of them
+        tag or place edit on either half applies to all of them
         (2026-11-15: renaming the 14th's half of a night at a bar left the
         15th's half under its old name). Times stay per fragment.
         """

@@ -36,9 +36,9 @@ def test_renaming_one_half_renames_the_other(agent, tmp_path):  # noqa: F811
 
 def test_the_later_half_reaches_back_too(agent, tmp_path):  # noqa: F811
     ev, a, b, _ = _split(tmp_path, agent)
-    agent._tool_update_event({"event_id": b, "date": "2026-11-15", "name": "Chaser bar", "activity": "bar"})
+    agent._tool_update_event({"event_id": b, "date": "2026-11-15", "name": "Chaser bar", "tags": ["bar"]})
     first = _get(ev, "2026-11-14", a)
-    assert (first["name"], first["activity"]) == ("Chaser bar", "bar")
+    assert (first["name"], first["tags"]) == ("Chaser bar", ["bar"])
 
 
 def test_times_stay_with_their_own_half(agent, tmp_path):  # noqa: F811

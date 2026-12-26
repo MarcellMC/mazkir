@@ -401,6 +401,16 @@ async def delete_event(date: date_type, event_id: str):
     return {"ok": True, "deleted": event_id, "calendar_sync": calendar_sync}
 
 
+def _activity_keys() -> frozenset[str]:
+    """The time matrix's activity keys, which a block's tags must be to name its habit."""
+    from src.services.fast_lane.matching import activity_keys_of
+    try:
+        from src.main import get_tags
+    except ImportError:   # an app without the tag list: habits match by name only
+        return frozenset()
+    return activity_keys_of(get_tags())
+
+
 def _habit_path(vault, name: str) -> str | None:
     """The vault path of the active habit called `name`, case-insensitively."""
     wanted = name.strip().casefold()
@@ -554,7 +564,7 @@ async def set_event_state(date: date_type, event_id: str, body: SetStateBody):
     if body.state == "approved":
         from src.services.fast_lane.habits import tick_if_habit
         try:
-            habit = tick_if_habit(get_vault(), events_svc, date_str, event_id)
+            habit = tick_if_habit(get_vault(), events_svc, date_str, event_id, activity_keys=_activity_keys())
         except Exception as exc:
             logger.warning("Failed to tick habit for approved block %s: %s", event_id, exc, exc_info=True)
             habit = None

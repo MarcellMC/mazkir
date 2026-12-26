@@ -29,8 +29,11 @@ class DailyBlock(BaseModel):
     source: str
     type: str
     completed: bool = False
-    activity: str | None = None   # populated by Ship 6
+    # Retired (tags spec §6): a legacy value, still shown until the tags cleanup migrates it.
+    activity: str | None = None
     category: str | None = None   # populated by Ship 6
+    # The block's tags as read: its own plus its card's (events_service.tags_as_read).
+    tags: list[str] = []
     # Always set explicitly from `resolve_state` in `_build_blocks_and_coverage`,
     # so this default is unreachable — but it must not name a value the
     # vocabulary no longer contains (services/approval.py).
@@ -302,7 +305,7 @@ def _with_ongoing(events: list[dict], previous_day: list[dict], target: str, now
 
 
 def _build_blocks_and_coverage(
-    events: list[dict], date: str, elapsed_minutes: int
+    events: list[dict], date: str, elapsed_minutes: int, cards=None,
 ) -> tuple[list[DailyBlock], list[DailyGap], DayCoverage]:
     """Turn merged events into the day's timeline, plus its coverage.
 
@@ -314,7 +317,11 @@ def _build_blocks_and_coverage(
     Dismissed events are dropped entirely and the span they occupied becomes
     a gap (spec §2.5): a meeting you skipped means that hour really is
     unaccounted, and the gap is the prompt to say what you did instead.
+
+    `cards` is the card index, so a block's tags include its card's.
     """
+    from src.services.events_service import tags_as_read
+
     blocks: list[DailyBlock] = []
     all_intervals: list[tuple[int, int]] = []
     approved_intervals: list[tuple[int, int]] = []
@@ -346,6 +353,7 @@ def _build_blocks_and_coverage(
             completed=bool(e.get("completed") or habit.get("completed", False)),
             activity=e.get("activity"),
             category=e.get("category"),
+            tags=tags_as_read(e, cards),
             state=state,
             habit_progress=(
                 f"{habit.get('completions_today', 0)}/{target}" if target else None
@@ -491,7 +499,8 @@ async def get_daily(date: dt_date | None = None):
             logger.warning("GET /daily?date=%s: reading the day before failed", target, exc_info=True)
     events = _with_ongoing(events, previous_day, target, now)
 
-    blocks, gaps, coverage = _build_blocks_and_coverage(events, target, elapsed)
+    from src.main import get_cards
+    blocks, gaps, coverage = _build_blocks_and_coverage(events, target, elapsed, cards=get_cards())
     incomplete = _build_incomplete(events, target)
     if events_svc is not None:
         try:

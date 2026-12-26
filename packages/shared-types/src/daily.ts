@@ -19,7 +19,8 @@ export interface DailyBlock {
     | "photo";
   type: string;
   completed: boolean;
-  activity: string | null;   // populated by Ship 6
+  activity: string | null;   // retired (tags spec §6): a legacy value until the tags cleanup
+  tags?: string[];            // the block's tags as read: its own plus its card's
   category: string | null;   // populated by Ship 6
   /** Resolved server-side (spec §2.1): derived from the source for anything
    *  a human action created, stored only for calendar and timeline blocks the

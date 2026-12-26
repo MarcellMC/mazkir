@@ -19,6 +19,7 @@ from typing import Any, Callable
 from opentelemetry import trace
 
 from src.logging_setup import emit_agent_turn
+from src.services import tag_questions
 from src.services.cards.index import CardIndex
 from src.services.fast_lane import act
 from src.services.fast_lane.actions import PlanInputs, PlannedLine, plan_turn
@@ -48,6 +49,8 @@ class FastDeps:
     suggestions_path: Path
     skills_dir: Path | None          # the skill catalog the parse picks a fallthrough skill from; None: no catalog
     cards: CardIndex | None = None   # the memory card index; None: blocks carry no card link
+    tag_list: Any = None             # the owner's tag list; None: hashtags pass through as typed
+    tag_questions: Any = None        # TagQuestionStore: where the turn's tag questions persist
 
 
 @dataclass
@@ -62,6 +65,8 @@ class FastTurn:
     # Every clause was the fast lane's; the turn is `mixed` only for its
     # attachment, so the agent is told to deal with nothing else (C2).
     text_handled: bool = False
+    # Tags not on the owner's list that the writes raised (tags spec §5): they ride on the reply.
+    tag_questions: list[dict] = field(default_factory=list)
 
 
 def _safe(fn: Callable[[], Any], default: Any) -> Any:
@@ -189,7 +194,8 @@ def run_fast_turn(ctx: FastContext, deps: FastDeps, settings: ShadowSettings, *,
         ctx = complete_fast_context(ctx, events=deps.events, vault=deps.vault, skills_dir=deps.skills_dir)
         try:
             with _tracer.start_as_current_span("fast.parse"):
-                result = parse(ctx, deps.claude, model=settings.model, timeout_s=settings.timeout_s)
+                result = parse(ctx, deps.claude, model=settings.model, timeout_s=settings.timeout_s,
+                               tag_list=deps.tag_list)
         except Exception as e:   # ParseFailure, or a bug in the parse: either way nothing has been written
             logger.error("fast lane parse failed; the router takes the message",
                          exc_info=not isinstance(e, ParseFailure),
@@ -225,7 +231,7 @@ def run_fast_turn(ctx: FastContext, deps: FastDeps, settings: ShadowSettings, *,
                 now=ctx.now, message_id=message_id, targets=targets, habits=habits,
                 candidates=_safe(lambda: day_blocks(deps.events, _candidate_days(resolutions, ctx.now)), []),
                 places=_safe(lambda: load_places(deps.places_path), []),
-                todos=list(ctx.todos), cards=deps.cards,
+                todos=list(ctx.todos), cards=deps.cards, tag_list=deps.tag_list,
             )
             lines = plan_turn(result, resolutions, inputs)
         except Exception as e:   # a bug in placing or planning; nothing has been written yet
@@ -235,7 +241,11 @@ def run_fast_turn(ctx: FastContext, deps: FastDeps, settings: ShadowSettings, *,
             return FastTurn(route="router_fallback")
 
         on_stage("Writing…")
-        records = act.run_lines(lines, run_tool=deps.run_tool, events=deps.events)
+        # The message is the owner's (tags spec §10 call 1): a hashtag typed in it is
+        # written and asked about; the questions the writes raise ride on the reply.
+        with tag_questions.collecting(deps.tag_questions) as asked, tag_questions.owner_message(ctx.text):
+            records = act.run_lines(lines, run_tool=deps.run_tool, events=deps.events)
+        questions = list(asked)
         records += _suggestion_lines(records, deps, habits, ctx.now)
         turn_id = act.new_turn_id()
         turn = {"turn_id": turn_id, "chat_id": ctx.chat_id, "message_id": message_id,
@@ -263,4 +273,4 @@ def run_fast_turn(ctx: FastContext, deps: FastDeps, settings: ShadowSettings, *,
                                         "parse_ms": parse_ms})
         return FastTurn(route=route, fallthrough_skill=result.fallthrough_skill, turn=turn,
                         receipt=receipt, ran=_safe(lambda: ran_summary(turn, ctx.now), []),
-                        text_handled=text_handled)
+                        text_handled=text_handled, tag_questions=questions)

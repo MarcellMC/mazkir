@@ -8,6 +8,7 @@ planner (`actions.py`) turns a `Match` into tool calls.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -15,6 +16,8 @@ from typing import Any, Iterable
 from src.services.block_resolver import resolve_block
 from src.services.cards.facts import block_card
 from src.services.cards.index import CardIndex
+
+logger = logging.getLogger(__name__)
 
 SAME_PLAN_WINDOW = dt.timedelta(hours=2)
 OVERLAP_SHARE = 0.5
@@ -108,13 +111,37 @@ def _same_card(path: str | None, block: dict, cards: CardIndex | None) -> bool:
     return found is not None and found.path == path
 
 
+def activity_keys_of(tag_list) -> frozenset[str]:
+    """The time matrix's activity keys, from the owner's tag list; empty without one."""
+    if tag_list is None:
+        return frozenset()
+    try:
+        return frozenset(tag_list.activity_keys())
+    except Exception:
+        logger.warning("time matrix activity keys unreadable; no tag makes two blocks the same", exc_info=True)
+        return frozenset()
+
+
+def activity_tags(tags, activity_keys) -> set[str]:
+    """The tags that say what the time was: those that are the time matrix's activity keys.
+
+    A category tag (`work`) never does, and neither does an unlisted one (tags spec §10 call 4).
+    """
+    keys = {_norm(k) for k in activity_keys or ()}
+    return {_norm(t) for t in tags or ()} & keys
+
+
 def same_activity(name: str | None, tags, block: dict, card: str | None = None,
-                  cards: CardIndex | None = None) -> bool:
-    """Same name, same activity tag, or the same card: "Work with Dani" and "LCD setup" when both link to it."""
+                  cards: CardIndex | None = None, activity_keys=frozenset()) -> bool:
+    """Same name, a shared activity tag, or the same card: "Work with Dani" and "LCD setup" when both link to it.
+
+    A shared activity tag is the record's tags and the block's **stored** tags meeting in
+    `activity_keys` (the matrix's activities): a card's inherited tags never count, since a
+    shared card has its own rule here, and a category tag never does (tags spec §10 call 4).
+    """
     if name and resolve_block(_bare(name), [block]).get("ok"):
         return True
-    activity = _norm(block.get("activity"))
-    if activity and activity in {_norm(t) for t in tags or ()}:
+    if activity_tags(tags, activity_keys) & activity_tags(block.get("tags"), activity_keys):
         return True
     return _same_card(_card_path(cards, card), block, cards)
 
@@ -127,7 +154,7 @@ def _is_plan(block: dict) -> bool:
 
 
 def _is_sleep(block: dict) -> bool:
-    return _norm(block.get("name")) in SLEEP_WORDS or _norm(block.get("activity")) in SLEEP_WORDS
+    return _norm(block.get("name")) in SLEEP_WORDS or any(_norm(t) in SLEEP_WORDS for t in block.get("tags") or ())
 
 
 def _share(block: dict, start, end, tz) -> float:
@@ -160,7 +187,8 @@ def _booked(path: str | None, blocks: list[dict], moment: dt.datetime, cards: Ca
 
 def match_record(name: str | None, tags, start: dt.datetime | None, end: dt.datetime | None,
                  candidates: list[dict], tz, intent: str = "record", card: str | None = None,
-                 cards: CardIndex | None = None, logical_date: dt.date | None = None) -> Match:
+                 cards: CardIndex | None = None, logical_date: dt.date | None = None,
+                 activity_keys=frozenset()) -> Match:
     """Spec §7.1, in order: close, confirm, update, Sleep, close-the-other, create.
 
     A plan only moves a plan or proposal of its activity within ±2 h, so it
@@ -171,7 +199,8 @@ def match_record(name: str | None, tags, start: dt.datetime | None, end: dt.date
     """
     blocks = [b for b in candidates if b.get("state") != "dismissed"]
     path = _card_path(cards, card)
-    same = [b for b in blocks if same_activity(name, tags, b) or _same_card(path, b, cards)]
+    same = [b for b in blocks
+            if same_activity(name, tags, b, activity_keys=activity_keys) or _same_card(path, b, cards)]
     moment = start or end
     if intent == "plan":
         # A time for a day already booked for its card gives the booking that time.
