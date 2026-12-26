@@ -19,6 +19,7 @@ from src.services.cards.index import CardIndex
 from src.services.cards.store import CardStore
 from src.services.cards.taskbook import TaskBook, warn_legacy_task_files
 from src.services.tags import TagList
+from src.services.tag_questions import TagQuestionStore
 from src.services.fast_lane import places as places_mod
 from src.services.memory_service import MemoryService
 from src.services.agent_service import AgentService
@@ -44,6 +45,7 @@ calendar: CalendarService | None = None
 memory: MemoryService | None = None
 cards: CardIndex | None = None
 tags: TagList | None = None
+tag_questions: TagQuestionStore | None = None
 agent: AgentService | None = None
 timeline: "TimelineService | None" = None
 generation: "GenerationService | None" = None
@@ -106,7 +108,7 @@ async def _location_clock_loop(runtime, notifier: "TelegramNotifier", interval_s
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global vault, claude, calendar, memory, cards, tags, agent, timeline, generation, imagery, events, notes
+    global vault, claude, calendar, memory, cards, tags, tag_questions, agent, timeline, generation, imagery, events, notes
     global coding_tasks, _coding_tasks_poller_task, _location_clock_task
 
     sandbox_guard.enforce(settings)
@@ -133,6 +135,11 @@ async def lifespan(app: FastAPI):
     cards = CardIndex(settings.vault_path)
     # The owner's tag list (00-system/tags.yaml): absent or malformed means no list.
     tags = TagList(settings.vault_path)
+    # A category becomes a tag only through the list (tags spec §5).
+    vault.attach_tag_list(tags)
+    # Questions about tags not on the list, kept so a tap on one can find it (data/tag_questions.json).
+    tag_questions = TagQuestionStore(settings.events_data_path.parent / "tag_questions.json",
+                                     settings.vault_timezone)
     card_store = CardStore(vault, cards)
     logger.info("Card index initialized: %d card(s)", len(cards.all(include_retired=True)))
     # Tasks are activity cards tagged `task` (spec §9); the vault's task methods go through the book.
@@ -213,6 +220,8 @@ async def lifespan(app: FastAPI):
             cards=cards,
             card_store=card_store,
             places_path=settings.events_data_path.parent / "places.json",
+            tag_list=tags,
+            tag_question_store=tag_questions,
         )
         memory._claude = claude
         logger.info("Agent service initialized")
@@ -333,6 +342,10 @@ def get_cards() -> CardIndex | None:
 
 def get_tags() -> TagList | None:
     return tags
+
+
+def get_tag_questions() -> TagQuestionStore | None:
+    return tag_questions
 
 
 def get_agent() -> AgentService | None:

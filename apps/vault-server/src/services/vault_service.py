@@ -51,6 +51,9 @@ class VaultService:
         self.task_book = None
         # With a HabitBook attached, habits are cards; 20-habits/ files list only until migrated.
         self.habit_book = None
+        # The owner's tag list (tags spec §5): with one attached, a category becomes a tag only
+        # when it is listed. None, or no list in the vault, keeps the category as a tag.
+        self.tag_list = None
 
     def attach_task_book(self, book) -> None:
         """Hold tasks as cards from now on (memory cards step 4, spec §9)."""
@@ -59,6 +62,16 @@ class VaultService:
     def attach_habit_book(self, book) -> None:
         """Hold habits as cards from now on (memory cards step 2)."""
         self.habit_book = book
+
+    def attach_tag_list(self, tag_list) -> None:
+        """Write categories as tags only through the owner's tag list (tags spec §5)."""
+        self.tag_list = tag_list
+
+    def category_tags(self, category: Optional[str]) -> list:
+        """The tag a category becomes when no owner's message is at hand: only a listed one
+        (`tag_questions.listed_only`); with no list, the category as given."""
+        from src.services.tag_questions import listed_only
+        return listed_only([category] if category else [], self.tag_list)
 
     def _habit_path(self, habit_name: str) -> str:
         if self.habit_book is None:
@@ -623,7 +636,7 @@ class VaultService:
         metadata['due_date'] = due_date
         metadata['category'] = category
         metadata['tokens_on_completion'] = tokens_on_completion
-        metadata['tags'] = ['task', category]
+        metadata['tags'] = ['task', *[t for t in self.category_tags(category) if t != 'task']]
         metadata['created'] = created or today
         metadata['updated'] = today
         metadata['completed'] = None
@@ -675,7 +688,7 @@ class VaultService:
             name,
             priority=priority,
             due=due_date or None,
-            tags=[category] if category else (),
+            tags=self.category_tags(category),
             tokens_on_completion=tokens_on_completion,
             body=description.strip() if description else "",
             today=as_date(created) or self._today(),
@@ -691,6 +704,7 @@ class VaultService:
         tokens_per_completion: int = 5,
         scheduled_at: Optional[str] = None,
         duration_minutes: Optional[int] = None,
+        tags: Optional[list] = None,
     ) -> Dict:
         """Create a new habit using template
 
@@ -702,15 +716,20 @@ class VaultService:
             tokens_per_completion: Tokens per completion
             scheduled_at: Optional HH:MM time when the habit is scheduled
             duration_minutes: Optional estimated duration in minutes
+            tags: The category's tags, already through the tag list (the agent's
+                `apply_tags`, which knows the owner's message). None derives them from
+                `category`, listed only (`category_tags`).
 
         Returns:
             Dict with created habit data and path
         """
+        if tags is None:
+            tags = self.category_tags(category)
         if self.habit_book is not None:
             return self.habit_book.create(
                 name,
                 frequency=frequency,
-                category=category,
+                tags=tags,
                 difficulty=difficulty,
                 tokens_per_completion=tokens_per_completion,
                 scheduled_at=scheduled_at,
@@ -738,7 +757,7 @@ class VaultService:
         metadata['category'] = category
         metadata['difficulty'] = difficulty
         metadata['tokens_per_completion'] = tokens_per_completion
-        metadata['tags'] = ['habit', category]
+        metadata['tags'] = ['habit', *[t for t in tags if t != 'habit']]
         metadata['created'] = today
         metadata['updated'] = today
 
@@ -802,7 +821,8 @@ class VaultService:
         metadata['target_date'] = target_date
         metadata['progress'] = 0
         metadata['category'] = category
-        metadata['tags'] = ['goal', category]
+        # An unlisted category stays in the field alone (tags spec §10 call 3).
+        metadata['tags'] = ['goal', *[t for t in self.category_tags(category) if t != 'goal']]
         metadata['milestones'] = []
         metadata['related_tasks'] = []
         metadata['created'] = today

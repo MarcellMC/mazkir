@@ -1,0 +1,233 @@
+"""Tags not on the owner's list, asked about on the reply (tags spec §5, §10 calls 1-3).
+
+Every write path runs its tags through `apply_tags`:
+- a tag that normalises to the list (a key, a variant, any case, with or without `#`) is
+  written as its canonical key, and so is a system tag;
+- an unknown tag the owner typed (it is in the owner's message, `TagList.owner_typed`) is
+  written as typed and asked about: a `new` question;
+- an unknown tag Mazkir chose is not written and is proposed: a `propose` question.
+No list (no file, or a malformed one) means tags pass through as given and nothing is asked.
+
+A turn opens `collecting(store)`, as trip receipts do (`location/turn_receipts.py`), and
+reads the list on its way out. A question record is
+`{"id": <8 hex>, "kind": "new"|"propose", "tag", "closest": <tag|None>, "refs": [item_ref]}`,
+one per tag per turn: a second item with the same tag adds to `refs`. An item ref is
+`{"kind": "file", "path"}` or `{"kind": "event", "date", "event_id"}`.
+
+Records persist in `data/tag_questions.json`, so the tap route can find them, and are
+dropped after 7 days. A tag the owner dismissed today is not asked again; the dismissal is
+kept here rather than in the bot because the server is what raises the question (ruling R1).
+
+A create path does not know its item until it is written, so it calls `sort_tags` before
+the write and `ask` with the new item's ref after it; `apply_tags` is both at once.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Iterable, Iterator
+from zoneinfo import ZoneInfo
+
+from .vault_service import _replace_atomically
+
+logger = logging.getLogger(__name__)
+
+KEEP_DAYS = 7
+
+Ask = tuple[str, str]  # (kind, tag)
+
+
+def _clean(tag) -> str:
+    return str(tag or "").strip().lstrip("#").strip()
+
+
+class TagQuestionStore:
+    """`data/tag_questions.json`: `{"questions": {id: record}, "dismissed": {tag: date}}`."""
+
+    def __init__(self, path: Path, tz: str | None = None):
+        self.path = Path(path)
+        self._tz = ZoneInfo(tz) if tz else None
+        self._lock = threading.Lock()
+
+    def _now(self) -> datetime:
+        return datetime.now(self._tz) if self._tz else datetime.now().astimezone()
+
+    def _today(self) -> date:
+        return self._now().date()
+
+    def _read(self) -> dict:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raw = {}
+        except (OSError, ValueError) as e:
+            logger.warning("Tag questions file %s unreadable, starting empty: %s", self.path, e)
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+        questions = raw.get("questions") if isinstance(raw.get("questions"), dict) else {}
+        dismissed = raw.get("dismissed") if isinstance(raw.get("dismissed"), dict) else {}
+        return {"questions": questions, "dismissed": dismissed}
+
+    def _write(self, data: dict) -> None:
+        cutoff = self._now() - timedelta(days=KEEP_DAYS)
+        kept = {}
+        for qid, record in data["questions"].items():
+            try:
+                created = datetime.fromisoformat(record.get("created", ""))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if created.tzinfo is None:
+                created = created.astimezone()
+            if created >= cutoff:
+                kept[qid] = record
+        today = self._today().isoformat()
+        data = {
+            "questions": kept,
+            "dismissed": {t: d for t, d in data["dismissed"].items() if d == today},
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        _replace_atomically(self.path, json.dumps(data, ensure_ascii=False, indent=1))
+
+    def save(self, record: dict) -> None:
+        """Add or replace one question record, stamped `created` the first time."""
+        with self._lock:
+            data = self._read()
+            old = data["questions"].get(record["id"]) or {}
+            data["questions"][record["id"]] = {
+                **record, "created": old.get("created") or self._now().isoformat(),
+            }
+            self._write(data)
+
+    def get(self, question_id: str) -> dict | None:
+        with self._lock:
+            return self._read()["questions"].get(question_id)
+
+    def dismiss(self, tag: str) -> None:
+        """✕ on a question: not asked again until the end of today."""
+        with self._lock:
+            data = self._read()
+            data["dismissed"][_clean(tag).casefold()] = self._today().isoformat()
+            self._write(data)
+
+    def dismissed_today(self, tag: str) -> bool:
+        with self._lock:
+            when = self._read()["dismissed"].get(_clean(tag).casefold())
+        return when == self._today().isoformat()
+
+
+@dataclass
+class _Turn:
+    store: TagQuestionStore | None
+    questions: list[dict] = field(default_factory=list)
+    by_tag: dict[str, dict] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_turn: ContextVar[_Turn | None] = ContextVar("tag_questions", default=None)
+
+
+@contextmanager
+def collecting(store: TagQuestionStore | None = None) -> Iterator[list[dict]]:
+    """The questions this turn raised. With a store they persist, and today's dismissals hold."""
+    turn = _Turn(store)
+    token = _turn.set(turn)
+    try:
+        yield turn.questions
+    finally:
+        _turn.reset(token)
+
+
+def sort_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None,
+              keep: Iterable[str] = ()) -> tuple[list[str], list[Ask]]:
+    """The tags to write (normalised, de-duplicated) and the questions to ask about the rest.
+
+    `keep` is the tags already on the item: an update that sends its full list back must not
+    drop, or ask again about, an unlisted tag the owner left there."""
+    if isinstance(tags, str):
+        tags = [tags]
+    kept = {_clean(t).casefold() for t in keep or ()}
+    active = tag_list is not None and tag_list.active()
+    write: list[str] = []
+    asks: list[Ask] = []
+    seen: set[str] = set()
+    asked: set[str] = set()
+    for raw in tags or ():
+        tag = _clean(raw)
+        if not tag:
+            continue
+        if not active:
+            if tag.casefold() not in seen:
+                seen.add(tag.casefold())
+                write.append(tag)
+            continue
+        key = tag_list.normalize(tag)
+        if key is not None:
+            if key.casefold() not in seen:
+                seen.add(key.casefold())
+                write.append(key)
+            continue
+        if tag.casefold() in kept:
+            if tag.casefold() not in seen:
+                seen.add(tag.casefold())
+                write.append(tag)
+            continue
+        owners = tag_list.owner_typed(tag, message)
+        if owners and tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            write.append(tag)
+        if tag.casefold() not in asked:
+            asked.add(tag.casefold())
+            asks.append(("new" if owners else "propose", tag))
+    return write, asks
+
+
+def ask(asks: Iterable[Ask], *, tag_list, item_ref: dict) -> None:
+    """Record each question against `item_ref` in the open turn. Outside a turn, nothing."""
+    turn = _turn.get()
+    if turn is None:
+        return
+    for kind, tag in asks:
+        key = tag.casefold()
+        try:
+            if turn.store is not None and turn.store.dismissed_today(tag):
+                continue
+            with turn.lock:
+                record = turn.by_tag.get(key)
+                if record is None:
+                    closest = tag_list.closest(tag, 1) if tag_list is not None else []
+                    record = {
+                        "id": uuid.uuid4().hex[:8], "kind": kind, "tag": tag,
+                        "closest": closest[0] if closest else None, "refs": [],
+                    }
+                    turn.by_tag[key] = record
+                    turn.questions.append(record)
+                if item_ref in record["refs"]:
+                    continue
+                record["refs"].append(dict(item_ref))
+                if turn.store is not None:   # under the turn's lock, so saves keep their order
+                    turn.store.save(json.loads(json.dumps(record)))
+        except Exception:
+            # A question is never worth failing the write it is about.
+            logger.warning("Could not record a question about tag %r", tag, exc_info=True)
+
+
+def apply_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None, item_ref: dict) -> list[str]:
+    """The tags to write on `item_ref`; questions about the unknown ones go to the open turn."""
+    write, asks = sort_tags(tags, tag_list=tag_list, message=message)
+    ask(asks, tag_list=tag_list, item_ref=item_ref)
+    return write
+
+
+def listed_only(tags: Iterable[str], tag_list) -> list[str]:
+    """For a path with no owner's message (a goal's category, a route): only listed tags are
+    kept, nothing is asked. No list means tags pass through as given."""
+    write, _asks = sort_tags(tags, tag_list=tag_list, message=None)
+    return write

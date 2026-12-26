@@ -268,14 +268,14 @@ def test_create_refuses_the_name_of_an_unmigrated_legacy_habit(vault, book):
     from src.services.tool_response import ErrorCode
 
     with pytest.raises(CardWriteError) as caught:
-        book.create("workout", frequency="daily", category="health", difficulty="easy",
+        book.create("workout", frequency="daily", tags=["health"], difficulty="easy",
                     tokens_per_completion=5, today=TODAY)
 
     assert caught.value.code == ErrorCode.STATE_CONFLICT
     assert "Workout" in caught.value.message and "20-habits/workout.md" in caught.value.message
     assert not (vault.vault_path / "20-cards/activities/workout.md").exists()
     # An inactive legacy habit holds no name.
-    created = book.create("Old habit", frequency="daily", category="personal", difficulty="easy",
+    created = book.create("Old habit", frequency="daily", tags=["personal"], difficulty="easy",
                           tokens_per_completion=5, today=TODAY)
     assert created["path"] == "20-cards/activities/Old habit.md"
 
@@ -285,7 +285,7 @@ def test_create_refuses_a_legacy_habits_alias(vault, book):
 
     seed_legacy(vault, "stretching", "Stretching", aliases=["Stretch"])
     with pytest.raises(CardWriteError):
-        book.create("Stretch", frequency="daily", category="health", difficulty="easy",
+        book.create("Stretch", frequency="daily", tags=["health"], difficulty="easy",
                     tokens_per_completion=5, today=TODAY)
 
 

@@ -15,6 +15,7 @@ from typing import Any
 
 from src.services.cards.facts import card_facts, linked_block_count
 from src.services.cards.index import CardIndex
+from src.services import tag_questions
 from src.services.cards.store import CardStore, CardWriteError
 from src.services.tool_response import ErrorCode, err, ok
 
@@ -84,23 +85,36 @@ def read_card(index: CardIndex, events: Any, vault: Any, params: dict, today: dt
     return ok(data)
 
 
-def create_card(store: CardStore, params: dict, today: dt.date, places_path: Path | None = None) -> dict:
+def _sorted_tags(fields: dict, tag_list: Any, message: str | None, keep=()) -> tuple[dict, list]:
+    """`fields` with its `tags` through the owner's tag list (tags spec §5), and the questions
+    to ask once the card's path is known. `keep`: the card's tags now."""
+    if not isinstance(fields.get("tags"), list):
+        return fields, []
+    write, asks = tag_questions.sort_tags(fields["tags"], tag_list=tag_list, message=message, keep=keep)
+    return {**fields, "tags": write}, asks
+
+
+def create_card(store: CardStore, params: dict, today: dt.date, places_path: Path | None = None,
+                *, tag_list: Any = None, message: str | None = None) -> dict:
     """A new card. A place card also gets its place in `places.json` (`places_path`), whose id it is linked to.
 
     The card is written first, so a refused field or a name another card holds
     writes nothing. With no places file, or place cards not attached, a place
     card is written alone, with no `place_id`; learning the place links it later.
+    Its tags go through the owner's tag list; `message` is the owner's message.
     """
     fields = params.get("fields") or {}
     bad = _string_lists(fields)
     if bad:
         return bad
+    fields, asks = _sorted_tags(fields, tag_list, message)
     try:
         card = store.create(
             params["category"], params["name"], fields, params.get("body") or "", today=today
         )
     except CardWriteError as e:
         return err(e.code, e.message)
+    tag_questions.ask(asks, tag_list=tag_list, item_ref={"kind": "file", "path": card.path})
     if card.category == "place" and places_path is not None:
         _give_place_an_entry(card, places_path)
     return ok({"name": card.name, "path": card.path}, items=[card.path])
@@ -116,7 +130,9 @@ def _give_place_an_entry(card: Any, places_path: Path) -> None:
         logger.warning("Place card %s has no entry in places.json yet: %s", card.path, type(e).__name__)
 
 
-def update_card(store: CardStore, params: dict, today: dt.date) -> dict:
+def update_card(store: CardStore, params: dict, today: dt.date,
+                *, tag_list: Any = None, message: str | None = None, current_tags=()) -> dict:
+    """`current_tags`: the card's tags now, kept as they are if sent back."""
     fields = params.get("fields") or {}
     unset = params.get("unset") or []
     body = params.get("body")
@@ -127,6 +143,7 @@ def update_card(store: CardStore, params: dict, today: dt.date) -> dict:
         return bad
     if not (fields or unset or body or history or new_name):
         return err(ErrorCode.SCHEMA_INVALID, "Nothing to change: pass fields, unset, body, history or new_name.")
+    fields, asks = _sorted_tags(fields, tag_list, message, current_tags)
 
     changed = [*fields, *unset]
     if body or history:
@@ -143,6 +160,7 @@ def update_card(store: CardStore, params: dict, today: dt.date) -> dict:
             changed.append("name")
     except CardWriteError as e:
         return err(e.code, e.message)
+    tag_questions.ask(asks, tag_list=tag_list, item_ref={"kind": "file", "path": card.path})
     return ok({"name": card.name, "path": card.path, "changed": changed}, items=[card.path])
 
 
