@@ -34,6 +34,7 @@ import {
   noteOpenQuestion,
 } from "../state/open-question.js";
 import { takeNudgeDraft, draftContext } from "../state/nudge-draft.js";
+import { sendTagQuestions } from "../callbacks/tag-question.js";
 
 /** Inline keyboard for a confirmation that names its options, or undefined
  *  for a plain yes/no gate (which is still answered as free text). The bot
@@ -257,6 +258,8 @@ export async function sendFinal(
     await sendRich(ctx, buildReceiptRich(tripReceipt));
     if (tripReceipt.open_question) tripQuestion = tripReceipt.open_question;
   }
+  // Tags not on the owner's list: one line each, under everything else.
+  await sendTagQuestions(ctx, response.tag_questions);
   if (tripQuestion) {
     noteOpenQuestion(chatId, tripQuestion);
   } else if (response.receipt?.open_question) {
@@ -328,6 +331,7 @@ messageHandler.on(
         // Agent replies are markdown; same rendering path as every other
         // agent reply, and it carries any follow-on confirmation buttons.
         await sendRich(ctx, { markdown: response.response }, confirmExtra(response));
+        await sendTagQuestions(ctx, response.tag_questions);
         return;
       }
 

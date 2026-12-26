@@ -17,6 +17,7 @@ import { setSelectedDate, noteDayView } from "../state/selected-date.js";
 import { stripSuppressedProposals } from "../state/dismissed-proposals.js";
 import { dayActionHandlers } from "./day-actions.js";
 import { receiptHandlers } from "./receipt.js";
+import { tagQuestionHandlers, sendTagQuestions } from "./tag-question.js";
 import { tripHandlers } from "./trip.js";
 import { tripCardHandlers } from "./trip-card.js";
 import { tripDayHandlers } from "./trip-day.js";
@@ -36,6 +37,8 @@ callbackHandlers.callbackQuery("noop", async (ctx) => {
 callbackHandlers.use(dayActionHandlers);
 // Fast-lane receipt taps (`rcpt:…`); a receipt's ✎ is `block:edit:…`, above.
 callbackHandlers.use(receiptHandlers);
+// Tag question taps (`tq:…`) under a reply.
+callbackHandlers.use(tagQuestionHandlers);
 // Location trip taps (`trip:…`); a trip line's ✎ is `block:edit:…`, above.
 callbackHandlers.use(tripHandlers);
 // Trip card taps (`tc:…`), only behind TRIP_CARD (spec 2026-12-07 §6.2);
@@ -70,6 +73,7 @@ callbackHandlers.callbackQuery(/^confirm:([^:]+):(.+)$/, async (ctx) => {
     // other agent reply. Sent as parse_mode HTML it rendered tables and
     // backticks as raw punctuation.
     await sendRich(ctx, { markdown: response.response });
+    await sendTagQuestions(ctx, response.tag_questions);
   } catch (err) {
     markActiveSpanError(err);
     await ctx.reply("❌ Something went wrong answering that.");

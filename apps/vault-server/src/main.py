@@ -44,6 +44,7 @@ claude: ClaudeService | None = None
 calendar: CalendarService | None = None
 memory: MemoryService | None = None
 cards: CardIndex | None = None
+card_store: CardStore | None = None
 tags: TagList | None = None
 tag_questions: TagQuestionStore | None = None
 agent: AgentService | None = None
@@ -108,7 +109,7 @@ async def _location_clock_loop(runtime, notifier: "TelegramNotifier", interval_s
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global vault, claude, calendar, memory, cards, tags, tag_questions, agent, timeline, generation, imagery, events, notes
+    global vault, claude, calendar, memory, cards, card_store, tags, tag_questions, agent, timeline, generation, imagery, events, notes
     global coding_tasks, _coding_tasks_poller_task, _location_clock_task
 
     sandbox_guard.enforce(settings)
@@ -340,6 +341,10 @@ def get_cards() -> CardIndex | None:
     return cards
 
 
+def get_card_store() -> CardStore | None:
+    return card_store
+
+
 def get_tags() -> TagList | None:
     return tags
 
@@ -387,6 +392,7 @@ from src.api.routes.imagery import router as imagery_router
 from src.api.routes.events import router as events_router
 from src.api.routes.media import router as media_router
 from src.api.routes.notes import router as notes_router
+from src.api.routes.tags import router as tags_router
 from src.api.routes.locations import router as locations_router
 
 app.include_router(tasks_router)
@@ -403,6 +409,7 @@ app.include_router(imagery_router)
 app.include_router(events_router)
 app.include_router(media_router)
 app.include_router(notes_router)
+app.include_router(tags_router)
 app.include_router(locations_router)
 
 
