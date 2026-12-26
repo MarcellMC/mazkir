@@ -10,7 +10,7 @@ export interface MergedEvent {
   // What
   name: string
   type: 'habit' | 'task' | 'calendar' | 'unplanned_stop' | 'transit' | 'home'
-  activity: string | null
+  activity?: string | null  // retired (tags spec §6): a legacy value until the tags cleanup; tags carry it now
   category: string | null
   tags: string[]
   state: 'suggested' | 'approved'
