@@ -185,7 +185,7 @@ class TagList:
         parent = self.normalize(tag)
         if loaded is None or parent is None:
             return []
-        return [name for name in loaded.entries if _parent(name) == parent]
+        return [name for name in loaded.entries if (p := _parent(name)) is not None and self.normalize(p) == parent]
 
     def closest(self, tag: str, n: int = 1) -> list[str]:
         """Listed tags near an unknown `tag`, best first: a close spelling or a prefix either way."""
@@ -234,7 +234,7 @@ class TagList:
                 return self._activity_keys
             try:
                 matrix = load_time_matrix(self._matrix_path)
-            except TimeMatrixError as e:
+            except (TimeMatrixError, OSError) as e:
                 logger.warning("Time matrix unreadable, no activity keys: %s", e)
                 return self._activity_keys
             self._activity_keys = frozenset(matrix.activities)

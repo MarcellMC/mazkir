@@ -86,6 +86,14 @@ def test_children_and_parent_of_slash_tags(tmp_path):
     assert tags.children("nothing") == []
 
 
+def test_children_match_parent_case_and_variant_insensitively(tmp_path):
+    tags = make(tmp_path, LIST + "  Explore/listen: {}\n  development/x: {}\n")
+    assert tags.children("explore") == ["explore/watch", "explore/read", "Explore/listen"]
+    assert tags.children("EXPLORE") == tags.children("explore")
+    assert tags.children("dev") == ["development/x"]
+    assert tags.children("development") == ["development/x"]
+
+
 def test_closest_by_spelling_and_prefix(tmp_path):
     tags = make(tmp_path)
     assert tags.closest("pianno") == ["piano"]
