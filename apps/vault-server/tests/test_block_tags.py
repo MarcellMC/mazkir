@@ -286,25 +286,45 @@ def test_event_tools_have_no_activity_param(tmp_path):
 
 # -- habits match on stored activity tags -------------------------------------------
 
-def test_a_block_ticks_its_habit_by_a_stored_activity_tag(vault_service, tmp_path):
+def test_a_tag_naming_a_habit_still_ticks_it(vault_service, tmp_path, tag_list):
+    """Ruling R5: call 4's matrix filter governs two blocks being the same activity, not habit
+    naming. `#dogwalk` (a habit alias, not a matrix key) still names the habit; `#dev` still
+    makes two blocks the same activity, and a non-key tag does not."""
+    from src.services.fast_lane.actions import PlanInputs, plan_turn
+    from src.services.fast_lane.contract import Clause, ParseResult
     from src.services.fast_lane.habits import tick_if_habit
+    from src.services.fast_lane.time_resolver import ClauseResolution
 
     vault_service.write_file("20-habits/dog-walk.md", {
         "type": "habit", "name": "Dog Walk", "status": "active", "streak": 0, "longest_streak": 0,
-        "tokens_per_completion": 5, "aliases": ["walk"],
+        "tokens_per_completion": 5, "aliases": ["dogwalk"],
     }, "# Dog Walk\n")
+    assert "dogwalk" not in tag_list.activity_keys()
+
     events = EventsService(tmp_path / "events")
     now = dt.datetime(2026, 9, 28, 0, 30)
     legacy = events.create_event("2026-09-27", "Evening stroll", "2026-09-27T20:00:00", "2026-09-27T20:30:00")
-    events.update_event("2026-09-27", legacy["id"], {"activity": "walk"})
+    events.update_event("2026-09-27", legacy["id"], {"activity": "dogwalk"})
     tagged = events.create_event("2026-09-27", "Evening stroll", "2026-09-27T21:00:00", "2026-09-27T21:30:00",
-                                 fields={"tags": ["walk"]})
+                                 fields={"tags": ["dogwalk"]})
+    assert tick_if_habit(vault_service, events, "2026-09-27", legacy["id"], now=now) is None   # retired field
+    assert tick_if_habit(vault_service, events, "2026-09-27", tagged["id"], now=now)["name"] == "Dog Walk"
 
-    keys = frozenset({"walk"})
-    assert tick_if_habit(vault_service, events, "2026-09-27", legacy["id"], now=now, activity_keys=keys) is None
-    assert tick_if_habit(vault_service, events, "2026-09-27", tagged["id"], now=now) is None   # not an activity key
-    done = tick_if_habit(vault_service, events, "2026-09-27", tagged["id"], now=now, activity_keys=keys)
-    assert done["name"] == "Dog Walk"
+    # The fast lane: a clause's #dogwalk names the habit too, with the list active.
+    c = Clause(op="tick_habit", intent="record", stated=True, evidence="evening stroll #dogwalk",
+               name="evening stroll", typed_tags=("dogwalk",))
+    [line] = plan_turn(ParseResult((c,), None), [ClauseResolution("fact")],
+                       PlanInputs(now=now.replace(tzinfo=TZ), message_id=1, habits=vault_service.list_active_habits(),
+                                  tag_list=tag_list))
+    assert line.steps[0].params == {"habit_name": "Dog Walk"}
+
+    # Block to block stays on matrix activity keys.
+    keys = tag_list.activity_keys()
+    open_dev = block("d", "Evening coding", "2026-09-28T20:00:00", None, tags=["dev"])
+    open_walk = block("w", "Evening stroll", "2026-09-28T20:00:00", None, tags=["dogwalk"])
+    assert match_record("Mazkir", ["dev"], at(20, 0), at(22, 0), [open_dev], TZ, activity_keys=keys).kind == "close"
+    assert match_record("Outing", ["dogwalk"], at(20, 0), at(22, 0), [open_walk], TZ,
+                        activity_keys=keys).kind != "close"
 
 
 def test_activity_leaves_the_remaining_paths():

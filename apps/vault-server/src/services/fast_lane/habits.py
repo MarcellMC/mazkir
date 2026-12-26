@@ -44,8 +44,9 @@ def _norm(text) -> str:
 def match_habit(activity: str | None, tags, habits: list[dict]) -> HabitMatch | None:
     """The habit an activity is: by name, then by alias, then fuzzily (for a tap, never a tick).
 
-    `tags` are the activity tags only (`matching.activity_tags`: tags that are the time
-    matrix's activity keys), never a category or a card's inherited tags (tags spec §10 call 4).
+    `tags` are the block's or clause's own tags: one equal to a habit's name or alias names
+    that habit (Ruling R5). The time matrix filter of tags spec §10 call 4 is for two blocks
+    being the same activity, not for naming a habit. A card's inherited tags never count.
     """
     wanted = {_norm(activity), *(_norm(t) for t in tags or ())} - {""}
     if not wanted:
@@ -97,14 +98,12 @@ def tick_block_habit(vault, events, date_str: str, event_id: str, match: HabitMa
     return completion
 
 
-def tick_if_habit(vault, events, date_str: str, event_id: str, now: dt.datetime | None = None,
-                  activity_keys=frozenset()) -> dict | None:
+def tick_if_habit(vault, events, date_str: str, event_id: str, now: dt.datetime | None = None) -> dict | None:
     """The hook's rule: a confirmed block that has happened ticks its habit on an exact or alias match.
 
-    Matched by its name and its stored tags that are `activity_keys` (the matrix's activities).
+    Matched by its name and its stored tags (a tag naming a habit or its alias ticks it).
     """
     from src.services.approval import has_begun, resolve_state, source_systems
-    from src.services.fast_lane.matching import activity_tags
 
     now = now or dt.datetime.now(ZoneInfo(settings.vault_timezone)).replace(tzinfo=None)
     event = _event(events, date_str, event_id)
@@ -115,7 +114,7 @@ def tick_if_habit(vault, events, date_str: str, event_id: str, now: dt.datetime 
         return None
     if resolve_state(event, now) != "approved" or not has_begun(event, now):
         return None
-    tags = activity_tags(event.get("tags"), activity_keys)
+    tags = event.get("tags") or []
     match = match_habit(event.get("name"), tags, vault.list_active_habits())
     if match is None or match.kind == "fuzzy":
         return None

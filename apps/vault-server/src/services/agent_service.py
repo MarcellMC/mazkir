@@ -2979,8 +2979,7 @@ class AgentService:
             params=params,
             risk=risk,
             tools=self.tools,
-            ctx={"vault": self.vault, "memory": self.memory, "calendar": self.calendar, "events": self.events,
-                 "tags": self.tag_list},
+            ctx={"vault": self.vault, "memory": self.memory, "calendar": self.calendar, "events": self.events},
         )
 
     def _sort_tags(self, tags: Any, keep: Any = ()) -> tuple[list[str], list]:

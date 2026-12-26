@@ -63,9 +63,7 @@ def habit_hook(params: dict, output: dict, ctx) -> None:
         last_id = ids[-1]
         last_date = events.resolve_event_date(last_id, hint)
         if last_date:
-            from src.services.fast_lane.matching import activity_keys_of
-            completion = tick_if_habit(vault, events, last_date, last_id,
-                                       activity_keys=activity_keys_of(ctx.get("tags")))
+            completion = tick_if_habit(vault, events, last_date, last_id)
             if completion and isinstance(output.get("data"), dict):
                 output["data"]["habit"] = completion
     except Exception:

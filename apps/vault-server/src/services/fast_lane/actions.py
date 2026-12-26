@@ -82,10 +82,9 @@ def _card(c: Clause, inputs: PlanInputs) -> str | None:
     return card_ref(inputs.cards, c.project, c.name)
 
 
-def _activity(c: Clause, inputs: PlanInputs, keys: frozenset[str]) -> set[str]:
-    """The clause's tags that say what the time was: as its block will store them (each a
-    listed tag when it is one), those that are `keys`, the time matrix's activities."""
-    return activity_tags(normalize_or_keep(c.typed_tags, inputs.tag_list), keys)
+def _tags(c: Clause, inputs: PlanInputs) -> list[str]:
+    """The clause's hashtags as its block will store them: as typed, each a listed tag when it is one."""
+    return normalize_or_keep(c.typed_tags, inputs.tag_list)
 
 
 def _fields(c: Clause, p: Placement, inputs: PlanInputs, place: Place | None) -> dict[str, Any]:
@@ -173,9 +172,12 @@ def _block(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     p = r.placement
     known_place = match_place(c.place, inputs.places)
     common: dict[str, Any] = {"placement": p, "place_text": c.place if c.place and known_place is None else None}
+    tags = _tags(c, inputs)
     keys = activity_keys_of(inputs.tag_list)
-    activity = _activity(c, inputs, keys)
-    habit = match_habit(name, activity, inputs.habits)
+    # Two blocks are the same activity by a shared matrix activity tag (call 4); any of the
+    # clause's tags still names a habit (Ruling R5).
+    activity = activity_tags(tags, keys)
+    habit = match_habit(name, tags, inputs.habits)
     candidate = {"path": habit.path, "name": habit.name} if habit and habit.kind == "fuzzy" else None
     if r.outcome == "proposal":
         return [PlannedLine("block", "proposal", name, steps=(_create(c, p, inputs, proposed=True),),
@@ -266,7 +268,7 @@ def _habit(c: Clause, r: ClauseResolution, inputs: PlanInputs) -> list[PlannedLi
     rejected.
     """
     name = c.name or c.evidence
-    match = match_habit(name, _activity(c, inputs, activity_keys_of(inputs.tag_list)), inputs.habits)
+    match = match_habit(name, _tags(c, inputs), inputs.habits)
     if match is None:
         return [PlannedLine("question", "question", name, reason="no habit by that name")]
     step = Step("complete_habit", {"habit_name": match.name})
