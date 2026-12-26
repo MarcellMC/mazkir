@@ -1266,7 +1266,9 @@ class AgentService:
                         "a start or an end time; `ongoing: true` means it has begun and "
                         "has no end yet — the block a \"done at …\" closes, with "
                         "update_event. A block still going on from yesterday is listed "
-                        "too, under its own `date`. Reaches the calendar, so it is not free. "
+                        "too, under its own `date`. `tags` are the block's own; `card_tags` "
+                        "come from its linked card, read-only — never send them back to "
+                        "update_event. Reaches the calendar, so it is not free. "
                         "For a trip's stops and times, call get_trip."
                     ),
                     "input_schema": {
@@ -1407,7 +1409,8 @@ class AgentService:
                                 "type": "array", "items": {"type": "string"},
                                 "description": (
                                     "Tags for what the time was, from the owner's tag list "
-                                    "(## Tags, when there is one). Optional."
+                                    "(## Tags, when there is one). Optional. Tags the linked "
+                                    "card already has are read through it, not stored."
                                 ),
                             },
                             "photo_path": {"type": "string", "description": "Path to photo (optional)"},
@@ -1509,7 +1512,8 @@ class AgentService:
                                 "type": "array", "items": {"type": "string"},
                                 "description": (
                                     "The block's tags, from the owner's tag list (## Tags, when there is one). "
-                                    "Replaces its own tags: send the full list."
+                                    "Replaces its own tags: send the full list of its own (list_events' "
+                                    "`tags`). Tags its card already gives it (`card_tags`) are not stored."
                                 ),
                             },
                             "revert_fields": {
@@ -2849,7 +2853,11 @@ class AgentService:
                 "The owner's tag list. Use only these tags (a variant is written as its tag). "
                 "To suggest a new one, propose it: pass it in the tool's tags anyway; it is not "
                 "written, and the owner is asked whether to add it. A tag the owner typed is "
-                "kept and asked about by the server, so never ask about tags yourself.",
+                "kept and asked about by the server, so never ask about tags yourself. "
+                "A tool's result says `tags_written` (what the item now has) and "
+                "`tags_proposed` (not written; the owner is asked below your reply): say only "
+                "`tags_written` were applied, and mention a proposal only as a suggestion "
+                "awaiting the owner's ✓, never as done.",
                 *(f"- {line}" for line in tag_lines),
             ])
         return "\n".join(parts)
@@ -3022,8 +3030,22 @@ class AgentService:
         return tag_questions.sort_tags(tags, tag_list=self.tag_list, message=tag_questions.current_message(),
                                        keep=keep)
 
-    def _ask_tags(self, asks: list, item_ref: dict) -> None:
-        tag_questions.ask(asks, tag_list=self.tag_list, item_ref=item_ref)
+    def _ask_tags(self, asks: list, item_ref: dict) -> list:
+        """Ask about `asks` on `item_ref`; returns those still standing (`tag_report`)."""
+        return tag_questions.ask(asks, tag_list=self.tag_list, item_ref=item_ref)
+
+    def _tag_fold(self, tag: Any) -> str:
+        """A tag compared as the list would write it: its listed name, else as given."""
+        clean = str(tag or "").strip().lstrip("#").strip()
+        listed = self.tag_list.normalize(clean) if self._tags_listed() and clean else None
+        return (listed or clean).casefold()
+
+    def _card_only_tags(self, event: dict) -> set[str]:
+        """The tags `event` inherits from its card and does not carry itself, folded."""
+        from src.services.events_service import card_tags
+        if self.cards is None or not event.get("card"):
+            return set()
+        return {self._tag_fold(t) for t in card_tags(event, self.cards)}
 
     def _tags_listed(self) -> bool:
         return self.tag_list is not None and self.tag_list.active()
@@ -3454,9 +3476,10 @@ class AgentService:
                 )
             except CardWriteError as e:
                 return err(e.code, e.message)
-            self._ask_tags(tag_asks, {"kind": "file", "path": card.path})
+            tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": card.path})
             data = {"created": card.name, "path": card.path, "priority": priority_of(card),
-                    "due": due_of(card).isoformat() if due_of(card) else None}
+                    "due": due_of(card).isoformat() if due_of(card) else None,
+                    **tag_questions.tag_report(card.tags, tag_asks)}
             if card.meta.get("repeat"):
                 data["repeat"] = card.meta["repeat"]
             return ok(data, items=[card.path])
@@ -3477,6 +3500,7 @@ class AgentService:
                 "path": result["path"],
                 "priority": result["metadata"].get("priority"),
                 "due_date": result["metadata"].get("due_date"),
+                **tag_questions.tag_report(result["metadata"].get("tags") or [], []),
             },
             items=[result["path"]],
         )
@@ -3499,12 +3523,13 @@ class AgentService:
             )
         except CardWriteError as e:   # a habit card: a taken name, an invalid field
             return err(e.code, e.message)
-        self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
         return ok(
             {
                 "created": result["metadata"]["name"],
                 "path": result["path"],
                 "frequency": result["metadata"].get("frequency"),
+                **tag_questions.tag_report(result["metadata"].get("tags") or [], tag_asks),
             },
             items=[result["path"]],
         )
@@ -3520,6 +3545,7 @@ class AgentService:
             {
                 "created": result["metadata"]["name"],
                 "path": result["path"],
+                **tag_questions.tag_report(result["metadata"].get("tags") or [], []),
             },
             items=[result["path"]],
         )
@@ -3550,7 +3576,11 @@ class AgentService:
             result = book.update(card.name, changes, note=params.get("append_note"), today=self._card_today())
         except CardWriteError as e:
             return err(e.code, e.message)
-        self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
+        if "category" in params:
+            updated = book.find(result.get("name") or card.name)
+            result = {**result, **tag_questions.tag_report(
+                updated.tags if updated is not None else card.tags, tag_asks)}
         event_id = card.meta.get("google_event_id")
         if event_id and card.status in ("retired", "done") and changes.get("status") == "active":
             # archive_task cancelled it: the sync_to_calendar hook puts it back before syncing.
@@ -3606,10 +3636,10 @@ class AgentService:
 
         self.vault.write_file(path, meta, body)
 
-        return ok(
-            {"path": path, "name": meta.get("name", ""), "changes": history_lines},
-            items=[path],
-        )
+        data = {"path": path, "name": meta.get("name", ""), "changes": history_lines}
+        if "category" in params:
+            data.update(tag_questions.tag_report(meta.get("tags") or [], []))
+        return ok(data, items=[path])
 
     def _tool_update_habit(self, params: dict) -> dict:
         from src.services.resolver import resolve_item
@@ -3703,8 +3733,10 @@ class AgentService:
             links=params.get("links", []),
             source="conversation",
         )
-        self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
-        return ok({"saved": result["path"]}, items=[result["path"]])
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
+        written = (result.get("metadata") or {}).get("tags", tags)
+        return ok({"saved": result["path"], **tag_questions.tag_report(written, tag_asks)},
+                  items=[result["path"]])
 
     def _tool_attach_to_daily(self, params: dict) -> dict:
         import datetime as dt
@@ -4024,7 +4056,7 @@ class AgentService:
     def _tool_list_events(self, params: dict) -> dict:
         import datetime as dt
         from src.services.approval import still_running
-        from src.services.events_service import is_complete, tags_as_read
+        from src.services.events_service import card_tags, is_complete, own_tags
 
         date = params.get("date", dt.date.today().isoformat())
         if not self.events:
@@ -4041,7 +4073,8 @@ class AgentService:
                 "start_time": e.get("start_time"),
                 "end_time": e.get("end_time"),
                 "location": e.get("location"),
-                "tags": tags_as_read(e, self.cards),
+                "tags": own_tags(e),
+                "card_tags": card_tags(e, self.cards),
                 "complete": is_complete(e),
                 "logical_id": e.get("logical_id"),
                 "photo_count": len(e.get("photos", [])),
@@ -4071,7 +4104,8 @@ class AgentService:
                         "start_time": e.get("start_time"),
                         "end_time": None,
                         "location": e.get("location"),
-                        "tags": tags_as_read(e, self.cards),
+                        "tags": own_tags(e),
+                        "card_tags": card_tags(e, self.cards),
                         "complete": False,
                         "ongoing": True,
                         "logical_id": e.get("logical_id"),
@@ -4448,7 +4482,12 @@ class AgentService:
         # The tool's own tags win over a fast-lane field, through the owner's tag list.
         tag_asks: list = []
         if "tags" in params:
-            event_tags, tag_asks = self._sort_tags(params.get("tags") or [])
+            sent = params.get("tags") or []
+            if isinstance(sent, str):
+                sent = [sent]
+            # Its card's tags are read through the link, never copied (final review I2).
+            inherited = self._card_only_tags({"card": card_link}) if card_link else set()
+            event_tags, tag_asks = self._sort_tags([t for t in sent if self._tag_fold(t) not in inherited])
             if event_tags:
                 fields["tags"] = event_tags
             else:
@@ -4597,10 +4636,13 @@ class AgentService:
                 "end_time": frag_end,
             })
 
+        standing = tag_asks
         for row in rows:
-            self._ask_tags(tag_asks, {"kind": "event", "date": row["date"], "event_id": row["event_id"]})
+            standing = self._ask_tags(tag_asks, {"kind": "event", "date": row["date"], "event_id": row["event_id"]})
 
         result = dict(created[0])
+        if "tags" in params:
+            result.update(tag_questions.tag_report(fields.get("tags") or [], standing))
         result["event_id"] = result.pop("id")
         result["complete"] = complete
         # The interval as it was actually stored, so the reply quotes the
@@ -4856,8 +4898,15 @@ class AgentService:
         if "tags" in params:
             stored_now = next(
                 (e for e in self.events.get_events(current_date) if e["id"] == event_id), {})
-            updates["tags"], tag_asks = self._sort_tags(params.get("tags") or [],
-                                                        keep=stored_now.get("tags") or ())
+            sent = params.get("tags") or []
+            if isinstance(sent, str):
+                sent = [sent]
+            # A tag the block has only through its card stays the card's (final review I2):
+            # list_events shows it apart, and storing it would copy it onto the block.
+            inherited = self._card_only_tags(
+                {**stored_now, "card": updates.get("card", stored_now.get("card"))})
+            sent = [t for t in sent if self._tag_fold(t) not in inherited]
+            updates["tags"], tag_asks = self._sort_tags(sent, keep=stored_now.get("tags") or ())
 
         # Every field the user names in an edit is a field they have now
         # claimed: without pinning, the next merge puts the source's value
@@ -4882,7 +4931,9 @@ class AgentService:
             return err(ErrorCode.PATH_NOT_FOUND, result["error"], details={"event_id": event_id})
 
         stored_date = result.get("date", current_date)
-        self._ask_tags(tag_asks, {"kind": "event", "date": stored_date, "event_id": event_id})
+        tag_asks = self._ask_tags(tag_asks, {"kind": "event", "date": stored_date, "event_id": event_id})
+        if "tags" in updates:
+            result.update(tag_questions.tag_report(updates["tags"], tag_asks))
         fragments = [] if result.get("moved_from") else self._update_fragments(
             stored_date, event_id, result.get("event") or {}, updates, user_set_fields,
             params.get("revert_fields"), defer_sync=bool(fast.get("defer_calendar_sync")))

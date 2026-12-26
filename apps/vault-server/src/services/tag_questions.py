@@ -217,16 +217,22 @@ def sort_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None
     return write, asks
 
 
-def ask(asks: Iterable[Ask], *, tag_list, item_ref: dict) -> None:
-    """Record each question against `item_ref` in the open turn. Outside a turn, nothing."""
+def ask(asks: Iterable[Ask], *, tag_list, item_ref: dict) -> list[Ask]:
+    """Record each question against `item_ref` in the open turn. Outside a turn, nothing.
+
+    Returns the asks still standing: all of them, less any tag the owner dismissed today,
+    which is neither asked nor, for a proposal, written (`tag_report`)."""
+    asks = list(asks)
     turn = _turn.get()
     if turn is None:
-        return
+        return asks
+    standing: list[Ask] = []
     for kind, tag in asks:
         key = tag.casefold()
         try:
             if turn.store is not None and turn.store.dismissed_today(tag):
                 continue
+            standing.append((kind, tag))
             with turn.lock:
                 record = turn.by_tag.get(key)
                 if record is None:
@@ -245,6 +251,17 @@ def ask(asks: Iterable[Ask], *, tag_list, item_ref: dict) -> None:
         except Exception:
             # A question is never worth failing the write it is about.
             logger.warning("Could not record a question about tag %r", tag, exc_info=True)
+    return standing
+
+
+def tag_report(written: Iterable[str], asks: Iterable[Ask]) -> dict:
+    """What a tagging tool's result says about tags (final review I1): `tags_written`, what
+    the item now has, and `tags_proposed`, Mazkir's tags that were not written and that the
+    owner is asked about. `asks` is what `ask` returned, so a dismissed tag is in neither."""
+    return {
+        "tags_written": list(written),
+        "tags_proposed": [tag for kind, tag in asks if kind == "propose"],
+    }
 
 
 def apply_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None, item_ref: dict) -> list[str]:

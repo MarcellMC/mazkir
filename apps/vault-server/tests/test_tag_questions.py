@@ -516,3 +516,121 @@ def test_message_route_returns_tag_questions():
     assert _on_reply(response="x", route="agent", receipt=None,
                      result=AgentResponse(response="x", tag_questions=q))["tag_questions"] == q
     assert _on_reply(response="x", route="fast", receipt=None)["tag_questions"] == []
+
+
+# -- results say what was written (final review I1) ----------------------------
+#
+# A proposal is not written, and the agent cannot tell which of its tags are listed. So every
+# tagging tool's result names `tags_written` (what the item now has) and `tags_proposed` (not
+# written; the owner is asked), and the reply claims only the first.
+
+def test_save_knowledge_result_says_written_and_proposed(tmp_path, tag_list, store):
+    agent = make_agent(tmp_path, tag_list=tag_list, store=store)
+    result, _ = run(agent, "note about #violin", "save_knowledge",
+                    {"name": "Scales", "content": "c", "tags": ["violin", "cooking", "Music"]})
+    assert result["data"]["tags_written"] == ["violin", "music"]
+    assert result["data"]["tags_proposed"] == ["cooking"]
+
+    # A proposal the owner dismissed today is neither written nor asked: not reported either.
+    store.dismiss("baking")
+    result, questions = run(agent, "another", "save_knowledge",
+                            {"name": "Bread", "content": "b", "tags": ["baking", "piano"]})
+    assert result["data"]["tags_written"] == ["piano"]
+    assert result["data"]["tags_proposed"] == [] and questions == []
+
+    # No list: everything is written as given, nothing proposed.
+    bare = make_agent(tmp_path, tag_list=None, store=store)
+    result, _ = run(bare, "save it", "save_knowledge", {"name": "Y", "content": "y", "tags": ["anything"]})
+    assert result["data"]["tags_written"] == ["anything"] and result["data"]["tags_proposed"] == []
+
+
+def test_event_results_say_written_and_proposed(tmp_path, tag_list, store):
+    from src.services.events_service import EventsService
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tag_list, store=store, events=events)
+    result, _ = run(agent, "worked on mazkir #development", "create_event", {
+        "name": "Mazkir", "date": "2026-12-20",
+        "start_time": "2026-12-20T10:00", "end_time": "2026-12-20T11:00",
+        "tags": ["Development", "cooking"],
+    })
+    assert result["data"]["tags_written"] == ["dev"]
+    assert result["data"]["tags_proposed"] == ["cooking"]
+    event_id = result["data"]["event_id"]
+
+    result, _ = run(agent, "that was #violin too", "update_event", {
+        "event_id": event_id, "date": "2026-12-20", "tags": ["dev", "violin", "baking"],
+    })
+    assert result["data"]["tags_written"] == ["dev", "violin"]
+    assert result["data"]["tags_proposed"] == ["baking"]
+
+    # An event call with no tags says nothing about tags.
+    result, _ = run(agent, "rename it", "update_event", {"event_id": event_id, "date": "2026-12-20",
+                                                         "name": "Mazkir work"})
+    assert "tags_written" not in result["data"] and "tags_proposed" not in result["data"]
+
+
+def test_card_results_say_written_and_proposed(tmp_path, vault_path, store):
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.vault_service import VaultService
+    write_list(vault_path)
+    vault = VaultService(vault_path, TZ)
+    index = CardIndex(vault.vault_path)
+    agent = make_agent(tmp_path, tag_list=TagList(vault_path), store=store, vault=vault,
+                       cards=index, card_store=CardStore(vault, index))
+
+    result, _ = run(agent, "band practice is #jazz", "create_card", {
+        "category": "activity", "name": "Band practice", "fields": {"tags": ["Music", "jazz", "fun"]},
+    })
+    assert result["data"]["tags_written"] == ["music", "jazz"]
+    assert result["data"]["tags_proposed"] == ["fun"]
+
+    result, _ = run(agent, "it's piano really", "update_card", {
+        "name": "Band practice", "fields": {"tags": ["keys", "rock"]},
+    })
+    assert result["data"]["tags_written"] == ["piano"]
+    assert result["data"]["tags_proposed"] == ["rock"]
+
+    result, _ = run(agent, "note it", "update_card", {"name": "Band practice", "body": "Tuesdays."})
+    assert "tags_written" not in result["data"]
+
+
+def test_task_habit_goal_results_say_written_and_proposed(tmp_path, vault_path, store):
+    from src.services.cards.habitbook import HabitBook
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.cards.taskbook import TaskBook
+    from src.services.vault_service import VaultService
+    write_list(vault_path)
+    tags = TagList(vault_path)
+    vault = VaultService(vault_path, TZ)
+    vault.attach_tag_list(tags)
+    index = CardIndex(vault.vault_path)
+    vault.attach_task_book(TaskBook(vault, index, CardStore(vault, index), TZ))
+    vault.attach_habit_book(HabitBook(vault, index, CardStore(vault, index)))
+    agent = make_agent(tmp_path, tag_list=tags, store=store, vault=vault)
+
+    result, _ = run(agent, "buy flour", "create_task", {"name": "Buy flour", "category": "groceries"})
+    assert result["data"]["tags_written"] == ["task"]
+    assert result["data"]["tags_proposed"] == ["groceries"]
+
+    result, _ = run(agent, "it's a #health thing", "update_task", {"name": "Buy flour", "category": "health"})
+    assert result["data"]["tags_written"] == ["task", "health"]
+    assert result["data"]["tags_proposed"] == []
+    result, _ = run(agent, "file it", "update_task", {"name": "Buy flour", "category": "chores"})
+    assert result["data"]["tags_written"] == ["task", "health"]
+    assert result["data"]["tags_proposed"] == ["chores"]
+
+    result, _ = run(agent, "track stretching", "create_habit", {"name": "Stretching", "category": "wellness"})
+    assert result["data"]["tags_written"] == ["habit"]
+    assert result["data"]["tags_proposed"] == ["wellness"]
+
+    result, _ = run(agent, "goal: run a marathon", "create_goal", {"name": "Run a marathon"})
+    assert result["data"]["tags_written"] == frontmatter.load(
+        vault_path / result["data"]["path"]).metadata["tags"]
+    assert result["data"]["tags_proposed"] == []
+
+
+def test_static_prefix_says_claim_only_tags_written(tmp_path, tag_list):
+    prefix = make_agent(tmp_path, tag_list=tag_list)._build_static_prefix()
+    assert "tags_written" in prefix and "tags_proposed" in prefix

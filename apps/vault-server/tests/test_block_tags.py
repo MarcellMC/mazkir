@@ -242,7 +242,9 @@ def test_tags_as_read_inherit_card_tags_without_copying(tmp_path, cards):
     assert tags_as_read({"id": made["id"], "card": "[[Nobody]]"}, cards) == []
 
 
-def test_list_events_and_day_view_expose_tags_as_read(tmp_path, cards):
+def test_list_events_and_day_view_keep_own_and_card_tags_apart(tmp_path, cards):
+    """Final review I2: a block's own tags and its card's are two fields, so a list read back
+    into update_event can never copy the card's tags onto the block."""
     from unittest.mock import MagicMock
 
     from src.api.routes.daily import _build_blocks_and_coverage
@@ -250,16 +252,155 @@ def test_list_events_and_day_view_expose_tags_as_read(tmp_path, cards):
 
     events = EventsService(tmp_path / "events")
     events.create_event("2026-09-28", "Rehearsal", "2026-09-28T20:00:00", "2026-09-28T21:00:00",
-                        fields={"card": "[[Band practice]]", "tags": ["green"]})
+                        fields={"card": "[[Band practice]]", "tags": ["green", "Music"]})
     agent = AgentService(claude=MagicMock(), vault=MagicMock(), memory=MagicMock(), media_path=tmp_path / "m",
                          events=events, cards=cards, card_store=MagicMock())
     agent._reconciled_events = lambda date: (events.get_events(date), False)
     [row] = agent._tool_list_events({"date": "2026-09-28"})["data"]["events"]
-    assert row["tags"] == ["green", "music", "dev"] and "activity" not in row
+    assert row["tags"] == ["green", "Music"]          # its own, as stored
+    assert row["card_tags"] == ["dev"]                 # the card's, less what it already has
+    assert "activity" not in row
 
     blocks, _gaps, _cov = _build_blocks_and_coverage(events.get_events("2026-09-28"), "2026-09-28", 1440,
                                                      cards=cards)
-    assert blocks[0].tags == ["green", "music", "dev"]
+    assert blocks[0].tags == ["green", "Music"] and blocks[0].card_tags == ["dev"]
+
+
+def _round_trip_agent(tmp_path, tag_list, cards):
+    from unittest.mock import MagicMock
+
+    from src.services.agent_service import AgentService
+
+    events = EventsService(tmp_path / "events")
+    store = TagQuestionStore(tmp_path / "data" / "tag_questions.json", "Asia/Jerusalem")
+    agent = AgentService(claude=MagicMock(), vault=MagicMock(), memory=MagicMock(), media_path=tmp_path / "m",
+                         events=events, cards=cards, card_store=MagicMock(), tag_list=tag_list,
+                         tag_question_store=store)
+    agent._reconciled_events = lambda date: (events.get_events(date), False)
+    return agent, events, store
+
+
+def test_list_then_update_never_copies_card_tags(tmp_path, tag_list, cards):
+    from src.services.tag_questions import collecting
+
+    agent, events, store = _round_trip_agent(tmp_path, tag_list, cards)
+    made = events.create_event("2026-09-28", "Rehearsal", "2026-09-28T20:00:00", "2026-09-28T21:00:00",
+                               fields={"card": "[[Band practice]]", "tags": ["green"]})
+
+    def stored():
+        return next(e for e in events.get_events("2026-09-28") if e["id"] == made["id"])
+
+    # Sending back everything it was shown leaves the block's stored tags as they were.
+    [row] = agent._tool_list_events({"date": "2026-09-28"})["data"]["events"]
+    with collecting(store) as questions:
+        result = agent.run_tool("update_event", {
+            "event_id": made["id"], "date": "2026-09-28", "tags": row["tags"] + row["card_tags"],
+            "_confidence": 0.99}, source="test", message="same tags")
+    assert result["ok"], result
+    assert stored()["tags"] == ["green"]
+    assert questions == []                             # `music` is the card's: nothing to ask
+
+    # Adding one tag the same way: the block gains only that tag.
+    with collecting(store) as questions:
+        result = agent.run_tool("update_event", {
+            "event_id": made["id"], "date": "2026-09-28",
+            "tags": ["green", "music", "dev", "explore"], "_confidence": 0.99}, source="test",
+            message="add #explore")
+    assert stored()["tags"] == ["green", "explore"]
+    assert result["data"]["tags_written"] == ["green", "explore"]
+    assert questions == []
+    # The card's `dev` is a matrix key, and it never makes this block the same activity.
+    assert not same_activity("Coding", ["dev"], stored(), activity_keys=tag_list.activity_keys())
+
+
+def test_update_event_keeps_a_tag_the_block_and_its_card_share(tmp_path, tag_list, cards):
+    agent, events, _store = _round_trip_agent(tmp_path, tag_list, cards)
+    made = events.create_event("2026-09-28", "Rehearsal", "2026-09-28T20:00:00", "2026-09-28T21:00:00",
+                               fields={"card": "[[Band practice]]", "tags": ["music"]})
+    result = agent.run_tool("update_event", {"event_id": made["id"], "date": "2026-09-28",
+                                             "tags": ["music", "dev", "green"], "_confidence": 0.99},
+                            source="test", message="add green")
+    assert result["ok"], result
+    [row] = events.get_events("2026-09-28")
+    assert row["tags"] == ["music", "green"]           # its own `music` stays; the card's `dev` does not
+
+
+def test_update_event_drops_the_tags_of_a_card_linked_in_the_same_call(tmp_path, tag_list, cards):
+    agent, events, _store = _round_trip_agent(tmp_path, tag_list, cards)
+    made = events.create_event("2026-09-28", "Rehearsal", "2026-09-28T20:00:00", "2026-09-28T21:00:00")
+    result = agent.run_tool("update_event", {"event_id": made["id"], "date": "2026-09-28",
+                                             "card": "Band practice", "tags": ["dev", "green"],
+                                             "_confidence": 0.99}, source="test", message="link it")
+    assert result["ok"], result
+    [row] = events.get_events("2026-09-28")
+    assert row["card"] == "[[Band practice]]" and row["tags"] == ["green"]
+
+
+def test_create_event_never_copies_its_cards_tags(tmp_path, tag_list, cards):
+    agent, events, store = _round_trip_agent(tmp_path, tag_list, cards)
+    from src.services.tag_questions import collecting
+    with collecting(store) as questions:
+        result = agent.run_tool("create_event", {
+            "name": "Rehearsal", "date": "2026-09-28", "card": "Band practice",
+            "start_time": "2026-09-28T20:00:00", "end_time": "2026-09-28T21:00:00",
+            "tags": ["music", "dev", "green"], "_confidence": 0.99}, source="test", message="rehearsal")
+    assert result["ok"], result
+    [row] = events.get_events("2026-09-28")
+    assert row["tags"] == ["green"] and result["data"]["tags_written"] == ["green"]
+    assert questions == []
+
+
+# -- the /day label comes from tags (final review I3) ---------------------------------
+
+def test_day_view_facet_is_the_first_matrix_activity_tag(tmp_path, tag_list, cards):
+    from src.api.routes.daily import _build_blocks_and_coverage
+
+    keys = tag_list.activity_keys()
+    events = [
+        {"id": "a", "name": "Film", "start_time": "2026-09-28T08:00:00", "end_time": "2026-09-28T09:00:00",
+         "source": "manual", "tags": ["green", "Explore"]},                          # a matrix key, not first
+        {"id": "b", "name": "Rehearsal", "start_time": "2026-09-28T09:00:00", "end_time": "2026-09-28T10:00:00",
+         "source": "manual", "tags": ["green"], "card": "[[Band practice]]"},        # the card's `dev`
+        {"id": "c", "name": "Walk", "start_time": "2026-09-28T10:00:00", "end_time": "2026-09-28T11:00:00",
+         "source": "manual", "tags": ["green", "idea"]},                             # no key: the first tag
+        {"id": "d", "name": "Run", "start_time": "2026-09-28T11:00:00", "end_time": "2026-09-28T12:00:00",
+         "source": "manual", "activity": "running"},                                 # not migrated yet
+        {"id": "e", "name": "Nap", "start_time": "2026-09-28T12:00:00", "end_time": "2026-09-28T13:00:00",
+         "source": "manual"},
+    ]
+    blocks, _gaps, _cov = _build_blocks_and_coverage(events, "2026-09-28", 1440, cards=cards,
+                                                     activity_keys=keys)
+    assert [b.facet for b in blocks] == ["Explore", "dev", "green", "running", None]
+
+    # No matrix: the first tag as read.
+    blocks, _gaps, _cov = _build_blocks_and_coverage(events, "2026-09-28", 1440, cards=cards)
+    assert [b.facet for b in blocks] == ["green", "green", "green", "running", None]
+
+
+def test_day_route_sends_the_facet(tmp_path, tag_list, cards):
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+
+    from src.main import app
+
+    async def _events(target_date):
+        return {"date": target_date.isoformat(), "summary": {}, "events": [{
+            "id": "evt_1", "name": "Rehearsal", "start_time": "2026-09-28T09:00:00",
+            "end_time": "2026-09-28T10:00:00", "source": "manual", "type": "manual",
+            "tags": ["green"], "card": "[[Band practice]]"}]}
+
+    vault = MagicMock()
+    vault.read_daily_note.return_value = {"content": "", "path": "10-daily/x.md"}
+    vault.list_active_habits.return_value = []
+    vault.read_token_ledger.return_value = {"metadata": {}}
+    with patch("src.main.get_vault", return_value=vault), \
+            patch("src.main.get_cards", return_value=cards), \
+            patch("src.main.get_tags", return_value=tag_list), \
+            patch("src.api.routes.events.get_events_preview", side_effect=_events):
+        body = TestClient(app).get("/daily", params={"date": "2026-09-28"}).json()
+    [b] = body["blocks"]
+    assert (b["tags"], b["card_tags"], b["facet"]) == (["green"], ["music", "dev"], "dev")
 
 
 # -- the tools lose `activity` ----------------------------------------------------

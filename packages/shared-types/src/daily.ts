@@ -20,7 +20,11 @@ export interface DailyBlock {
   type: string;
   completed: boolean;
   activity: string | null;   // retired (tags spec §6): a legacy value until the tags cleanup
-  tags?: string[];            // the block's tags as read: its own plus its card's
+  tags?: string[];            // the block's own tags
+  card_tags?: string[];       // tags it inherits from its card, never stored on it
+  /** Its /day label, chosen by the server: of its tags as read (own, then the card's), the
+   *  first time-matrix activity, else the first; else the retired `activity`. */
+  facet?: string | null;
   category: string | null;   // populated by Ship 6
   /** Resolved server-side (spec §2.1): derived from the source for anything
    *  a human action created, stored only for calendar and timeline blocks the

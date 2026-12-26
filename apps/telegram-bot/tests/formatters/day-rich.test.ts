@@ -279,6 +279,32 @@ describe("buildDayRich", () => {
     expect(out).not.toContain("×");
   });
 
+  // Final review I3: blocks lost `activity` to tags, so the label is the server's `facet`
+  // (the first time-matrix activity among the block's tags, else its first tag).
+  it("labels a block with its facet when it has tags and no activity", () => {
+    const out = html({
+      ...base,
+      blocks: [s5block({ state: "approved", tags: ["green"], card_tags: ["dev"], facet: "dev" })],
+    });
+    expect(out).toContain("<td>dev</td>");
+    expect(out).not.toContain("green");
+    // A block you made carries it beside its title, as the activity was.
+    const mine = html({
+      ...base,
+      blocks: [s5block({ source: "manual", state: "approved", tags: ["dev"], facet: "dev" })],
+    });
+    expect(mine).toContain("<sub>dev</sub>");
+  });
+
+  it("prefers the facet over a retired activity, and keeps the category", () => {
+    const out = html({
+      ...base,
+      blocks: [s5block({ state: "approved", activity: "meetings", category: "work", facet: "explore" })],
+    });
+    expect(out).toContain("explore × work");
+    expect(out).not.toContain("meetings");
+  });
+
   it("renders todos as native task list items", () => {
     const out = html({
       ...base,

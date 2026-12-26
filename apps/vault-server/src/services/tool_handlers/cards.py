@@ -114,10 +114,13 @@ def create_card(store: CardStore, params: dict, today: dt.date, places_path: Pat
         )
     except CardWriteError as e:
         return err(e.code, e.message)
-    tag_questions.ask(asks, tag_list=tag_list, item_ref={"kind": "file", "path": card.path})
+    asks = tag_questions.ask(asks, tag_list=tag_list, item_ref={"kind": "file", "path": card.path})
     if card.category == "place" and places_path is not None:
         _give_place_an_entry(card, places_path)
-    return ok({"name": card.name, "path": card.path}, items=[card.path])
+    data = {"name": card.name, "path": card.path}
+    if "tags" in fields:
+        data.update(tag_questions.tag_report(card.tags, asks))
+    return ok(data, items=[card.path])
 
 
 def _give_place_an_entry(card: Any, places_path: Path) -> None:
@@ -160,8 +163,11 @@ def update_card(store: CardStore, params: dict, today: dt.date,
             changed.append("name")
     except CardWriteError as e:
         return err(e.code, e.message)
-    tag_questions.ask(asks, tag_list=tag_list, item_ref={"kind": "file", "path": card.path})
-    return ok({"name": card.name, "path": card.path, "changed": changed}, items=[card.path])
+    asks = tag_questions.ask(asks, tag_list=tag_list, item_ref={"kind": "file", "path": card.path})
+    data = {"name": card.name, "path": card.path, "changed": changed}
+    if "tags" in fields:
+        data.update(tag_questions.tag_report(card.tags, asks))
+    return ok(data, items=[card.path])
 
 
 def delete_card(store: CardStore, params: dict) -> dict:

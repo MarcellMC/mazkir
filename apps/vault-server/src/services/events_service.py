@@ -104,6 +104,35 @@ def tags_as_read(event: dict[str, Any], cards) -> list[str]:
     return out
 
 
+def own_tags(event: dict[str, Any]) -> list[str]:
+    """The tags stored on the block itself, `#` stripped, each once, in order."""
+    return tags_as_read(event, None)
+
+
+def card_tags(event: dict[str, Any], cards) -> list[str]:
+    """The tags a block inherits from its card and does not carry itself.
+
+    Shown apart from its own (final review I2): a reader that writes a block's tags back
+    (update_event) must never store these on it, or the block stops following its card and
+    a card's matrix key starts making it "the same activity" (tags spec §6, §10 call 4)."""
+    mine = {t.casefold() for t in own_tags(event)}
+    return [t for t in tags_as_read(event, cards) if t.casefold() not in mine]
+
+
+def block_facet(event: dict[str, Any], cards, activity_keys=frozenset()) -> str | None:
+    """The one word /day labels a block with: of its tags as read, the first that is a time
+    matrix activity, else the first; a block the tags cleanup has not reached yet keeps its
+    retired `activity` value. None when it has none of these."""
+    tags = tags_as_read(event, cards)
+    keys = {str(k).casefold() for k in activity_keys or ()}
+    for tag in tags:
+        if tag.casefold() in keys:
+            return tag
+    if tags:
+        return tags[0]
+    return event.get("activity") or None
+
+
 def apply_user_set(event: dict[str, Any]) -> None:
     """Re-apply the user's pinned fields over freshly merged values.
 
