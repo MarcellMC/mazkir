@@ -3040,12 +3040,28 @@ class AgentService:
         listed = self.tag_list.normalize(clean) if self._tags_listed() and clean else None
         return (listed or clean).casefold()
 
-    def _card_only_tags(self, event: dict) -> set[str]:
-        """The tags `event` inherits from its card and does not carry itself, folded."""
+    def _drop_card_only_tags(self, sent: list, event: dict) -> list:
+        """`sent` less the tags `event` has only through its card (final review I2), unless
+        the owner typed the tag (ruling R10): then it is the block's own, card or not."""
         from src.services.events_service import card_tags
         if self.cards is None or not event.get("card"):
-            return set()
-        return {self._tag_fold(t) for t in card_tags(event, self.cards)}
+            return sent
+        inherited = {self._tag_fold(t) for t in card_tags(event, self.cards)}
+        if not inherited:
+            return sent
+        return [t for t in sent if self._tag_fold(t) not in inherited or self._owner_typed(t)]
+
+    def _owner_typed(self, tag: Any) -> bool:
+        """Whether the owner's message names `tag` (as a hashtag or a whole word, any case);
+        with no tag list, the same comparison on the tag as given."""
+        message = tag_questions.current_message()
+        clean = str(tag or "").strip().lstrip("#").strip()
+        if not message or not clean:
+            return False
+        if self.tag_list is not None:
+            return self.tag_list.owner_typed(clean, message)
+        from src.services.cards.index import _alias_pattern
+        return bool(_alias_pattern(clean).search(message))
 
     def _tags_listed(self) -> bool:
         return self.tag_list is not None and self.tag_list.active()
@@ -4486,8 +4502,8 @@ class AgentService:
             if isinstance(sent, str):
                 sent = [sent]
             # Its card's tags are read through the link, never copied (final review I2).
-            inherited = self._card_only_tags({"card": card_link}) if card_link else set()
-            event_tags, tag_asks = self._sort_tags([t for t in sent if self._tag_fold(t) not in inherited])
+            sent = self._drop_card_only_tags(sent, {"card": card_link})
+            event_tags, tag_asks = self._sort_tags(sent)
             if event_tags:
                 fields["tags"] = event_tags
             else:
@@ -4903,9 +4919,8 @@ class AgentService:
                 sent = [sent]
             # A tag the block has only through its card stays the card's (final review I2):
             # list_events shows it apart, and storing it would copy it onto the block.
-            inherited = self._card_only_tags(
-                {**stored_now, "card": updates.get("card", stored_now.get("card"))})
-            sent = [t for t in sent if self._tag_fold(t) not in inherited]
+            sent = self._drop_card_only_tags(
+                sent, {**stored_now, "card": updates.get("card", stored_now.get("card"))})
             updates["tags"], tag_asks = self._sort_tags(sent, keep=stored_now.get("tags") or ())
 
         # Every field the user names in an edit is a field they have now

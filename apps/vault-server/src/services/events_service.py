@@ -119,17 +119,23 @@ def card_tags(event: dict[str, Any], cards) -> list[str]:
     return [t for t in tags_as_read(event, cards) if t.casefold() not in mine]
 
 
+# Tags that say nothing about the activity: the owner's reserved `#green` and the system tags.
+_NOT_A_FACET = frozenset({"green", "habit", "task", "daily", "goal", "moc"})
+
+
 def block_facet(event: dict[str, Any], cards, activity_keys=frozenset()) -> str | None:
     """The one word /day labels a block with: of its tags as read, the first that is a time
-    matrix activity, else the first; a block the tags cleanup has not reached yet keeps its
-    retired `activity` value. None when it has none of these."""
+    matrix activity, else the first that says something about the activity (not `green`, not
+    a system tag); a block the tags cleanup has not reached yet keeps its retired `activity`
+    value. None when it has none of these."""
     tags = tags_as_read(event, cards)
     keys = {str(k).casefold() for k in activity_keys or ()}
     for tag in tags:
         if tag.casefold() in keys:
             return tag
-    if tags:
-        return tags[0]
+    for tag in tags:
+        if tag.casefold() not in _NOT_A_FACET:
+            return tag
     return event.get("activity") or None
 
 

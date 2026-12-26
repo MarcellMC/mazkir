@@ -350,6 +350,64 @@ def test_create_event_never_copies_its_cards_tags(tmp_path, tag_list, cards):
     assert questions == []
 
 
+def test_a_tag_the_owner_typed_survives_the_card_filter(tmp_path, tag_list, cards):
+    """Ruling R10: the card filter is for tags Mazkir sends back, not for the owner's words.
+    'Band practice 20-21 #music', where the card carries music, stores music on the block."""
+    from src.services.tag_questions import collecting
+
+    agent, events, store = _round_trip_agent(tmp_path, tag_list, cards)
+    with collecting(store):
+        result = agent.run_tool("create_event", {
+            "name": "Band practice", "date": "2026-09-28", "card": "Band practice",
+            "start_time": "2026-09-28T20:00:00", "end_time": "2026-09-28T21:00:00",
+            "tags": ["music"], "_confidence": 0.99}, source="test", message="Band practice 20–21 #music")
+    assert result["ok"], result
+    made = result["data"]["event_id"]
+    [row] = events.get_events("2026-09-28")
+    assert row["tags"] == ["music"] and result["data"]["tags_written"] == ["music"]
+
+    # An update: the owner's #dev stays, though the card has it; the card's music sent back
+    # alongside it is already the block's own, so it stays too.
+    result = agent.run_tool("update_event", {"event_id": made, "date": "2026-09-28",
+                                             "tags": ["music", "DEV"], "_confidence": 0.99},
+                            source="test", message="that was #dev as well")
+    assert result["ok"], result
+    [row] = events.get_events("2026-09-28")
+    assert row["tags"] == ["music", "dev"] and result["data"]["tags_written"] == ["music", "dev"]
+
+
+def test_owner_typed_card_tag_survives_with_no_list(tmp_path, cards):
+    agent, events, _store = _round_trip_agent(tmp_path, None, cards)
+    result = agent.run_tool("create_event", {
+        "name": "Rehearsal", "date": "2026-09-28", "card": "Band practice",
+        "start_time": "2026-09-28T20:00:00", "end_time": "2026-09-28T21:00:00",
+        "tags": ["music", "dev"], "_confidence": 0.99}, source="test", message="rehearsal, #Music")
+    assert result["ok"], result
+    [row] = events.get_events("2026-09-28")
+    assert row["tags"] == ["music"]                     # typed; the card's `dev` is not copied
+
+    result = agent.run_tool("update_event", {"event_id": row["id"], "date": "2026-09-28",
+                                             "tags": ["music", "dev"], "_confidence": 0.99},
+                            source="test", message="it was dev work too")
+    [row] = events.get_events("2026-09-28")
+    assert row["tags"] == ["music", "dev"]
+
+
+def test_day_view_facet_skips_green_and_system_tags(tmp_path, tag_list):
+    from src.api.routes.daily import _build_blocks_and_coverage
+
+    def ev(id, start, **kw):
+        return {"id": id, "name": id, "start_time": f"2026-09-28T{start}:00:00",
+                "end_time": f"2026-09-28T{start}:30:00", "source": "manual", **kw}
+
+    events = [ev("a", "08", tags=["green", "Habit", "idea"]),
+              ev("b", "09", tags=["green", "task", "daily", "goal", "moc"]),
+              ev("c", "10", tags=["#green"], activity="running")]
+    blocks, _gaps, _cov = _build_blocks_and_coverage(events, "2026-09-28", 1440,
+                                                     activity_keys=tag_list.activity_keys())
+    assert [b.facet for b in blocks] == ["idea", None, "running"]
+
+
 # -- the /day label comes from tags (final review I3) ---------------------------------
 
 def test_day_view_facet_is_the_first_matrix_activity_tag(tmp_path, tag_list, cards):
@@ -362,7 +420,7 @@ def test_day_view_facet_is_the_first_matrix_activity_tag(tmp_path, tag_list, car
         {"id": "b", "name": "Rehearsal", "start_time": "2026-09-28T09:00:00", "end_time": "2026-09-28T10:00:00",
          "source": "manual", "tags": ["green"], "card": "[[Band practice]]"},        # the card's `dev`
         {"id": "c", "name": "Walk", "start_time": "2026-09-28T10:00:00", "end_time": "2026-09-28T11:00:00",
-         "source": "manual", "tags": ["green", "idea"]},                             # no key: the first tag
+         "source": "manual", "tags": ["green", "idea"]},                             # no key: the first, less green
         {"id": "d", "name": "Run", "start_time": "2026-09-28T11:00:00", "end_time": "2026-09-28T12:00:00",
          "source": "manual", "activity": "running"},                                 # not migrated yet
         {"id": "e", "name": "Nap", "start_time": "2026-09-28T12:00:00", "end_time": "2026-09-28T13:00:00",
@@ -370,11 +428,11 @@ def test_day_view_facet_is_the_first_matrix_activity_tag(tmp_path, tag_list, car
     ]
     blocks, _gaps, _cov = _build_blocks_and_coverage(events, "2026-09-28", 1440, cards=cards,
                                                      activity_keys=keys)
-    assert [b.facet for b in blocks] == ["Explore", "dev", "green", "running", None]
+    assert [b.facet for b in blocks] == ["Explore", "dev", "idea", "running", None]
 
-    # No matrix: the first tag as read.
+    # No matrix: the first tag as read that is not green.
     blocks, _gaps, _cov = _build_blocks_and_coverage(events, "2026-09-28", 1440, cards=cards)
-    assert [b.facet for b in blocks] == ["green", "green", "green", "running", None]
+    assert [b.facet for b in blocks] == ["Explore", "music", "idea", "running", None]
 
 
 def test_day_route_sends_the_facet(tmp_path, tag_list, cards):
