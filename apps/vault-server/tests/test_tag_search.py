@@ -214,3 +214,16 @@ def test_the_tool_is_registered_safe_and_parallel(tmp_path):
 def test_a_note_with_broken_frontmatter_is_read_as_prose(world):
     put(world[0], "60-knowledge/books/Broken.md", "---\ntags: [a\nname: x: y\n---\nbody #idea\n")
     assert [n["path"] for n in run(world, "idea")["data"]["groups"]["notes"]] == ["60-knowledge/books/Broken.md"]
+
+
+def test_templates_and_system_folders_are_not_searched_but_mocs_are(world):
+    root = world[0]
+    put(root, "00-system/templates/_task_.md", "---\ntype: template\ntags: [task]\n---\n- [ ] #idea review tabs\n")
+    put(root, "00-system/skills/time.md", "---\nname: time\n---\n#idea is reserved\n")
+    put(root, "00-system/mocs/Ideas MOC.md", "---\ntype: moc\n---\n- [ ] real board line #idea\n")
+    put(root, ".obsidian/x.md", "#idea")
+    task = run(world, "task")["data"]["groups"]
+    assert task["notes"] == []
+    idea = run(world, "idea")["data"]["groups"]
+    assert [t["text"] for t in idea["todos"]] == ["real board line #idea"]
+    assert idea["notes"] == []

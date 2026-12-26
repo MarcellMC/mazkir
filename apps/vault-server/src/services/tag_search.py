@@ -13,7 +13,7 @@ canonical form is the query or starts with `<query>/`. Inline tags are read with
 lane's hashtag rule (`typed_hashtags`, as typed), never `extract_hashtags`, whose derived prefix
 ("#dev-session" also yields "dev") is for routing and would find the wrong things here.
 Fenced and inline code, URLs, wikilinks and HTML entities are not read for tags, and
-`00-system/conversations/` is never scanned.
+the system folders in `SKIPPED_DIRS` (conversation logs, templates, skills, scripts, media) are never scanned.
 
 Pure reads. With no tag list the tag is taken as given; with one, an unknown tag searches for
 nothing and answers with the closest listed tags.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,13 @@ logger = logging.getLogger(__name__)
 KINDS = ("notes", "cards", "blocks", "todos")
 CAP = 20
 
-CONVERSATIONS_DIR = "00-system/conversations"
+# Folders under the vault that are never searched: conversation logs, and the system's own
+# templates, skill docs, scripts and media, whose placeholder tags and checkboxes are not the
+# owner's. Everything else under 00-system (mocs/, preferences/) stays searchable.
+SKIPPED_DIRS = (
+    "00-system/conversations", "00-system/templates", "00-system/skills",
+    "00-system/claude-skills", "00-system/scripts", "00-system/media",
+)
 DAILY_DIR = "10-daily"
 _DONE_STATUSES = frozenset({"done", "completed", "archived", "retired", "cancelled", "canceled"})
 _DATE_STEM = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -109,16 +116,19 @@ def _is_done_status(meta: dict) -> bool:
 
 
 def _vault_notes(vault_path: Path, skip: set[str]):
-    """Every note's relative path, in a stable order, without conversation logs or hidden folders."""
-    for path in sorted(vault_path.rglob("*.md")):
-        rel = path.relative_to(vault_path)
-        parts = rel.parts
-        if any(p.startswith(".") for p in parts):
-            continue
-        posix = rel.as_posix()
-        if posix.startswith(CONVERSATIONS_DIR + "/") or posix in skip:
-            continue
-        yield path, posix
+    """Every note's path and relative path, in a stable order, pruning hidden and skipped folders."""
+    for folder, dirs, files in os.walk(vault_path):
+        rel_dir = Path(folder).relative_to(vault_path).as_posix()
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith(".") and (d if rel_dir == "." else f"{rel_dir}/{d}") not in SKIPPED_DIRS
+        )
+        for name in sorted(files):
+            if not name.endswith(".md") or name.startswith("."):
+                continue
+            rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+            if rel not in skip:
+                yield Path(folder) / name, rel
 
 
 def _scan_notes(vault_path: Path, match: _Matcher, open_only: bool, skip: set[str],
