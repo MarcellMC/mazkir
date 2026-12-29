@@ -15,8 +15,10 @@ lane's hashtag rule (`typed_hashtags`, as typed), never `extract_hashtags`, whos
 Fenced and inline code, URLs, wikilinks and HTML entities are not read for tags, and
 the system folders in `SKIPPED_DIRS` (conversation logs, templates, skills, scripts, media) are never scanned.
 
-Pure reads. With no tag list the tag is taken as given; with one, an unknown tag searches for
-nothing and answers with the closest listed tags.
+Pure reads. With no tag list the tag is taken as given. With one, a name that is the last part
+of nested listed tags points at them (ruling R11): a listed `watch` answers with
+`see_also: ["explore/watch"]`, and an unlisted `read` searches `explore/read` instead
+(`searched`). Any other unknown tag searches for nothing and answers with the closest listed tags.
 """
 from __future__ import annotations
 
@@ -82,11 +84,11 @@ def _frontmatter_tags(meta: dict) -> list[str]:
 
 
 class _Matcher:
-    """Whether a tag is the searched one or one of its children."""
+    """Whether a tag is one of the searched ones or one of their children."""
 
-    def __init__(self, query: str, tag_list: Any):
+    def __init__(self, queries: str | list[str], tag_list: Any):
         self._list = tag_list if tag_list is not None and tag_list.active() else None
-        self.query = query
+        self.queries = [queries] if isinstance(queries, str) else list(queries)
         self._cache: dict[str, bool] = {}
 
     def _key(self, tag: str) -> str:
@@ -100,7 +102,7 @@ class _Matcher:
         folded = _fold(tag)
         if folded not in self._cache:
             key = self._key(tag)
-            self._cache[folded] = key == self.query or key.startswith(self.query + "/")
+            self._cache[folded] = any(key == q or key.startswith(q + "/") for q in self.queries)
         return self._cache[folded]
 
     def any(self, tags) -> bool:
@@ -235,17 +237,28 @@ def find_by_tag(
     open_only = params.get("open_only")
     open_only = True if open_only is None else bool(open_only)
 
+    # A name can mean a nested tag: "watch" for explore/watch, the watch list (ruling R11).
+    see_also: list[str] = []
+    searched: list[str] | None = None
     if tag_list is not None and tag_list.active():
         canonical = tag_list.normalize(raw)
         if canonical is None:
-            near = tag_list.closest(raw, 3)
-            hint = f" Did you mean: {', '.join(near)}?" if near else ""
-            return err(ErrorCode.PATH_NOT_FOUND, f"No tag {raw!r} in the list.{hint}",
-                       {"closest": near})
-        query, shown = canonical.casefold(), canonical
+            ending = tag_list.ending_in(raw)
+            if not ending:
+                near = tag_list.closest(raw, 3)
+                hint = f" Did you mean: {', '.join(near)}?" if near else ""
+                return err(ErrorCode.PATH_NOT_FOUND, f"No tag {raw!r} in the list.{hint}",
+                           {"closest": near})
+            # Not listed itself: search the listed tags it ends, and say so.
+            see_also = searched = ending
+            queries, shown = [t.casefold() for t in ending], raw.strip().lstrip("#").strip()
+        else:
+            see_also = [t for t in tag_list.ending_in(canonical.rsplit("/", 1)[-1])
+                        if t.casefold().endswith("/" + canonical.casefold())]
+            queries, shown = [canonical.casefold()], canonical
     else:
-        shown = raw.strip().lstrip("#").strip()
-    match = _Matcher(query, tag_list)
+        queries, shown = [query], raw.strip().lstrip("#").strip()
+    match = _Matcher(queries, tag_list)
 
     groups: dict[str, list[dict]] = {k: [] for k in KINDS}
     more: dict[str, int] = {}
@@ -262,4 +275,9 @@ def find_by_tag(
         groups[kind], extra = _item_cap(groups[kind])
         if extra:
             more[kind] = extra
-    return ok({"tag": shown, "groups": groups, "more": more})
+    data: dict[str, Any] = {"tag": shown, "groups": groups, "more": more}
+    if searched is not None:
+        data["searched"] = searched
+    if see_also:
+        data["see_also"] = see_also
+    return ok(data)

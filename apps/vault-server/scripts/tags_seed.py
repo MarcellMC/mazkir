@@ -65,6 +65,12 @@ DRAFT_ABOUT = {
     "idea": "processing: own thoughts, drafts that may grow",
     "create": "output: making something",
     "dev": "software work: day job and own projects",
+    # The Explore board's columns, named as the lists they are, so "my watch list" reads as
+    # explore/watch (ruling R11).
+    "explore/watch": "the watch list: films, videos",
+    "explore/read": "the reading list: books, articles",
+    "explore/listen": "music and podcasts to listen to",
+    "explore/play": "games to play",
 }
 BOARD_TAGS = ("explore/watch", "explore/read", "explore/listen", "explore/play")
 

@@ -115,6 +115,11 @@ def test_seed_adds_parents_and_system_tags(vault, capsys):
     # The Explore board's column tags are listed, so the cleanup can write them.
     for column in ("watch", "read", "listen", "play"):
         assert f"explore/{column}" in tags
+    # Each names the list it is, so "my watch list" finds explore/watch (ruling R11).
+    assert tags["explore/watch"]["about"] == "the watch list: films, videos"
+    assert tags["explore/read"]["about"] == "the reading list: books, articles"
+    assert tags["explore/listen"]["about"] == "music and podcasts to listen to"
+    assert tags["explore/play"]["about"] == "games to play"
 
 
 def test_seed_includes_every_matrix_key(vault, capsys, caplog):

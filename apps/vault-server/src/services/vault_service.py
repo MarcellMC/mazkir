@@ -787,6 +787,7 @@ class VaultService:
         target_date: Optional[str] = None,
         category: str = "personal",
         start_date: Optional[str] = None,
+        tags: Optional[list] = None,
     ) -> Dict:
         """Create a new goal using template
 
@@ -796,6 +797,8 @@ class VaultService:
             target_date: Optional target completion date (YYYY-MM-DD)
             category: career, health, learning, finance, personal
             start_date: Optional start date (YYYY-MM-DD); defaults to today
+            tags: More tags after the category's, already through the tag list (the
+                owner's message hashtags, ruling R11).
 
         Returns:
             Dict with created goal data and path
@@ -822,7 +825,11 @@ class VaultService:
         metadata['progress'] = 0
         metadata['category'] = category
         # An unlisted category stays in the field alone (tags spec §10 call 3).
-        metadata['tags'] = ['goal', *[t for t in self.category_tags(category) if t != 'goal']]
+        goal_tags = ['goal']
+        for t in [*self.category_tags(category), *(tags or [])]:
+            if str(t).casefold() not in {g.casefold() for g in goal_tags}:
+                goal_tags.append(t)
+        metadata['tags'] = goal_tags
         metadata['milestones'] = []
         metadata['related_tasks'] = []
         metadata['created'] = today

@@ -212,6 +212,15 @@ class TagList:
         scored.sort(key=lambda s: (-s[0], s[1]))
         return [name for _r, name in scored[: max(n, 0)]]
 
+    def ending_in(self, segment: str) -> list[str]:
+        """Listed tags, in the list's order, whose last `/` part is `segment` and that are
+        nested (`explore/watch` for `watch`), any case: what a name like "watch list" means."""
+        loaded = self._refresh()
+        want = _fold(segment)
+        if loaded is None or not want:
+            return []
+        return [name for name in loaded.entries if "/" in name and _fold(name.rsplit("/", 1)[1]) == want]
+
     def prompt_lines(self) -> list[str]:
         loaded = self._refresh()
         if loaded is None:

@@ -227,3 +227,61 @@ def test_templates_and_system_folders_are_not_searched_but_mocs_are(world):
     idea = run(world, "idea")["data"]["groups"]
     assert [t["text"] for t in idea["todos"]] == ["real board line #idea"]
     assert idea["notes"] == []
+
+
+# -- see_also (ruling R11): a watch list is explore/watch ----------------------
+
+JUNK_LIST = """\
+version: 1
+tags:
+  watch:         {}
+  explore:       { about: "input" }
+  explore/watch: { about: "the watch list: films, videos" }
+  explore/read:  {}
+  dev:           {}
+"""
+
+
+@pytest.fixture
+def junk_world(tmp_path):
+    root = tmp_path / "jv"
+    root.mkdir()
+    put(root, "AGENTS.md", "# agents")
+    put(root, "00-system/tags.yaml", JUNK_LIST)
+    put(root, "60-knowledge/notes/Dune.md", "---\nname: Dune\ntags: [explore/watch]\n---\nfilm\n")
+    put(root, "60-knowledge/notes/Clock.md", "---\nname: Clock\ntags: [watch]\n---\na wristwatch\n")
+    put(root, "60-knowledge/notes/SICP.md", "---\nname: SICP\ntags: [explore/read]\n---\nbook\n")
+    vault = VaultService(root, "Asia/Jerusalem")
+    return root, vault, EventsService(tmp_path / "events"), TagList(root), CardIndex(root)
+
+
+def test_a_listed_tag_points_at_listed_tags_ending_in_it(junk_world):
+    out = run(junk_world, "watch")
+    assert out["ok"], out
+    data = out["data"]
+    assert data["tag"] == "watch"
+    assert [n["name"] for n in data["groups"]["notes"]] == ["Clock"]
+    assert data["see_also"] == ["explore/watch"]
+    # A tag nothing else ends in has no see_also.
+    assert "see_also" not in run(junk_world, "explore/watch")["data"]
+    assert "see_also" not in run(junk_world, "dev")["data"]
+
+
+def test_an_unlisted_last_segment_searches_the_tags_it_ends(junk_world):
+    out = run(junk_world, "read")
+    assert out["ok"], out
+    data = out["data"]
+    assert data["see_also"] == ["explore/read"]
+    assert data["searched"] == ["explore/read"]
+    assert [n["name"] for n in data["groups"]["notes"]] == ["SICP"]
+    # Nothing ends in it: as before, the closest listed tags.
+    assert run(junk_world, "zzzz")["error"]["code"] == "PATH_NOT_FOUND"
+
+
+def test_the_tool_description_names_the_lists(tmp_path):
+    from src.services.agent_service import AgentService
+    agent = AgentService(claude=MagicMock(), vault=MagicMock(), memory=MagicMock(), calendar=None,
+                         events=None, media_path=tmp_path / "media")
+    text = agent.tools["find_by_tag"]["schema"]["description"]
+    assert "'watch list'" in text and "explore/watch" in text
+    assert "'reading list'" in text and "explore/read" in text

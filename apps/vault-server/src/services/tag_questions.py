@@ -143,6 +143,76 @@ def current_message() -> str | None:
     return _message.get()
 
 
+# Whether the tool running now is one the model called that creates an item (ruling R11):
+# set by `AgentService._execute_tool` around each call, so a fast-lane or location-writer
+# call nested inside one (`run_tool`) is off again.
+_owner_hashtags_on: ContextVar[bool] = ContextVar("tag_owner_hashtags_on", default=False)
+
+
+@contextmanager
+def adding_owner_hashtags(on: bool) -> Iterator[None]:
+    """Within this block, `owner_hashtags` is the message's hashtags when `on`, else none."""
+    token = _owner_hashtags_on.set(bool(on))
+    try:
+        yield
+    finally:
+        _owner_hashtags_on.reset(token)
+
+
+def _message_hashtags(message: str | None, tag_list) -> list[str]:
+    """The hashtags in `message`, as typed, less the system tags (they say what a file is)."""
+    from .fast_lane.contract import typed_hashtags
+    from .tags import SYSTEM_TAGS
+    out = []
+    for tag in typed_hashtags(message):
+        listed = tag_list.normalize(tag) if tag_list is not None else None
+        if tag in SYSTEM_TAGS or listed in SYSTEM_TAGS:
+            continue
+        out.append(tag)
+    return out
+
+
+def owner_hashtags(tag_list) -> list[str]:
+    """The owner's message hashtags, for the item a model-called create tool writes (ruling
+    R11: the owner's tag is written on the item, which must not depend on the model).
+    Outside such a call, none. They then go through `sort_tags` like any tag."""
+    if not _owner_hashtags_on.get():
+        return []
+    return _message_hashtags(current_message(), tag_list)
+
+
+NEW_LINE = "new — the owner will get a one-tap question"
+PROMPT_RULE = (
+    "These go onto whatever you create this turn automatically; never ask about tags in your "
+    "reply — the buttons do that; if you create nothing, say nothing about them."
+)
+
+
+def hashtags_prompt(message: str | None, tag_list) -> list[str]:
+    """The turn's "Hashtags in this message" lines (ruling R11), or none when it has none:
+    each hashtag as it resolves on the list, then the rule."""
+    hashtags = _message_hashtags(message, tag_list)
+    if not hashtags:
+        return []
+    active = tag_list is not None and tag_list.active()
+    lines = ["## Hashtags in this message"]
+    for tag in hashtags:
+        if not active:
+            lines.append(f"- #{tag}")
+            continue
+        key = tag_list.normalize(tag)
+        if key is None:
+            closest = tag_list.closest(tag, 1)
+            hint = f"; did you mean #{closest[0]}?" if closest else ""
+            lines.append(f"- #{tag} ({NEW_LINE}{hint})")
+        elif key.casefold() == tag.casefold():
+            lines.append(f"- #{key} (on your list)")
+        else:
+            lines.append(f"- #{key} (your tag, written as {tag})")
+    lines.append(PROMPT_RULE)
+    return lines
+
+
 @dataclass
 class _Turn:
     store: TagQuestionStore | None
