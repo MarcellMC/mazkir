@@ -3,14 +3,17 @@
     python scripts/tags_seed.py                          # print the proposed list, write nothing
     python scripts/tags_seed.py --out tags-draft.yaml    # save it as a draft to edit
     python scripts/tags_seed.py --write --from tags-draft.yaml   # install the reviewed draft
+    python scripts/tags_seed.py --fold music:guitar,piano --out tags-draft.yaml   # nest tags
 
 What it reads: every note's frontmatter `tags` and inline `#tags` (read as tag search reads them:
 code, URLs and wikilinks do not count), outside the folders tag search never scans (conversation
 logs, templates, skills, scripts, media). Counts are notes, shown as comments.
 
 What it proposes:
-  * variants grouped under one tag: a plural under its singular, an -ing or -ment form under its
-    stem, but only when the stem is in use too (or listed anyway, below). The group's tag is the
+  * variants grouped under one tag: a known variant under its tag (`KNOWN_VARIANTS`:
+    development and developing under dev, learning under learn, …), else a plural under its
+    singular, an -ing or -ment form under its stem, but only when that tag is in use too (or
+    listed anyway, below). The group's tag is the
     stem, spelled as first used, by the note's `created` date (else a date in its file name);
   * every parent of a nested tag (`explore` for `explore/watch`);
   * always listed: the system tags (habit, task, daily, goal, moc), `green` (reserved), every
@@ -19,7 +22,11 @@ What it proposes:
     listen, play), which tags_cleanup.py writes. These are never made a variant of something else:
     a used form that reduces to one goes under it (`meeting` under a matrix key `meetings`);
   * `about` lines for the system tags, `green`, and drafts for explore, idea, create and dev
-    (marked `draft` in the comment: edit them). No model is called.
+    (marked `draft` in the comment: edit them). No model is called;
+  * `--fold PARENT:a,b,c` (repeatable) nests tags: each `a` becomes `PARENT/a` with `a` as its
+    variant, so tags_cleanup.py rewrites #a to #PARENT/a. A flat `a` in the list goes, its own
+    variants carried over; a child not in use is listed anyway; a hyphenated child also takes
+    its forms without the hyphen and with an underscore; the parent is added if missing.
 
 The dry run and --out write nothing in the vault. --out refuses to overwrite an existing file
 without --force, and never writes the installed list itself. --write installs a draft as it is
@@ -73,6 +80,18 @@ DRAFT_ABOUT = {
     "explore/play": "games to play",
 }
 BOARD_TAGS = ("explore/watch", "explore/read", "explore/listen", "explore/play")
+# Variants the stem rules miss or would put elsewhere (`development` reduces to `develop`),
+# applied when the tag on the right is in use or listed anyway. They win over the rules.
+KNOWN_VARIANTS = {
+    "development": "dev",
+    "developing": "dev",
+    "learning": "learn",
+    "tasks": "task",
+    "ideas": "idea",
+    "notes": "note",
+    "articles": "article",
+    "reviews": "review",
+}
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NO_DATE = "9999-99-99"
@@ -186,8 +205,8 @@ class Entry:
     notes: list[str] = field(default_factory=list)    # comment parts
 
 
-def propose(usage: Usage, matrix: list[str]) -> dict[str, Entry]:
-    """The proposed list: canonical key -> entry."""
+def propose(usage: Usage, matrix: list[str], folds: list[tuple[str, list[str]]] = ()) -> dict[str, Entry]:
+    """The proposed list: canonical key -> entry. `folds`: (parent, children) to nest."""
     always: dict[str, str] = {}               # fold -> spelling, for the tags listed whatever their use
     for key in (*sorted(SYSTEM_TAGS), GREEN, *DRAFT_ABOUT, *BOARD_TAGS, *matrix):
         always.setdefault(_fold(key), key)
@@ -195,6 +214,9 @@ def propose(usage: Usage, matrix: list[str]) -> dict[str, Entry]:
     known = used | set(always)
 
     parent_of: dict[str, str] = {}
+    for variant, tag in KNOWN_VARIANTS.items():
+        if variant in used and tag in known and variant not in always:
+            parent_of[variant] = tag
     # A listed-anyway tag is never a variant; a used form it reduces to goes under it instead,
     # before anything else can claim that form (`meeting` under `meetings`, not under `meet`).
     for key in sorted(always):
@@ -231,6 +253,9 @@ def propose(usage: Usage, matrix: list[str]) -> dict[str, Entry]:
         entry.notes.append(part)
         entries[key] = entry
 
+    for parent, children in folds:
+        _fold_under(entries, parent, children)
+
     # Parents of nested tags.
     folds = {_fold(k): k for k in entries}
     folds.update({v: k for k, e in entries.items() for v in e.variants})
@@ -257,6 +282,43 @@ def propose(usage: Usage, matrix: list[str]) -> dict[str, Entry]:
     return entries
 
 
+def _fold_under(entries: dict[str, Entry], parent: str, children: list[str]) -> None:
+    """Each child becomes `parent/child` with the child as its variant (ruling R14)."""
+    for child in children:
+        want = _fold(child)
+        key = f"{parent}/{child}"
+        variants = [want]
+        if "-" in want:
+            variants += [want.replace("-", "_"), want.replace("-", "")]
+        notes: list[str] = []
+        about = None
+        for name in [k for k in entries if _fold(k) == want]:   # the flat tag goes
+            flat = entries.pop(name)
+            variants += flat.variants
+            notes += flat.notes
+            about = about or flat.about
+        held = {v for v in variants}
+        for other in entries.values():   # a variant belongs to one tag only
+            other.variants = [v for v in other.variants if v not in held]
+        existing = next((k for k in entries if _fold(k) == _fold(key)), None)
+        entry = entries.pop(existing) if existing else Entry(key)
+        entry.key = existing or key
+        entry.variants = sorted(set(entry.variants) | held)
+        entry.about = entry.about or about
+        entry.notes = (entry.notes or notes or ["0 notes"]) + [f"folded under {parent}"]
+        entries[entry.key] = entry
+
+
+def parse_fold(spec: str) -> tuple[str, list[str]]:
+    """`PARENT:a,b,c` → (parent, [a, b, c]); ValueError when it is not that."""
+    parent, sep, rest = spec.partition(":")
+    parent = parent.strip().strip("/").lstrip("#")
+    children = [c.strip().lstrip("#") for c in rest.split(",") if c.strip().lstrip("#")]
+    if not sep or not parent or not children or any("/" in c for c in children):
+        raise ValueError(f"--fold wants PARENT:a,b,c, got {spec!r}")
+    return parent, children
+
+
 def render(entries: dict[str, Entry], usage: Usage) -> str:
     lines = [
         f"# Draft tag list from scripts/tags_seed.py, {datetime.now():%Y-%m-%d}, notes read: {usage.scanned}.",
@@ -279,9 +341,9 @@ def render(entries: dict[str, Entry], usage: Usage) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_draft(vault_path: Path) -> str:
+def build_draft(vault_path: Path, folds: list[tuple[str, list[str]]] = ()) -> str:
     usage = read_usage(vault_path)
-    text = render(propose(usage, matrix_keys(vault_path)), usage)
+    text = render(propose(usage, matrix_keys(vault_path), folds), usage)
     _parse(yaml.safe_load(text))           # never hand the owner a draft that would not load
     return text
 
@@ -333,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--write", action="store_true", help="install the draft given with --from")
     ap.add_argument("--from", dest="source", type=Path, default=None, help="the reviewed draft to install")
     ap.add_argument("--force", action="store_true", help="replace an existing file (backed up first)")
+    ap.add_argument("--fold", action="append", default=[], metavar="PARENT:a,b,c",
+                    help="nest a, b, c under PARENT (PARENT/a with variant a); repeatable")
     ap.add_argument("--vault", type=Path, default=None, help="vault root (default: VAULT_PATH)")
     ap.add_argument("--data", type=Path, default=None,
                     help="data folder holding backups/ (default: beside the events data)")
@@ -341,12 +405,20 @@ def main(argv: list[str] | None = None) -> int:
     vault_path = Path(args.vault or settings.vault_path)
     data_path = Path(args.data or settings.events_data_path.parent)
     if args.write:
+        if args.fold:
+            print("--fold shapes a draft: run it without --write, review the draft, then --write --from it")
+            return 2
         if args.source is None:
             print("--write installs a reviewed draft: give it with --from PATH")
             return 2
         return install(args.source, vault_path, data_path, args.force)
 
-    text = build_draft(vault_path)
+    try:
+        folds = [parse_fold(spec) for spec in args.fold]
+    except ValueError as e:
+        print(e)
+        return 2
+    text = build_draft(vault_path, folds)
     if args.out is None:
         sys.stdout.write(text)
         return 0

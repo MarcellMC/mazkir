@@ -286,11 +286,13 @@ def test_prompt_says_how_each_hashtag_resolves(tmp_path):
     assert "## Hashtags in this message" in prompt
     assert "#learn (your tag, written as learning)" in prompt
     assert "#music (on your list)" in prompt
-    assert "#piano (new — the owner will get a one-tap question)" in prompt
-    assert "#devel (new — the owner will get a one-tap question; did you mean #dev?)" in prompt
+    assert "#piano (new — if you put it on something you create, the owner gets a one-tap question)" in prompt
+    assert "#devel (new — if you put it on something you create, the owner gets a one-tap question; did you mean #dev?)" in prompt
     assert ("Put each hashtag on the item it belongs to, on creates and updates; one you leave "
             "off everything is added to what you create.") in prompt
     assert "Never ask about tags in your reply — the buttons do that." in prompt
+    assert "If you create nothing, don't mention the tags." in prompt
+    assert "Never say a tag was saved unless tags_written lists it." in prompt
     # The cached prefix never carries a message's hashtags.
     with tag_questions.owner_message("read #learning"):
         assert "Hashtags in this message" not in agent._build_static_prefix()

@@ -446,3 +446,22 @@ def test_crlf_and_bom_survive(world):
     assert mod.main(args(world, "--write")) == 0
     assert crlf.read_bytes() == b"---\r\ntags:\r\n- idea # c\r\n- x\r\n---\r\nhi #idea\r\n"
     assert bom.read_bytes() == "﻿---\nBC: '#ideas'\ntags: [idea]\n---\nx #idea &#ideas a#ideas\n".encode()
+
+
+def test_a_fold_made_variant_is_rewritten_under_its_parent(tmp_path):
+    """After `tags_seed.py --fold music:guitar`, #guitar and a card's `guitar` become music/guitar."""
+    mod = _script()
+    vault = tmp_path / "vault"
+    put(vault, "00-system/tags.yaml",
+        "version: 1\ntags:\n  habit: {}\n  music: {}\n  music/guitar: { variants: [guitar] }\n")
+    data = tmp_path / "data"
+    (data / "events").mkdir(parents=True)
+    card = put(vault, "20-cards/activities/Guitar practice.md",
+               "---\ntype: card\ncategory: activity\nname: Guitar practice\ntags: [habit, guitar]\n---\nbody\n")
+    block_list = put(vault, "60-knowledge/notes/riffs.md", "---\ntags:\n  - guitar\n---\nnew riff #guitar\n")
+
+    assert mod.main(["--vault", str(vault), "--data", str(data), "--events", str(data / "events"),
+                     "--write"]) == 0
+    assert card.read_text(encoding="utf-8") == (
+        "---\ntype: card\ncategory: activity\nname: Guitar practice\ntags: [habit, music/guitar]\n---\nbody\n")
+    assert block_list.read_text(encoding="utf-8") == "---\ntags:\n  - music/guitar\n---\nnew riff #music/guitar\n"

@@ -198,3 +198,67 @@ def test_seed_out_writes_a_draft_and_refuses_to_overwrite_it(vault, tmp_path, ca
     assert mod.main(["--vault", str(vault), "--out", str(out)]) == 1
     assert out.read_bytes() == before
     assert not (vault / "00-system" / "tags.yaml").exists()
+
+
+# -- known variants and folds (ruling R14) -------------------------------------
+
+def test_known_variants_go_under_their_tag(vault, capsys):
+    mod = _script()
+    note(vault, "60-knowledge/notes/a.md", "fixed it #development and #developing\n")
+    note(vault, "60-knowledge/notes/b.md", "#learning a lot, #learn more\n")
+    note(vault, "60-knowledge/notes/c.md", "#notes and #note, #reviews and #review\n")
+    note(vault, "60-knowledge/notes/d.md", "#articles only\n")
+
+    _text, tags = draft(mod, vault, capsys)
+
+    assert "development" not in tags and "developing" not in tags
+    assert {"development", "developing"} <= set(tags["dev"]["variants"])
+    assert tags["learn"]["variants"] == ["learning"] and "learning" not in tags
+    assert tags["note"]["variants"] == ["notes"]
+    assert tags["review"]["variants"] == ["reviews"]
+    # The canonical form is not in use: the variant stays its own tag.
+    assert "articles" in tags and "article" not in tags
+
+
+def test_fold_puts_children_under_a_parent(vault, capsys):
+    mod = _script()
+    note(vault, "60-knowledge/notes/a.md", "played #guitar, then #chords and #guitars\n")
+    note(vault, "20-cards/activities/Guitar practice.md", "x\n", type="card", tags=["habit", "guitar"])
+    note(vault, "60-knowledge/notes/b.md", "#band practice\n")
+
+    fold = "music:guitar,piano,drums,bass,sound-engineering,chords,remix"
+    assert mod.main(["--vault", str(vault), "--fold", fold, "--fold", "explore:podcast"]) == 0
+    text = capsys.readouterr().out
+    tags = yaml.safe_load(text)["tags"]
+    _parse({"version": 1, "tags": tags})
+
+    assert "music" in tags
+    for child in ("guitar", "piano", "drums", "bass", "chords", "remix"):
+        assert f"music/{child}" in tags, child
+        assert child not in tags, child
+    # A flat tag's own variants come along.
+    assert tags["music/guitar"]["variants"] == ["guitar", "guitars"]
+    assert tags["music/chords"]["variants"] == ["chords"]
+    assert tags["music/piano"]["variants"] == ["piano"]
+    assert tags["music/sound-engineering"]["variants"] == [
+        "sound-engineering", "sound_engineering", "soundengineering"]
+    assert "band" in tags                                # not folded: it names a group
+    assert tags["explore/podcast"]["variants"] == ["podcast"]   # --fold repeats
+    # The fold's tag loads as the list: #guitar is music/guitar.
+    (vault / "00-system" / "tags.yaml").write_text(text, encoding="utf-8")
+    from src.services.tags import TagList
+    assert TagList(vault).normalize("#Guitar") == "music/guitar"
+
+
+def test_a_bad_fold_is_a_wrong_argument(vault, capsys):
+    mod = _script()
+    assert mod.main(["--vault", str(vault), "--fold", "music"]) == 2
+    assert mod.main(["--vault", str(vault), "--fold", ":guitar"]) == 2
+
+
+def test_fold_is_for_a_draft_not_an_install(vault, tmp_path, capsys):
+    mod = _script()
+    src = tmp_path / "d.yaml"
+    src.write_text("version: 1\ntags: {}\n", encoding="utf-8")
+    assert mod.main(["--vault", str(vault), "--write", "--from", str(src), "--fold", "music:guitar"]) == 2
+    assert not (vault / "00-system" / "tags.yaml").exists()

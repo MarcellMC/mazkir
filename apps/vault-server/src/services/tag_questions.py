@@ -332,12 +332,13 @@ def owner_hashtags(tag_list) -> list[str]:
     return out
 
 
-NEW_LINE = "new — the owner will get a one-tap question"
+NEW_LINE = "new — if you put it on something you create, the owner gets a one-tap question"
 DISMISSED_LINE = "dismissed today — leave it off"
 PROMPT_RULE = (
     "Put each hashtag on the item it belongs to, on creates and updates; one you leave off "
     "everything is added to what you create. Never ask about tags in your reply — the "
-    "buttons do that."
+    "buttons do that. If you create nothing, don't mention the tags. Never say a tag was "
+    "saved unless tags_written lists it."
 )
 
 
