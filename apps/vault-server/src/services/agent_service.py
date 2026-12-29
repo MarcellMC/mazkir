@@ -54,8 +54,8 @@ _HABIT_TICK_NOTE = (
     "do not call complete_habit for it."
 )
 
-# The create tools whose item gets the owner's message hashtags when the model calls them
-# (ruling R11). Updates do not: a hashtag in "make it 40 min #piano" is not about the block.
+# The create tools whose item gets the owner's message hashtags the model left off every
+# item, when the model calls them (ruling R12). On an update the model places them itself.
 OWNER_HASHTAG_TOOLS = frozenset({
     "create_event", "save_knowledge", "create_card", "create_task", "create_habit", "create_goal",
 })
@@ -2927,10 +2927,11 @@ class AgentService:
         except Exception as e:
             logger.debug(f"Could not describe where the user is: {type(e).__name__}")
 
-        # The owner's hashtags and how each resolves (ruling R11): code puts them on what
-        # the turn creates and the reply's buttons ask, so the model must not ask in prose.
+        # The owner's hashtags and how each resolves (ruling R12): the model places them,
+        # code adds what it leaves off, and the reply's buttons ask, never the model's prose.
         try:
-            hashtag_lines = tag_questions.hashtags_prompt(tag_questions.current_message(), self.tag_list)
+            hashtag_lines = tag_questions.hashtags_prompt(
+                tag_questions.current_message(), self.tag_list, self.tag_question_store)
             if hashtag_lines:
                 parts.extend(["", *hashtag_lines])
         except Exception as e:
@@ -3010,12 +3011,19 @@ class AgentService:
                 span.set_attribute("tool.confidence_threshold", float(threshold) if threshold is not None else 0.0)
                 span.set_attribute("tool.confidence_score", float(confidence) if confidence is not None else 1.0)
                 span.set_attribute("confirmation.required", action == "needs_confirmation")
-                # The owner's hashtags go onto what a model-called create tool writes
-                # (ruling R11); a `run_tool` call nested in it (fast lane, location
-                # writer) is off again, since those store their own.
-                with tag_questions.adding_owner_hashtags(
-                        not _trusted_fast and name in OWNER_HASHTAG_TOOLS):
-                    result = self._execute_tool_inner(name, params, risk)
+                # The owner's hashtags left off every item go onto what a model-called
+                # create tool writes (ruling R12); a `run_tool` call nested in it (fast
+                # lane, location writer) adds none, since those store their own. A call
+                # that fails gives back the tags it placed.
+                with tag_questions.tool_call(
+                        not _trusted_fast and name in OWNER_HASHTAG_TOOLS) as tag_call:
+                    try:
+                        result = self._execute_tool_inner(name, params, risk)
+                    except BaseException:
+                        tag_questions.unplace(tag_call)
+                        raise
+                    if not (isinstance(result, dict) and result.get("ok", True)):
+                        tag_questions.unplace(tag_call)
                 if isinstance(result, dict):
                     summary = _summarize_result(result)
                     _tool_output_str = json.dumps(summary)[:2000]
@@ -3050,16 +3058,20 @@ class AgentService:
     def _sort_tags(self, tags: Any, keep: Any = ()) -> tuple[list[str], list]:
         """A tool's tags through the owner's list (tags spec §5): what to write, and the
         questions to ask once the item is written (`_ask_tags`). `keep`: the item's tags now."""
-        return tag_questions.sort_tags(tags, tag_list=self.tag_list, message=tag_questions.current_message(),
-                                       keep=keep)
+        write, asks = tag_questions.sort_tags(tags, tag_list=self.tag_list,
+                                              message=tag_questions.current_message(), keep=keep)
+        tag_questions.place(write, self.tag_list)
+        return write, asks
 
     def _with_owner_hashtags(self, tags: Any) -> list:
-        """`tags` (a list, a string or None) and then the owner's message hashtags, when a
-        create tool the model called is running (ruling R11); `_sort_tags` sorts them."""
+        """`tags` (a list, a string or None), placed, and then the owner's message hashtags
+        no item has yet this turn, when a create tool the model called is running (ruling
+        R12); `_sort_tags` sorts them."""
         if tags is None:
             tags = []
         elif isinstance(tags, str):
             tags = [tags]
+        tag_questions.place(tags, self.tag_list)
         return [*tags, *tag_questions.owner_hashtags(self.tag_list)]
 
     def _ask_tags(self, asks: list, item_ref: dict) -> list:
@@ -3504,8 +3516,8 @@ class AgentService:
         if book is not None:
             # The category is a tag under the tag list's rules (tags spec §10 call 3): an
             # owner's is kept and asked about, Mazkir's must be listed or is proposed, and
-            # none is invented. With no list, as given. The owner's message hashtags follow
-            # it when the model called this (ruling R11).
+            # none is invented. With no list, as given. The owner's message hashtags no item
+            # has yet follow it when the model called this (ruling R12).
             category = params.get("category")
             if self._tags_listed():
                 category_tags, tag_asks = self._sort_tags(self._with_owner_hashtags([category] if category else []))
@@ -3559,11 +3571,12 @@ class AgentService:
         # list, VaultService keeps it as given. Creation never waits on a question.
         category = params.get("category")
         category_tags, tag_asks = None, []
-        owner_tags = tag_questions.owner_hashtags(self.tag_list)
         if self._tags_listed():
-            category_tags, tag_asks = self._sort_tags([*([category] if category else []), *owner_tags])
-        elif owner_tags:
-            category_tags, tag_asks = self._sort_tags([category or "personal", *owner_tags])
+            category_tags, tag_asks = self._sort_tags(self._with_owner_hashtags([category] if category else []))
+        else:
+            with_owner = self._with_owner_hashtags([category or "personal"])
+            if len(with_owner) > 1:   # the owner's hashtags; else VaultService keeps the category
+                category_tags, tag_asks = self._sort_tags(with_owner)
         try:
             result = self.vault.create_habit(
                 name=params["name"],
@@ -4032,10 +4045,12 @@ class AgentService:
 
     def _tool_create_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import create_card
-        owner_tags = tag_questions.owner_hashtags(self.tag_list)
         fields = params.get("fields") or {}
-        if owner_tags and isinstance(fields, dict) and isinstance(fields.get("tags", []), list):
-            params = {**params, "fields": {**fields, "tags": [*(fields.get("tags") or []), *owner_tags]}}
+        if isinstance(fields, dict) and (fields.get("tags") is None or isinstance(fields["tags"], list)):
+            sent = fields.get("tags") or []
+            with_owner = self._with_owner_hashtags(sent)
+            if len(with_owner) > len(sent):
+                params = {**params, "fields": {**fields, "tags": with_owner}}
         return self._card_store_or_error() or create_card(
             self.card_store, params, self._card_today(), places_path=self.places_path,
             tag_list=self.tag_list, message=tag_questions.current_message())
@@ -4540,9 +4555,12 @@ class AgentService:
             fields["card"] = card_link
         # The tool's own tags win over a fast-lane field, through the owner's tag list.
         tag_asks: list = []
-        owner_tags = tag_questions.owner_hashtags(self.tag_list)
-        if "tags" in params or owner_tags:
-            sent = self._with_owner_hashtags(params.get("tags") or [])
+        model_tags = params.get("tags") or []
+        if isinstance(model_tags, str):
+            model_tags = [model_tags]
+        sent = self._with_owner_hashtags(model_tags)
+        owner_added = len(sent) > len(model_tags)
+        if "tags" in params or owner_added:
             # Its card's tags are read through the link, never copied (final review I2).
             sent = self._drop_card_only_tags(sent, {"card": card_link})
             event_tags, tag_asks = self._sort_tags(sent)
@@ -4697,9 +4715,12 @@ class AgentService:
         standing = tag_asks
         for row in rows:
             standing = self._ask_tags(tag_asks, {"kind": "event", "date": row["date"], "event_id": row["event_id"]})
+        # A fast-lane block's own hashtags are placed too, so the agent's items in a mixed
+        # turn do not take them again (ruling R12).
+        tag_questions.place(fields.get("tags"), self.tag_list)
 
         result = dict(created[0])
-        if "tags" in params or owner_tags:
+        if "tags" in params or owner_added:
             result.update(tag_questions.tag_report(fields.get("tags") or [], standing))
         result["event_id"] = result.pop("id")
         result["complete"] = complete

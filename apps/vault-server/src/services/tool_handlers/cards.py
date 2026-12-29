@@ -91,6 +91,7 @@ def _sorted_tags(fields: dict, tag_list: Any, message: str | None, keep=()) -> t
     if not isinstance(fields.get("tags"), list):
         return fields, []
     write, asks = tag_questions.sort_tags(fields["tags"], tag_list=tag_list, message=message, keep=keep)
+    tag_questions.place(write, tag_list)   # on an item this turn (ruling R12)
     return {**fields, "tags": write}, asks
 
 

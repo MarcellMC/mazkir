@@ -250,7 +250,7 @@ def find_by_tag(
                 return err(ErrorCode.PATH_NOT_FOUND, f"No tag {raw!r} in the list.{hint}",
                            {"closest": near})
             # Not listed itself: search the listed tags it ends, and say so.
-            see_also = searched = ending
+            see_also, searched = list(ending), list(ending)
             queries, shown = [t.casefold() for t in ending], raw.strip().lstrip("#").strip()
         else:
             see_also = [t for t in tag_list.ending_in(canonical.rsplit("/", 1)[-1])

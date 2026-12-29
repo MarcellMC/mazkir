@@ -143,82 +143,15 @@ def current_message() -> str | None:
     return _message.get()
 
 
-# Whether the tool running now is one the model called that creates an item (ruling R11):
-# set by `AgentService._execute_tool` around each call, so a fast-lane or location-writer
-# call nested inside one (`run_tool`) is off again.
-_owner_hashtags_on: ContextVar[bool] = ContextVar("tag_owner_hashtags_on", default=False)
-
-
-@contextmanager
-def adding_owner_hashtags(on: bool) -> Iterator[None]:
-    """Within this block, `owner_hashtags` is the message's hashtags when `on`, else none."""
-    token = _owner_hashtags_on.set(bool(on))
-    try:
-        yield
-    finally:
-        _owner_hashtags_on.reset(token)
-
-
-def _message_hashtags(message: str | None, tag_list) -> list[str]:
-    """The hashtags in `message`, as typed, less the system tags (they say what a file is)."""
-    from .fast_lane.contract import typed_hashtags
-    from .tags import SYSTEM_TAGS
-    out = []
-    for tag in typed_hashtags(message):
-        listed = tag_list.normalize(tag) if tag_list is not None else None
-        if tag in SYSTEM_TAGS or listed in SYSTEM_TAGS:
-            continue
-        out.append(tag)
-    return out
-
-
-def owner_hashtags(tag_list) -> list[str]:
-    """The owner's message hashtags, for the item a model-called create tool writes (ruling
-    R11: the owner's tag is written on the item, which must not depend on the model).
-    Outside such a call, none. They then go through `sort_tags` like any tag."""
-    if not _owner_hashtags_on.get():
-        return []
-    return _message_hashtags(current_message(), tag_list)
-
-
-NEW_LINE = "new — the owner will get a one-tap question"
-PROMPT_RULE = (
-    "These go onto whatever you create this turn automatically; never ask about tags in your "
-    "reply — the buttons do that; if you create nothing, say nothing about them."
-)
-
-
-def hashtags_prompt(message: str | None, tag_list) -> list[str]:
-    """The turn's "Hashtags in this message" lines (ruling R11), or none when it has none:
-    each hashtag as it resolves on the list, then the rule."""
-    hashtags = _message_hashtags(message, tag_list)
-    if not hashtags:
-        return []
-    active = tag_list is not None and tag_list.active()
-    lines = ["## Hashtags in this message"]
-    for tag in hashtags:
-        if not active:
-            lines.append(f"- #{tag}")
-            continue
-        key = tag_list.normalize(tag)
-        if key is None:
-            closest = tag_list.closest(tag, 1)
-            hint = f"; did you mean #{closest[0]}?" if closest else ""
-            lines.append(f"- #{tag} ({NEW_LINE}{hint})")
-        elif key.casefold() == tag.casefold():
-            lines.append(f"- #{key} (on your list)")
-        else:
-            lines.append(f"- #{key} (your tag, written as {tag})")
-    lines.append(PROMPT_RULE)
-    return lines
-
-
 @dataclass
 class _Turn:
     store: TagQuestionStore | None
     questions: list[dict] = field(default_factory=list)
     by_tag: dict[str, dict] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Tags on some item this turn, by their listed (else cleaned) folded form: what the
+    # model passed and what code added, on creates and updates, the fast lane's included.
+    placed: set[str] = field(default_factory=set)
 
 
 _turn: ContextVar[_Turn | None] = ContextVar("tag_questions", default=None)
@@ -241,6 +174,151 @@ def collecting(store: TagQuestionStore | None = None) -> Iterator[list[dict]]:
         yield turn.questions
     finally:
         _turn.reset(token)
+
+
+# -- the owner's hashtags (ruling R12) ----------------------------------------
+#
+# The model places each of the owner's message hashtags on the item it belongs to, on
+# creates and updates. Code adds to a created item only the hashtags not yet placed on any
+# item this turn, so the owner's tag is never lost (spec §5.1) and a second item does not
+# take a tag that was about the first. A tag dismissed today is not added, and system tags
+# never are (they say what a file is).
+
+
+@dataclass
+class _Call:
+    adds: bool                                   # a model-called create tool: may add hashtags
+    claimed: list[str] = field(default_factory=list)
+
+
+_call: ContextVar[_Call | None] = ContextVar("tag_tool_call", default=None)
+
+
+@contextmanager
+def tool_call(adds_owner_hashtags: bool) -> Iterator[_Call]:
+    """One tool call. `AgentService._execute_tool` opens it around every call, so a
+    `run_tool` nested in a model's call (fast lane, location writer) adds nothing, and a
+    call that fails gives back what it placed (`unplace`)."""
+    call = _Call(bool(adds_owner_hashtags))
+    token = _call.set(call)
+    try:
+        yield call
+    finally:
+        _call.reset(token)
+
+
+def _placed_key(tag, tag_list) -> str:
+    clean = _clean(tag)
+    listed = tag_list.normalize(clean) if clean and tag_list is not None and tag_list.active() else None
+    return (listed or clean).casefold()
+
+
+def place(tags: Iterable[str] | str | None, tag_list) -> None:
+    """Record that `tags` are on an item this turn. Outside a turn, nothing."""
+    turn = _turn.get()
+    if turn is None or not tags:
+        return
+    if isinstance(tags, str):
+        tags = [tags]
+    call = _call.get()
+    with turn.lock:
+        for tag in tags:
+            key = _placed_key(tag, tag_list)
+            if key and key not in turn.placed:
+                turn.placed.add(key)
+                if call is not None:
+                    call.claimed.append(key)
+
+
+def unplace(call: _Call) -> None:
+    """A call that failed wrote nothing: what it placed is free for the next item."""
+    turn = _turn.get()
+    if turn is None or not call.claimed:
+        return
+    with turn.lock:
+        for key in call.claimed:
+            turn.placed.discard(key)
+    call.claimed.clear()
+
+
+def _message_hashtags(message: str | None, tag_list) -> list[str]:
+    """The hashtags in `message`, as typed, less the system tags."""
+    from .fast_lane.contract import typed_hashtags
+    from .tags import SYSTEM_TAGS
+    out = []
+    for tag in typed_hashtags(message):
+        listed = tag_list.normalize(tag) if tag_list is not None else None
+        if tag in SYSTEM_TAGS or listed in SYSTEM_TAGS:
+            continue
+        out.append(tag)
+    return out
+
+
+def owner_hashtags(tag_list) -> list[str]:
+    """The owner's message hashtags not yet on any item this turn, for the item a
+    model-called create tool is writing; each is placed (claimed) as it is handed out, so
+    the next item does not get it too. Outside such a call, none. They then go through
+    `sort_tags` like any tag."""
+    call = _call.get()
+    if call is None or not call.adds:
+        return []
+    hashtags = _message_hashtags(current_message(), tag_list)
+    turn = _turn.get()
+    if turn is None:
+        return hashtags   # no turn, no placement to track
+    out: list[str] = []
+    with turn.lock:
+        for tag in hashtags:
+            key = _placed_key(tag, tag_list)
+            if not key or key in turn.placed:
+                continue
+            if turn.store is not None and turn.store.dismissed_today(tag):
+                continue
+            turn.placed.add(key)
+            call.claimed.append(key)
+            out.append(tag)
+    return out
+
+
+NEW_LINE = "new — the owner will get a one-tap question"
+DISMISSED_LINE = "dismissed today — leave it off"
+PROMPT_RULE = (
+    "Put each hashtag on the item it belongs to, on creates and updates; one you leave off "
+    "everything is added to what you create. Never ask about tags in your reply — the "
+    "buttons do that."
+)
+
+
+def hashtags_prompt(message: str | None, tag_list, store: TagQuestionStore | None = None) -> list[str]:
+    """The turn's "Hashtags in this message" lines (ruling R12), or none when it has none:
+    each hashtag as it resolves on the list, then the rule. `store` (else the open turn's)
+    says which were dismissed today."""
+    hashtags = _message_hashtags(message, tag_list)
+    if not hashtags:
+        return []
+    turn = _turn.get()
+    if store is None and turn is not None:
+        store = turn.store
+    active = tag_list is not None and tag_list.active()
+    lines = ["## Hashtags in this message"]
+    for tag in hashtags:
+        if store is not None and store.dismissed_today(tag):
+            lines.append(f"- #{tag} ({DISMISSED_LINE})")
+            continue
+        if not active:
+            lines.append(f"- #{tag}")
+            continue
+        key = tag_list.normalize(tag)
+        if key is None:
+            closest = tag_list.closest(tag, 1)
+            hint = f"; did you mean #{closest[0]}?" if closest else ""
+            lines.append(f"- #{tag} ({NEW_LINE}{hint})")
+        elif key.casefold() == tag.casefold():
+            lines.append(f"- #{key} (on your list)")
+        else:
+            lines.append(f"- #{key} (your tag, written as {tag})")
+    lines.append(PROMPT_RULE)
+    return lines
 
 
 def sort_tags(tags: Iterable[str] | str | None, *, tag_list, message: str | None,

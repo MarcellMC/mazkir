@@ -1,9 +1,11 @@
-"""The owner's hashtags reach the item in code (ruling R11, tags spec §5.1).
+"""The owner's hashtags reach an item in code (ruling R12, tags spec §5.1).
 
-Every item a create tool the model called writes in a turn gets the owner's message hashtags,
+The model places each hashtag on the item it belongs to, on creates and updates. A create
+tool the model calls gets, in code, only the message hashtags no item has yet this turn,
 through the tag list as usual: a variant is written as its tag, an unknown one as typed and
-asked about. Updates do not, the fast lane's own calls do not (it stores each clause's
-hashtags itself), and the turn's prompt says how each hashtag resolves.
+asked about. Updates add nothing, the fast lane's own calls add nothing (it stores each
+clause's hashtags itself, and those count as placed), a tag dismissed today is not added,
+and the turn's prompt says how each hashtag resolves.
 """
 from __future__ import annotations
 
@@ -32,11 +34,16 @@ def tags_for(tmp_path):
     return TagList(vault)
 
 
-def model_call(agent, message, name, params):
+def call(agent, name, params):
     """One tool call as the model makes it (the agent loop's path, not `run_tool`)."""
+    return agent._execute_tool(name, {"_confidence": 0.99, **params}, confidence=0.99,
+                               action="auto_execute")
+
+
+def model_call(agent, message, name, params):
+    """A turn of one model tool call."""
     with collecting(agent.tag_question_store) as questions, tag_questions.owner_message(message):
-        result = agent._execute_tool(name, {"_confidence": 0.99, **params}, confidence=0.99,
-                                     action="auto_execute")
+        result = call(agent, name, params)
     return result, list(questions)
 
 
@@ -84,10 +91,114 @@ def test_one_question_per_tag_across_the_turn(tmp_path):
     agent = make_agent(tmp_path, tag_list=tags_for(tmp_path))
     with collecting() as questions, tag_questions.owner_message("two notes #piano"):
         for name in ("A", "B"):
-            agent._execute_tool("save_knowledge", {"name": name, "content": "x", "tags": ["piano"]},
-                                confidence=0.99, action="auto_execute")
+            call(agent, "save_knowledge", {"name": name, "content": "x", "tags": ["piano"]})
+            assert agent.memory.save_knowledge.call_args.kwargs["tags"] == ["piano"]   # once
     assert [(q["kind"], q["tag"]) for q in questions] == [("new", "piano")]
     assert len(questions[0]["refs"]) == 2
+
+
+def test_a_hashtag_the_model_placed_is_not_added_to_the_next_item(tmp_path, vault_path):
+    """"read 7–8 #learning, add task call plumber": learn is the reading block's."""
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.cards.taskbook import TaskBook
+    from src.services.vault_service import VaultService
+    write_list(vault_path, LIST)
+    tags = TagList(vault_path)
+    vault = VaultService(vault_path, TZ)
+    vault.attach_tag_list(tags)
+    index = CardIndex(vault.vault_path)
+    vault.attach_task_book(TaskBook(vault, index, CardStore(vault, index), TZ))
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tags, vault=vault, events=events)
+
+    with collecting() as questions, tag_questions.owner_message("read 7–8 #learning, add task call plumber"):
+        block = call(agent, "create_event", {"name": "Reading", "date": "2026-12-29",
+                                             "start_time": "2026-12-29T07:00",
+                                             "end_time": "2026-12-29T08:00", "tags": ["learn"]})
+        task = call(agent, "create_task", {"name": "Call plumber"})
+    assert block["ok"] and task["ok"], (block, task)
+    assert stored(events, "2026-12-29", block["data"]["event_id"])["tags"] == ["learn"]
+    assert frontmatter.load(vault_path / task["data"]["path"]).metadata["tags"] == ["task"]
+    assert questions == []
+
+
+def test_a_hashtag_placed_nowhere_lands_on_the_first_created_item_only(tmp_path):
+    agent = make_agent(tmp_path, tag_list=tags_for(tmp_path))
+    with collecting() as questions, tag_questions.owner_message("two notes #piano"):
+        call(agent, "save_knowledge", {"name": "A", "content": "x"})
+        first = agent.memory.save_knowledge.call_args.kwargs["tags"]
+        call(agent, "save_knowledge", {"name": "B", "content": "x"})
+        second = agent.memory.save_knowledge.call_args.kwargs["tags"]
+    assert first == ["piano"] and second == []
+    assert [(q["tag"], len(q["refs"])) for q in questions] == [("piano", 1)]
+
+
+def test_a_failed_create_gives_the_hashtag_back(tmp_path):
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tags_for(tmp_path), events=events)
+    with collecting(), tag_questions.owner_message("scales #piano"):
+        bad = call(agent, "create_event", {**BLOCK, "start_time": "not a time"})
+        good = call(agent, "create_event", dict(BLOCK))
+    assert not bad["ok"]
+    assert stored(events, "2026-12-29", good["data"]["event_id"])["tags"] == ["piano"]
+
+
+def test_the_fast_lanes_hashtags_count_as_placed_in_a_mixed_turn(tmp_path, vault_path):
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.cards.taskbook import TaskBook
+    from src.services.vault_service import VaultService
+    write_list(vault_path, LIST)
+    tags = TagList(vault_path)
+    vault = VaultService(vault_path, TZ)
+    vault.attach_tag_list(tags)
+    index = CardIndex(vault.vault_path)
+    vault.attach_task_book(TaskBook(vault, index, CardStore(vault, index), TZ))
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tags, vault=vault, events=events)
+    message = "scales 10-10:30 #piano, and remind me to buy milk"
+
+    with collecting() as questions:   # one /message: the fast lane, then the agent
+        fast = agent.run_tool("create_event", {**BLOCK, "_fast": {"fields": {"tags": ["piano"]}}},
+                              message=message)
+        with tag_questions.owner_message(message):
+            task = call(agent, "create_task", {"name": "Buy milk"})
+    assert frontmatter.load(vault_path / task["data"]["path"]).metadata["tags"] == ["task"]
+    assert stored(events, "2026-12-29", fast["data"]["event_id"])["tags"] == ["piano"]
+    assert questions == []   # the fast lane's tags are its own; nothing asked of the task
+
+
+def test_the_model_tags_an_existing_block_on_update(tmp_path):
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tags_for(tmp_path), events=events)
+    created, _ = model_call(agent, "scales", "create_event", {**BLOCK, "tags": ["guitar"]})
+    event_id = created["data"]["event_id"]
+    with collecting() as questions, tag_questions.owner_message("tag that block #piano"):
+        result = call(agent, "update_event", {"event_id": event_id, "date": "2026-12-29",
+                                              "tags": ["guitar", "piano"]})
+        # Placed on the update, so a create later in the turn does not take it.
+        call(agent, "save_knowledge", {"name": "N", "content": "x"})
+    assert result["ok"], result
+    assert stored(events, "2026-12-29", event_id)["tags"] == ["guitar", "piano"]
+    assert agent.memory.save_knowledge.call_args.kwargs["tags"] == []
+    assert [(q["kind"], q["tag"], len(q["refs"])) for q in questions] == [("new", "piano", 1)]
+
+
+def test_a_tag_dismissed_today_is_not_added(tmp_path):
+    from src.services.memory_service import ConversationContext
+    from src.services.tag_questions import TagQuestionStore
+    store = TagQuestionStore(tmp_path / "data" / "tag_questions.json", TZ)
+    store.dismiss("piano")
+    events = EventsService(tmp_path / "events")
+    agent = make_agent(tmp_path, tag_list=tags_for(tmp_path), store=store, events=events)
+    result, questions = model_call(agent, "scales #piano", "create_event", dict(BLOCK))
+    assert stored(events, "2026-12-29", result["data"]["event_id"]).get("tags") in (None, [])
+    assert questions == []
+    context = ConversationContext(messages=[], summary="", vault_snapshot="No data.", knowledge="")
+    with tag_questions.owner_message("scales #piano"):
+        prompt = agent._build_system_prompt(context)
+    assert "#piano (dismissed today — leave it off)" in prompt
 
 
 def test_update_tools_do_not_add_message_hashtags(tmp_path):
@@ -177,8 +288,9 @@ def test_prompt_says_how_each_hashtag_resolves(tmp_path):
     assert "#music (on your list)" in prompt
     assert "#piano (new — the owner will get a one-tap question)" in prompt
     assert "#devel (new — the owner will get a one-tap question; did you mean #dev?)" in prompt
-    assert "never ask about tags in your reply" in prompt
-    assert "if you create nothing, say nothing about them" in prompt
+    assert ("Put each hashtag on the item it belongs to, on creates and updates; one you leave "
+            "off everything is added to what you create.") in prompt
+    assert "Never ask about tags in your reply — the buttons do that." in prompt
     # The cached prefix never carries a message's hashtags.
     with tag_questions.owner_message("read #learning"):
         assert "Hashtags in this message" not in agent._build_static_prefix()
