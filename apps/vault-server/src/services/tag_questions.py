@@ -230,15 +230,67 @@ def place(tags: Iterable[str] | str | None, tag_list) -> None:
                     call.claimed.append(key)
 
 
-def unplace(call: _Call) -> None:
-    """A call that failed wrote nothing: what it placed is free for the next item."""
+def release(keys: Iterable[str]) -> None:
+    """Placed keys given back: free for the next item this turn."""
+    keys = list(keys or ())
     turn = _turn.get()
-    if turn is None or not call.claimed:
+    if turn is None or not keys:
         return
     with turn.lock:
-        for key in call.claimed:
+        for key in keys:
             turn.placed.discard(key)
+
+
+def unplace(call: _Call) -> None:
+    """A call that failed wrote nothing: what it placed is free for the next item."""
+    release(call.claimed)
     call.claimed.clear()
+
+
+# The tool arguments that carry tags: `tags`, a card's `fields.tags`, and the category a
+# task or habit card keeps as its first tag (spec §10 call 3).
+_CATEGORY_CARRIERS = frozenset({"create_task", "create_habit"})
+
+
+def carried_tags(name: str, params: dict) -> list[str]:
+    """The tags a tool call carries, as the model sent them."""
+    if not isinstance(params, dict):
+        return []
+    out: list[str] = []
+    sources = [params.get("tags")]
+    fields = params.get("fields")
+    if isinstance(fields, dict):
+        sources.append(fields.get("tags"))
+    if name in _CATEGORY_CARRIERS:
+        sources.append(params.get("category"))
+    for value in sources:
+        if isinstance(value, str):
+            value = [value]
+        if isinstance(value, (list, tuple)):
+            out.extend(str(t) for t in value if t is not None and str(t).strip())
+    return out
+
+
+def claim_batch(calls: Iterable[tuple[str, dict]], tag_list) -> list[list[str]]:
+    """Before a batch of calls runs, place the tags every call in it carries (ruling R13), so
+    the order the calls run in, or their running at once, never decides which item gets an
+    owner's hashtag the model put on one of them. Returns each call's share, the keys it
+    newly placed, for `release` if that call fails. Outside a turn, nothing."""
+    calls = list(calls)
+    turn = _turn.get()
+    if turn is None:
+        return [[] for _ in calls]
+    shares: list[list[str]] = []
+    with turn.lock:
+        for name, params in calls:
+            share: list[str] = []
+            for tag in carried_tags(name, params):
+                key = _placed_key(tag, tag_list)
+                if key and key not in turn.placed:
+                    turn.placed.add(key)
+                    share.append(key)
+            shares.append(share)
+    return shares
 
 
 def _message_hashtags(message: str | None, tag_list) -> list[str]:

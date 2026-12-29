@@ -2017,7 +2017,9 @@ class AgentService:
             if answer in _AFFIRMATIVE or chosen_mode:
                 tool_results = list(pending.executed_results)
                 pre_tools_audit: list[dict] = []
-                for call in pending.pending_calls:
+                shares = tag_questions.claim_batch(
+                    [(c["name"], c["input"]) for c in pending.pending_calls], self.tag_list)
+                for call, share in zip(pending.pending_calls, shares):
                     params = dict(call["input"])
                     # The gate's answer *is* the lane. Without this the tool
                     # would run with its default whichever button was pressed.
@@ -2025,7 +2027,7 @@ class AgentService:
                         params["session_mode"] = chosen_mode
                     reasoning = params.get("_reasoning")
                     confidence, _ = self._check_confidence(call["name"], params)
-                    result = self._execute_tool(call["name"], params, confidence=confidence, action="auto_execute")
+                    result = self._execute_claimed(call["name"], params, confidence, share)
                     tool_results.append({
                         "type": "tool_result",
                         "tool_use_id": call["id"],
@@ -3147,11 +3149,18 @@ class AgentService:
         if not calls:
             return []
 
-        if len(calls) == 1:
-            call = calls[0]
+        # The tags the batch's calls carry are placed before any runs (ruling R13), so a
+        # create running first, or at once, never takes a hashtag another call carries.
+        shares = tag_questions.claim_batch([(c["name"], c["input"]) for c in calls], self.tag_list)
+        share_of = {id(c): share for c, share in zip(calls, shares)}
+
+        def _run_call(call: dict) -> tuple[dict, float, str | None, dict]:
             confidence, reasoning = gate_info[call["id"]]
-            result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-            return [(call, confidence, reasoning, result)]
+            result = self._execute_claimed(call["name"], call["input"], confidence, share_of.get(id(call), []))
+            return (call, confidence, reasoning, result)
+
+        if len(calls) == 1:
+            return [_run_call(calls[0])]
 
         all_parallel_safe = all(
             self.tools.get(c["name"], {}).get("safe_for_parallel", False) for c in calls
@@ -3159,12 +3168,7 @@ class AgentService:
 
         if not all_parallel_safe:
             # Serial path
-            out = []
-            for call in calls:
-                confidence, reasoning = gate_info[call["id"]]
-                result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-                out.append((call, confidence, reasoning, result))
-            return out
+            return [_run_call(call) for call in calls]
 
         # Parallel path — each call runs in its own thread with its own OTel span
         logger.info(
@@ -3193,9 +3197,7 @@ class AgentService:
         def _run_one_here(call: dict) -> tuple[dict, float, str | None, dict]:
             token = _otel_context.attach(parent_otel_ctx)
             try:
-                confidence, reasoning = gate_info[call["id"]]
-                result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-                return (call, confidence, reasoning, result)
+                return _run_call(call)
             finally:
                 _otel_context.detach(token)
 
@@ -3228,12 +3230,19 @@ class AgentService:
                 "parallel_executor: parallel dispatch failed (%s), falling back to serial", e,
                 extra={"event_type": "parallel_executor", "mode": "serial_fallback"},
             )
-            out = []
-            for call in calls:
-                confidence, reasoning = gate_info[call["id"]]
-                result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-                out.append((call, confidence, reasoning, result))
-            return out
+            return [_run_call(call) for call in calls]
+
+    def _execute_claimed(self, name: str, params: dict, confidence: float | None, share: list) -> dict:
+        """`_execute_tool` for a call of a batch whose carried tags were placed beforehand
+        (`claim_batch`): a call that fails gives its share back."""
+        try:
+            result = self._execute_tool(name, params, confidence=confidence, action="auto_execute")
+        except BaseException:
+            tag_questions.release(share)
+            raise
+        if not (isinstance(result, dict) and result.get("ok", True)):
+            tag_questions.release(share)
+        return result
 
     def _describe_pending_calls(
         self, calls: list[dict], preview_texts: dict[str, str] | None = None

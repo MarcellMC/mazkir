@@ -302,3 +302,75 @@ def test_no_hashtags_no_prompt_line(tmp_path):
     context = ConversationContext(messages=[], summary="", vault_snapshot="No data.", knowledge="")
     with tag_questions.owner_message("what's on my watch list?"):
         assert "Hashtags in this message" not in agent._build_system_prompt(context)
+
+
+# -- a batch's own tags are claimed before it runs (ruling R13) ---------------
+
+def task_world(tmp_path, vault_path):
+    from src.services.cards.index import CardIndex
+    from src.services.cards.store import CardStore
+    from src.services.cards.taskbook import TaskBook
+    from src.services.vault_service import VaultService
+    write_list(vault_path, LIST)
+    tags = TagList(vault_path)
+    vault = VaultService(vault_path, TZ)
+    vault.attach_tag_list(tags)
+    index = CardIndex(vault.vault_path)
+    vault.attach_task_book(TaskBook(vault, index, CardStore(vault, index), TZ))
+    events = EventsService(tmp_path / "events")
+    return make_agent(tmp_path, tag_list=tags, vault=vault, events=events), events
+
+
+PLUMBER = {"id": "t", "name": "create_task", "input": {"name": "Call plumber"}}
+READING = {"id": "e", "name": "create_event", "input": {
+    "name": "Reading", "date": "2026-12-29", "start_time": "2026-12-29T07:00",
+    "end_time": "2026-12-29T08:00", "tags": ["learn"]}}
+LEARNING_MSG = "remind me to call the plumber, and read 7–8 #learning"
+
+
+def batch(agent, message, calls):
+    gate = {c["id"]: (0.99, None) for c in calls}
+    with collecting() as questions, tag_questions.owner_message(message):
+        out = agent._execute_tool_batch(calls, gate)
+    return {c["id"]: result for c, _conf, _why, result in out}, list(questions)
+
+
+def task_tags(vault_path, result):
+    return frontmatter.load(vault_path / result["data"]["path"]).metadata["tags"]
+
+
+def test_a_carried_tag_is_claimed_before_the_batch_runs_in_either_order(tmp_path, vault_path):
+    agent, events = task_world(tmp_path, vault_path)
+    plumber_again = dict(PLUMBER, input={"name": "Call plumber again"})
+    for order in ([PLUMBER, READING], [READING, plumber_again]):
+        results, questions = batch(agent, LEARNING_MSG, order)
+        assert task_tags(vault_path, results["t"]) == ["task"], order
+        assert stored(events, "2026-12-29", results["e"]["data"]["event_id"])["tags"] == ["learn"]
+        assert questions == []
+
+
+def test_a_carried_tag_is_claimed_before_a_parallel_batch_runs(tmp_path, vault_path):
+    agent, _events = task_world(tmp_path, vault_path)
+    note = {"id": "k", "name": "save_knowledge",
+            "input": {"name": "Agents", "content": "notes", "tags": ["learning"]}}
+    assert agent.tools["create_task"]["safe_for_parallel"] and agent.tools["save_knowledge"]["safe_for_parallel"]
+    for _ in range(5):   # the threads' order varies; the task never takes learn
+        results, _q = batch(agent, LEARNING_MSG, [dict(PLUMBER, input={"name": f"Call plumber {_}"}), note])
+        assert task_tags(vault_path, results["t"]) == ["task"]
+        assert agent.memory.save_knowledge.call_args.kwargs["tags"] == ["learn"]
+
+
+def test_a_failed_carrier_gives_its_claim_back(tmp_path, vault_path):
+    agent, _events = task_world(tmp_path, vault_path)
+    bad = {"id": "e", "name": "create_event", "input": {**READING["input"], "start_time": "not a time"}}
+    # In the same batch, a create after the failed carrier gets the hashtag.
+    results, _q = batch(agent, LEARNING_MSG, [bad, PLUMBER])
+    assert not results["e"]["ok"]
+    assert task_tags(vault_path, results["t"]) == ["task", "learn"]
+
+    # And in a later batch of the same turn.
+    gate = {"e": (0.99, None), "t2": (0.99, None)}
+    with collecting(), tag_questions.owner_message(LEARNING_MSG):
+        agent._execute_tool_batch([bad], gate)
+        out = agent._execute_tool_batch([{"id": "t2", "name": "create_task", "input": {"name": "Fix tap"}}], gate)
+    assert task_tags(vault_path, out[0][3]) == ["task", "learn"]
