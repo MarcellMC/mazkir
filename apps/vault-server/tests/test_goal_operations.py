@@ -49,6 +49,24 @@ def test_list_active_goals_sorted_by_priority_then_progress(vault_service):
     assert names[1] == "Learn Python"  # medium priority, 0% progress
 
 
+def test_goals_from_every_year_are_listed(vault_service, vault_path):
+    """A goal made in 2026 is still there on 1 January 2027; an archived one is not."""
+    (vault_path / "30-goals" / "2027").mkdir()
+    goal = (vault_path / "30-goals" / "2026" / "get-fit.md").read_text()
+    (vault_path / "30-goals" / "2027" / "sing.md").write_text(goal.replace("Get fit", "Sing"))
+    (vault_path / "30-goals" / "archive").mkdir(exist_ok=True)
+    (vault_path / "30-goals" / "archive" / "old.md").write_text(goal.replace("Get fit", "Old goal"))
+
+    names = {g["metadata"]["name"] for g in vault_service.list_active_goals()}
+    assert names == {"Get fit", "Learn Python", "Sing"}
+
+
+def test_no_goals_folder_means_no_goals(vault_service, vault_path):
+    import shutil
+    shutil.rmtree(vault_path / "30-goals")
+    assert vault_service.list_active_goals() == []
+
+
 def test_create_goal_with_start_date(vault_service):
     result = vault_service.create_goal(
         name="Learn AI",

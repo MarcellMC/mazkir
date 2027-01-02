@@ -419,13 +419,11 @@ class VaultService:
 
     def list_active_goals(self) -> List[Dict]:
         """Get all active goals (not completed or archived)"""
-        from datetime import datetime
-
-        # Get current year
-        current_year = datetime.now(self.tz).year
-
-        # Look for goals in current year directory
-        goal_files = self.list_files(f"30-goals/{current_year}")
+        # Every year's folder: a goal stays in the year it was made, and 1 January does
+        # not end it. `30-goals/archive/` is not a year.
+        goals_dir = self.vault_path / "30-goals"
+        years = sorted(p.name for p in goals_dir.iterdir() if p.is_dir() and p.name.isdigit()) if goals_dir.exists() else []
+        goal_files = [f for year in years for f in self.list_files(f"30-goals/{year}")]
         goals = []
 
         for file_path in goal_files:
