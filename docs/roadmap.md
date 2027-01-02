@@ -1,8 +1,8 @@
 ---
 title: Mazkir - Personal AI Assistant Roadmap
 created: 2026-01-06
-updated: 2026-11-14
-version: 2.4
+updated: 2027-01-02
+version: 3.0
 status: active
 tags: [project, roadmap, mazkir]
 ---
@@ -29,7 +29,8 @@ User (Telegram)
      │        ├──► Obsidian vault    ~/pkm/ (markdown + YAML frontmatter)
      │        ├──► Claude API        Agent loop + tool-use + memory system
      │        ├──► Google Calendar   OAuth2, habit/task scheduling
-     │        └──► Google Takeout    Location history timeline
+     │        ├──► Google Takeout    Location history timeline
+     │        └──► OpenStreetMap     Local copy, names places at stops
      │
      └──► telegram-web-app    React + Vite + Tailwind (Mini App)
               │  HTTP
@@ -41,105 +42,99 @@ User (Telegram)
 
 ---
 
-## Progress Overview
+## In Progress
 
-### Completed
-- [x] Vault structure designed and implemented
-- [x] Frontmatter schemas defined (AGENTS.md)
-- [x] Telegram bot setup (Telethon MTProto)
-- [x] Claude API integration for intent parsing
-- [x] Slash commands: /day, /tasks, /habits, /goals, /tokens, /calendar, /help
-- [x] NL habit completion ("I completed gym")
-- [x] NL task creation ("Create task: buy milk")
-- [x] NL task completion ("Done with buy groceries")
-- [x] NL habit creation ("Create habit: morning run")
-- [x] NL goal creation ("Create goal: learn python")
-- [x] Habit streak tracking
-- [x] Token award system
-- [x] Template-based file creation (task, habit, goal, daily)
-- [x] Daily note auto-creation on /day
-- [x] Task archival on completion with token awards
-- [x] **Google Calendar integration** (2026-02-26)
-  - [x] OAuth2 authentication with token persistence
-  - [x] Dedicated "Mazkir" calendar
-  - [x] Sync habits as recurring events
-  - [x] Sync tasks with due dates as calendar events
-  - [x] Mark calendar events complete on habit/task completion
-  - [x] `/calendar` and `/sync_calendar` commands
-  - [x] `/day` integrated calendar view
-  - [x] Auto-sync on habit/task creation
-- [x] **Monorepo migration** (2026-02-28)
-  - [x] Turborepo monorepo structure
-  - [x] vault-server FastAPI backend (all business logic)
-  - [x] telegram-py-client thin UI layer (API calls only)
-  - [x] API key auth between client and server
-- [x] **Agent loop + Memory system** (2026-03-02)
-  - [x] Claude tool-use agent loop (15 tools, confidence gate)
-  - [x] Three-tier memory: conversations, vault state, knowledge graph
-- [x] **Telegram Mini App** (2026-03-02)
-  - [x] React + Vite + Tailwind Telegram WebApp
-  - [x] Dayplanner with enriched timeline (calendar + timeline + habits)
-  - [x] AI asset generation playground (Replicate + Wikimedia Commons)
-- [x] **Telegram bot rewrite** (2026-03-03)
-  - [x] TypeScript + grammY (replaced Python/Telethon)
-  - [x] Inline keyboards for habit/task completion
-  - [x] Mini App menu button
-  - [x] @mazkir/shared-types package (shared between bot + webapp)
+*As of 2027-01-02.*
 
-### Current Phase: Polish & Notes
+- [ ] **Tags: one list, used the same way everywhere.** Draft [PR #59](https://github.com/MarcellMC/mazkir/pull/59), on its third sandbox test run. Then the deploy: a vault patch and a one-off tag cleanup. (spec and plan are on the PR's branch, `feat/tags`)
+- [ ] **Single menu.** The spec, the plan and a first slice are written on a local branch, `feat/menu-singleton`, and wait for a sandbox test. Receipts with undo follow in their own pull request.
+- [ ] **How Mazkir reads a message: the fast lane, or something simpler (undecided).** The fast lane is merged but off by default, and its [last measurements](specs/2026-09-27-fast-lane-design.md) miss its own targets. The alternative is one agent with no router, on a newer model. A small paid comparison would settle it and is not approved yet.
+- [ ] **Coding hand-off to the Claude project.** One tap in Telegram opens a thread that investigates with the real files and logs. A plan only, in [PR #61](https://github.com/MarcellMC/mazkir/pull/61); nothing is built or scheduled.
 
-**Priority 1 - Calendar Polish** (optional)
-- [ ] NL event creation ("Schedule gym for tomorrow at 6pm")
-- [ ] Conflict detection with existing events
+### Known bugs
 
-**Priority 2 - Notes Management**
-- [ ] Create `_note_.md` template
-- [ ] Add note creation via NL to `60-knowledge/notes/`
-- [ ] Add note search via NL
-- [ ] Link notes to tasks/goals
+- [ ] `/goals` is empty since 1 January 2027: `list_active_goals` reads only the current year's folder.
+- [ ] A habit streak grows by one on every completed day, even after missed days.
+- [ ] The agent can read Google's recurring habit entry as today's tick (seen 2026-11-14).
 
 ---
 
-### Future: Phase 2 - Analytics & Enhancements
-- [ ] Weekly review generation
-- [ ] Streak visualizations
-- [ ] Progress charts in Mini App
+## Next
 
-### Backlog: location awareness
-- [ ] Local map copy: map places as stop-question buttons (`docs/specs/2026-11-14-location-map-design.md`)
-- [ ] Transit rides: waiting at a stop, ride legs, line candidates from OSM route relations (GTFS as fallback); needs real bus rides in the data first
+- [ ] **Voice messages.** Send Mazkir a voice message in Telegram and it works like a typed one: it can log time, add tasks, answer questions and answer a question Mazkir asked.
+  - Today the bot does not handle voice messages at all.
+  - The voice message becomes text first, then takes the same path as a typed message, so every existing feature works with it.
+  - The reply shows what Mazkir heard, so a misheard word is easy to spot and correct.
+  - To decide in the design: which speech-to-text to use (on this computer or a paid service), which languages it must handle, and whether the recording is kept.
+- [ ] **Trips** (proposed, not approved yet):
+  - suggest what you did at a stop, not only which place it was;
+  - stop asking about a stop that lies inside a block already logged.
+
+---
+
+## Later
+
+**Trips and location**
+- [ ] Trip legs and ways of moving (needs a design)
+- [ ] The owner's own words shape Mazkir's guesses about a trip
+- [ ] Transit rides: waiting at a stop, ride legs, line candidates; needs real bus rides in the data first
 - [ ] Location reminders: "you're passing a pharmacy" against open todos
 - [ ] Addresses for people's homes, so a stop at a friend's is named silently
-- [ ] The agent reads Google's recurring "✅ 🎯 Dog Walk" entry as today's tick (seen 2026-11-14)
 
-### Future: Phase 3 - Advanced Features
-- [ ] Carry forward incomplete tasks to next day
-- [ ] Goal milestone tracking
+**Time management**
+- [ ] The new `/day` (look chosen, no spec yet)
+- [ ] Weekly readout: where the time went, counted by tags
+- [ ] Edit several blocks in one message, with a preview to accept
+- [ ] Notice things worth logging that were only mentioned in passing
+- [ ] Conflict detection with existing calendar events
+
+**Memory and data**
+- [ ] Google Keep import, mapped onto the tag list (its own plan, after tags)
+- [ ] Goals linked to the cards that serve them; goal milestones
+- [ ] Payment tracking
+- [ ] Backup and history for `data/` (time blocks, trips, places)
+
+**Ideas**
+- [ ] Streak visualizations and progress charts in the Mini App
 - [ ] Health metrics integration
-- [ ] Voice message transcription
 
 ---
 
-## Vault Structure
+## Shipped
 
-```
-~/pkm/  (symlinked from ~/dev/mazkir/memory/)
-├── AGENTS.md               # Vault schemas
-├── 00-system/
-│   ├── templates/          # Note templates
-│   └── motivation-tokens.md
-├── 10-daily/               # YYYY-MM-DD.md
-├── 20-habits/              # habit-name.md
-├── 30-goals/
-│   ├── 2026/               # Current year goals
-│   └── archive/
-├── 40-tasks/
-│   ├── active/
-│   └── archive/
-├── 50-health/              # Future
-└── 60-knowledge/
-    └── notes/              # Future: NL-created notes
-```
+Newest first. Each line links to its design or pull request.
+
+### December 2026
+- [x] Two fixes: `/tasks` keeps its width; retiring a habit or task card cancels its calendar event ([PR #58](https://github.com/MarcellMC/mazkir/pull/58), merged 2027-01-02)
+- [x] **Memory cards**: one card per person, place, group and activity, with tasks, places and habits moved onto cards, and a new `/tasks` ([spec](specs/2026-12-16-memory-cards-design.md))
+- [x] **Trips are activities**: trip screens with maps, edited by tap ([spec](specs/2026-12-10-trip-activities-design.md))
+- [x] Trip messages with maps, and breadcrumbs ([spec](specs/2026-12-10-trip-messages-map-design.md))
+- [x] **Trip card and the UI sandbox** ([spec](specs/2026-12-07-trip-card-sandbox-design.md), [guide](sandbox.md))
+- [x] Trips named by their best guess ([spec](specs/2026-12-02-trip-naming-design.md))
+- [x] The agent knows where the owner is; parallel calendar reads no longer crash the server
+
+### October and November 2026
+- [x] Trips that can be fixed by talking ([spec](specs/2026-11-24-location-trip-repair-design.md))
+- [x] Local OpenStreetMap copy that names what is at a stop ([spec](specs/2026-11-14-location-map-design.md))
+- [x] **Location awareness**: trips, questions at stops, proposed blocks ([spec](specs/2026-11-10-location-trips-design.md))
+- [x] Streamed replies by default
+- [x] Fast lane merged, not switched on ([spec](specs/2026-09-27-fast-lane-design.md))
+
+### August and September 2026
+- [x] **Time capture, ships 1 to 5**: visible todos, the browsable `/day`, the agent's memory of its own actions, logging by talking, and inferred blocks to approve ([parent design](specs/2026-08-21-time-management-phase2-capture-design.md))
+- [x] Coding sessions started from Telegram ([spec](specs/2026-08-08-agent-sessions-design.md))
+
+### March to July 2026
+- [x] Rich Telegram messages, skills, prompt caching, tracing, parallel tools and calendar sync on every write
+- [x] Mini App day and week feed ([spec](specs/2026-06-20-time-management-webapp-design.md)) and asset playground
+- [x] Notes: capture, search and links by talking
+- [x] Photos with time and place, and persisted events
+- [x] Telegram bot rewrite in TypeScript; agent loop and three-tier memory
+
+### January and February 2026
+- [x] Vault schemas and templates; tasks, habits and goals by command and by talking; streaks and tokens
+- [x] Google Calendar integration
+- [x] Monorepo with a separate backend
 
 ---
 
@@ -164,7 +159,7 @@ User (Telegram)
 ### Decision 2: Obsidian as Data Layer
 **Rationale:** Plain markdown, offline-first, full ownership, powerful linking
 
-### Decision 3: Claude for Intent Parsing
+### Decision 3: Claude for Understanding Messages
 **Rationale:** Flexible NL understanding, can handle ambiguity, easy to extend
 
 ### Decision 4: Monorepo with Separate Backend
@@ -179,6 +174,7 @@ User (Telegram)
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.0 | 2027-01-02 | Rewritten around current work: in progress, next, later, shipped; voice messages added |
 | 2.4 | 2026-03-03 | Telegram bot rewrite (TypeScript/grammY), shared types package, Mini App |
 | 2.3 | 2026-02-28 | Monorepo migration complete, vault-server + thin telegram client |
 | 2.2 | 2026-02-26 | Google Calendar integration with OAuth2, recurring events, auto-sync |
