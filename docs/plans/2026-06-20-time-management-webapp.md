@@ -923,7 +923,7 @@ describe('obsidian transforms', () => {
   })
 
   it('parses a wikilink to its label', () => {
-    expect(parseWikiLink('[[Mount Carmel]]')).toEqual({ label: 'Mount Carmel' })
+    expect(parseWikiLink('[[Elm Hill]]')).toEqual({ label: 'Elm Hill' })
     expect(parseWikiLink('[[a|b]]')).toEqual({ label: 'b' })
     expect(parseWikiLink('plain')).toBeNull()
   })
@@ -1134,8 +1134,8 @@ import NoteMarkdown from '../components/NoteMarkdown'
 
 describe('NoteMarkdown', () => {
   it('renders prose and a wikilink chip', () => {
-    render(<NoteMarkdown noteId="2026-05-21" markdown="Hi [[Mount Carmel]]" onToggle={() => {}} />)
-    expect(screen.getByText('Mount Carmel')).toBeInTheDocument()
+    render(<NoteMarkdown noteId="2026-05-21" markdown="Hi [[Elm Hill]]" onToggle={() => {}} />)
+    expect(screen.getByText('Elm Hill')).toBeInTheDocument()
   })
 
   it('renders an image embed as an img with the media url', () => {

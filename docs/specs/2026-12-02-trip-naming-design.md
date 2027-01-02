@@ -18,8 +18,8 @@ approve automatically", which is already true.*
    off Google until ✓, and a guess is never confirmed history until ✓. The other guesses stay
    as buttons ("or was it…"). Only a trip with no guess at all asks "what was it?".
 2. **What you did names the trip; where names the stop.** An answer at a stop with an
-   activity and a place ("Dog walk" at Dog park Electra) names the trip "Dog walk"
-   (`source: "stop_answer"`) and the stop "Dog park Electra", unless you already named the
+   activity and a place ("Dog walk" at Dog park Bramble) names the trip "Dog walk"
+   (`source: "stop_answer"`) and the stop "Dog park Bramble", unless you already named the
    trip yourself.
 3. **One trip, stops inside it.** A guessed name never splits a trip into legs; only your
    own words about the trip do.
@@ -32,7 +32,7 @@ approve automatically", which is already true.*
 6. **A plan takes the times location saw.** A block written more than 5 minutes before it
    began counts as a plan. It is detected by `created_at`, which `create_event` now stamps, or by `intent: "plan"`.
    When location completes such a block, its times are replaced, held for ✓ like any other fill.
-   Before this, band practice planned for 10:00–14:00 stayed that way while it ran 10:52–15:01.
+   Before this, pottery class planned for 10:00–14:00 stayed that way while it ran 10:52–15:01.
    Times you stated after the fact are still reported, never overwritten.
 7. **Fewer bad buttons at a stop.** History is context for the model, never a button
    ("Dog walk" was offered at 4 am, 22 km from home). A guess naming a place of yours that
@@ -50,6 +50,6 @@ approve automatically", which is already true.*
 
 ## Not covered
 
-- A trip whose stop is a plan under a different name ("Stage construction work with Avi"
-  vs the planned "Work with Avi (stage deconstruction)") is still not merged with it.
+- A trip whose stop is a plan under a different name ("Stage construction work with Robin"
+  vs the planned "Work with Robin (stage deconstruction)") is still not merged with it.
 - Messages sent seconds apart are still handled one by one.

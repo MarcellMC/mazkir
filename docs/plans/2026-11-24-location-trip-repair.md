@@ -206,7 +206,7 @@ def test_unknown_next_skill_does_not_leak():
   - `street_named(index: Path | None, name: str, lat: float, lng: float, radius_m: float = 300) -> bool` — True when an address within `radius_m` has that street (normalised) and no `place` within `radius_m` has that name.
   - Normalisation `_fold(text) -> str`: casefold, strip punctuation and Hebrew niqqud, map Hebrew final letters (ך→כ, ם→מ, ן→נ, ף→פ, ץ→צ).
 
-- [ ] **Step 1: Write the failing tests**: Hebrew query with a final letter finds the place; English `name_en` match; exact beats substring beats nearer; nothing beyond 3 km; `map_address` gives street + number; `street_named("יסוד המעלה", …)` True for an index holding only addresses on that street, False when a café of that name is near; all return `[]`/`None` without an index.
+- [ ] **Step 1: Write the failing tests**: Hebrew query with a final letter finds the place; English `name_en` match; exact beats substring beats nearer; nothing beyond 3 km; `map_address` gives street + number; `street_named("רחוב הנמל", …)` True for an index holding only addresses on that street, False when a café of that name is near; all return `[]`/`None` without an index.
 - [ ] **Step 2: Run** `python -m pytest tests/test_location_map_lookup.py -v` — FAIL.
 - [ ] **Step 3: Implement** with `_query` over the R-tree box and Python-side matching (no new index table).
 - [ ] **Step 4: Run** — PASS.

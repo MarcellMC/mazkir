@@ -514,8 +514,8 @@ This service reads Google Takeout Semantic Location History JSON and returns str
         "location": {
           "latitudeE7": 321234567,
           "longitudeE7": 346789012,
-          "name": "Holmes Place Dizengoff",
-          "address": "Dizengoff St 123, Tel Aviv",
+          "name": "City Gym Main Street",
+          "address": "123 Main St",
           "placeId": "ChIJ...",
           "locationConfidence": 85.0
         },
@@ -573,8 +573,8 @@ SAMPLE_LEGACY_DATA = {
                 "location": {
                     "latitudeE7": 321078900,
                     "longitudeE7": 346818400,
-                    "name": "Holmes Place Dizengoff",
-                    "address": "Dizengoff St 123, Tel Aviv",
+                    "name": "City Gym Main Street",
+                    "address": "123 Main St",
                     "placeId": "ChIJtest123",
                     "locationConfidence": 85.0,
                 },
@@ -684,7 +684,7 @@ class TestTimelineServiceLegacy:
     def test_get_visits_for_date(self, timeline_service):
         visits = timeline_service.get_visits(date(2026, 2, 27))
         assert len(visits) == 1
-        assert visits[0]["name"] == "Holmes Place Dizengoff"
+        assert visits[0]["name"] == "City Gym Main Street"
         assert visits[0]["lat"] == pytest.approx(32.10789, abs=0.001)
         assert visits[0]["lng"] == pytest.approx(34.68184, abs=0.001)
 
@@ -1055,7 +1055,7 @@ def calendar_events():
     return [
         {
             "id": "cal-1",
-            "summary": "Gym — Holmes Place",
+            "summary": "Gym — City Gym",
             "start": "2026-02-27T16:00:00+02:00",
             "end": "2026-02-27T17:30:00+02:00",
             "completed": False,
@@ -1078,8 +1078,8 @@ def timeline_data():
     return {
         "visits": [
             {
-                "name": "Holmes Place Dizengoff",
-                "address": "Dizengoff St 123, Tel Aviv",
+                "name": "City Gym Main Street",
+                "address": "123 Main St",
                 "lat": 32.1079,
                 "lng": 34.6818,
                 "place_id": "ChIJtest123",
@@ -1089,7 +1089,7 @@ def timeline_data():
                 "confidence": "high",
             },
             {
-                "name": "Carmel Market",
+                "name": "Farmers' Market",
                 "lat": 32.0660,
                 "lng": 34.7678,
                 "place_id": "ChIJmarket",
@@ -1154,10 +1154,10 @@ class TestMergerService:
         )
 
         # Find the gym event
-        gym = next(e for e in events if "gym" in e.name.lower() or "holmes" in e.name.lower())
+        gym = next(e for e in events if "gym" in e.name.lower() or "city gym" in e.name.lower())
         assert gym.source == "merged"
         assert gym.location is not None
-        assert gym.location["name"] == "Holmes Place Dizengoff"
+        assert gym.location["name"] == "City Gym Main Street"
         assert gym.location["lat"] == pytest.approx(32.1079, abs=0.001)
 
     def test_unmatched_calendar_event_preserved(
@@ -1188,7 +1188,7 @@ class TestMergerService:
             daily=daily_data,
         )
 
-        market = next(e for e in events if "carmel" in e.name.lower())
+        market = next(e for e in events if "farmers" in e.name.lower())
         assert market.type == "unplanned_stop"
         assert market.source == "timeline"
 
@@ -1221,7 +1221,7 @@ class TestMergerService:
             daily=daily_data,
         )
 
-        gym = next(e for e in events if "gym" in e.name.lower() or "holmes" in e.name.lower())
+        gym = next(e for e in events if "gym" in e.name.lower() or "city gym" in e.name.lower())
         assert gym.habit is not None
         assert gym.habit["completed"] is True
         assert gym.habit["streak"] == 15
@@ -1321,10 +1321,10 @@ DISTANCE_MATCH_METERS = 500
 
 # Keywords for activity category detection
 CATEGORY_KEYWORDS = {
-    "gym": ["gym", "fitness", "workout", "holmes place", "crossfit"],
+    "gym": ["gym", "fitness", "workout", "city gym", "crossfit"],
     "walk": ["walk", "hike", "park", "dog walk"],
-    "cafe": ["cafe", "café", "coffee", "xoho", "starbucks"],
-    "shopping": ["market", "mall", "shop", "store", "carmel"],
+    "cafe": ["cafe", "café", "coffee", "lumen", "starbucks"],
+    "shopping": ["market", "mall", "shop", "store", "farmers"],
     "work": ["work", "office", "meeting", "standup", "deep work"],
     "social": ["dinner", "lunch", "drinks", "party", "friend"],
 }
@@ -2530,8 +2530,8 @@ class TestGenerationService:
     def test_build_prompt_for_keyframe_scene(self, gen_service):
         request = GenerationRequest(
             type="keyframe_scene",
-            event_name="Café Xoho",
-            location_name="Dizengoff Street, Tel Aviv",
+            event_name="Café Lumen",
+            location_name="Main Street, Tel Aviv",
             style=StyleConfig(preset="tel-aviv"),
         )
         prompt = gen_service.build_prompt(request)

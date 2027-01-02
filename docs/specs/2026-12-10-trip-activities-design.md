@@ -17,7 +17,7 @@ Calls marked **(my call)** were not discussed with the owner. They are listed ag
 
 ## Why
 
-On Sun 6 Dec the owner logged "Sauna" at 21:53–22:23. Mazkir had a trip covering that time, with a stop at the sports club where the sauna is. The two never met:
+One evening the owner logged "Sauna" at 21:53–22:23. Mazkir had a trip covering that time, with a stop at the sports club where the sauna is. The two never met:
 - the Sauna block stayed beside the trip;
 - the trip's stop was named after the place;
 - "Join" offered the next trip instead.
@@ -53,9 +53,9 @@ Display:
 - a stop nobody has named: `? · Sports club`
 - with no known place: `? · by <map place>` or `? · in <area>`, using the words the question uses today
 
-Today an answer like "Dog walk" at Dog park Electra names the trip "Dog walk" and the stop "Dog park Electra". That keeps working under the new model:
+Today an answer like "Dog walk" at Dog park Bramble names the trip "Dog walk" and the stop "Dog park Bramble". That keeps working under the new model:
 - the trip's type becomes Dog walk;
-- the stop is a place on the route (`· Dog park Electra`) with no block of its own, because what you did there is the trip's own activity **(my call)**.
+- the stop is a place on the route (`· Dog park Bramble`) with no block of its own, because what you did there is the trip's own activity **(my call)**.
 
 ### 2. The question at a stop: what did you do?
 
@@ -80,7 +80,7 @@ A block of yours counts when it is manual or from a photo, not proposed, not dis
 - **An open block started within 15 minutes of leaving** ("Dog walk", said as you leave) is the trip, as today.
 - **Otherwise, best fit wins.**
   - **The trip** qualifies as today: the two overlap by half of the longer one.
-  - **A stop** qualifies when at least half of your block lies inside it, and your block covers at least a quarter of the stop. A stop is where you were, so it runs longer than what you did there. On 6 Dec the stop was 21:37–22:57 and Sauna 21:53–22:23: a score of only 0.375 against the longer of the two. A ten-minute phone call in an hour-long stop does not qualify.
+  - **A stop** qualifies when at least half of your block lies inside it, and your block covers at least a quarter of the stop. A stop is where you were, so it runs longer than what you did there. That evening the stop was 21:37–22:57 and Sauna 21:53–22:23: a score of only 0.375 against the longer of the two. A ten-minute phone call in an hour-long stop does not qualify.
   - **Scoring:** both are scored by overlap divided by the longer of the two. The stop wins only when it scores higher than the trip.
   - A 102-minute Dog walk the length of the trip, with an 80-minute stop inside it, scores 1.0 against the trip, so it joins the trip.
 - **Otherwise, a block lying at least half inside the trip** nests in it. It is drawn under the trip at its time and counts in the trip's name (§4). Nothing asks you to join it.
@@ -244,7 +244,7 @@ The owner tried §1, §2, §4 and §7 in the sandbox (branch `feat/trip-activiti
 
 - **A stop's label is what you did, then where.** `Sauna · Sports club`. The place is "at" a place you know or named, or a map place within 20 m. Otherwise it is "near" the nearest map place. A stop nobody named stays "5 min stop near Corner Café" (2026-12-14).
 - **An activity answered at a stop names the stop**, its place a detail (`Sauna` at Sports club). Only a movement ("Dog walk" at the dog park) still names the trip's type, as on 2 Dec.
-- **A stop answered with the trip's own activity** is a place on the route (state `route`, label `· Dog park Electra`). It has no answer buttons, only ›.
+- **A stop answered with the trip's own activity** is a place on the route (state `route`, label `· Dog park Bramble`). It has no answer buttons, only ›.
 - **The options at a stop** (at most 3) come from:
   1. what you did at this place before: your own blocks covering a past stop within 75 m by half, then past answers that name an activity, over 90 days, ranked by count, then recency;
   2. the usual activity for the map kind of the two nearest map places (a fixed table: a café suggests Coffee, a sauna Sauna). This is code, not a model call.

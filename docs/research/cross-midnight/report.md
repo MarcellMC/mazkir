@@ -23,7 +23,7 @@ of it was run.
   from 00:20, invented an end time, and pushed it to Google straight away.
 - **The question quota misfired.** It counts by a day that runs to 05:00. Earlier
   trips had used it up, so a night trip's stops went unasked.
-- **The model got a schedule entry backwards.** It saw "Band practice
+- **The model got a schedule entry backwards.** It saw "Pottery class
   18:00–23:00". It ignored it at 18:43, while it was going on, and applied it at
   23:38, after it had ended.
 - **The conversation file lost its timestamps.** It is one file per calendar
@@ -53,7 +53,7 @@ of it was run.
 6. **Use half-open intervals `[start, end)`.** This is RFC 5545's non-inclusive
    DTEND. It removes the 23:59:59 and 24:00 special cases.
 7. **Compute "is it happening now" in code, and give the model labels.** For
-   example "Band practice: on now, ends in 4 h 17 min" or "ended 38 min ago",
+   example "Pottery class: on now, ends in 4 h 17 min" or "ended 38 min ago",
    not raw `HH:MM–HH:MM`. Benchmarks (TRAM, TimeBench, Test of Time,
    ChronoSense) show models are unreliable at interval relations and date
    arithmetic. Extracting the structure and computing in code works (TempLogic,
