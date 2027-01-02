@@ -699,7 +699,7 @@ def test_new_fields_are_defaulted_on_save(tmp_path):
 
     event = svc.get_events("2026-08-17")[0]
 
-    assert event["activity"] is None
+    assert "activity" not in event   # retired (tags spec §6): never defaulted onto a row
     assert event["category"] is None
     assert event["tags"] == []
     # `state` is absent, not "suggested" (spec §2.2): absent means "derive
@@ -791,44 +791,17 @@ def test_save_events_does_not_invent_a_state(tmp_path):
     assert '"state"' not in raw
 
 
-def test_create_event_writes_the_activity_kwarg_to_the_activity_field(tmp_path):
+def test_create_event_writes_no_activity(tmp_path):
+    """The free-form `activity` retired (tags spec §6): what the time was is the block's tags."""
     from src.services.events_service import EventsService
 
     svc = EventsService(tmp_path / "events")
-    svc.create_event(
-        date="2026-08-17", name="Dog walk", start_time="07:00", activity="walk"
-    )
+    svc.create_event(date="2026-08-17", name="Dog walk", start_time="07:00", fields={"tags": ["walk"]})
 
     event = svc.get_events("2026-08-17")[0]
-    assert event["activity"] == "walk"
+    assert "activity" not in event and event["tags"] == ["walk"]
     # The category facet is a separate axis and is not populated from here.
     assert event["category"] is None
-
-
-def test_create_event_still_accepts_the_deprecated_category_alias(tmp_path):
-    from src.services.events_service import EventsService
-
-    svc = EventsService(tmp_path / "events")
-    svc.create_event(
-        date="2026-08-17", name="Dog walk", start_time="07:00", category="walk"
-    )
-
-    assert svc.get_events("2026-08-17")[0]["activity"] == "walk"
-
-
-def test_activity_wins_when_both_names_are_given(tmp_path):
-    from src.services.events_service import EventsService
-
-    svc = EventsService(tmp_path / "events")
-    svc.create_event(
-        date="2026-08-17",
-        name="Dog walk",
-        start_time="07:00",
-        activity="walk",
-        category="legacy",
-    )
-
-    assert svc.get_events("2026-08-17")[0]["activity"] == "walk"
 
 
 def _persisted(**kw):

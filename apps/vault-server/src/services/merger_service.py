@@ -19,7 +19,6 @@ class MergedEvent(BaseModel):
     # What
     name: str
     type: str  # 'habit' | 'task' | 'calendar' | 'unplanned_stop' | 'transit' | 'home'
-    activity: str | None = None
 
     # When
     start_time: str  # ISO format

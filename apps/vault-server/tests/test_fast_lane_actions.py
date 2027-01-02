@@ -36,20 +36,21 @@ def block(id, name, start, end, **kw):
 
 def test_a_new_record_becomes_one_create_event_with_its_fields():
     c = clause("log_block", name="Dog walk", evidence="Dog walk 23:15-23:35", place="the park",
-               project="Mazkir", tags=("dev",))
+               project="Mazkir", tags=("dev",), typed_tags=("dev",))
     [line] = plan([c], [placed("fact", at(23, 15, 27), at(23, 35, 27))],
                   places=[Place("park", "Park", ("the park",))])
     [step] = line.steps
     assert (line.kind, line.outcome, step.tool) == ("block", "fact", "create_event")
     assert step.params["date"] == "2026-09-27" and step.params["start_time"] == "2026-09-27T23:15:00"
-    assert step.params["activity"] == "dev" and step.params["wikilinks"] == ["Mazkir"]
+    assert "activity" not in step.params and step.params["wikilinks"] == ["Mazkir"]
+    assert step.params["tags"] == ["dev"]   # the typed hashtags, through create_event's tag list
     assert step.params["location"] == {"name": "Park"}
     fast = step.params["_fast"]
     assert fast["defer_calendar_sync"] is True
     assert fast["fields"]["intent"] == "record" and fast["fields"]["logical_date"] == "2026-09-27"
     assert fast["fields"]["place_id"] == "park" and fast["fields"]["place_text"] is None
     assert fast["fields"]["evidence"] == {"text": "Dog walk 23:15-23:35", "message_id": 7}
-    assert fast["fields"]["tags"] == ["dev"]
+    assert "tags" not in fast["fields"]
 
 
 def test_an_unknown_place_is_kept_as_text_and_offered():
@@ -118,7 +119,7 @@ def test_an_edit_updates_only_what_changed_and_asks_without_a_target():
 def test_habits_and_todos():
     tomorrow = ClauseResolution("fact", Placement(None, None, None, None, dt.date(2026, 9, 29)))
     lines = plan(
-        [clause("tick_habit", name="stretching"), clause("add_todo", name="Buy milk", tags=("buy",)),
+        [clause("tick_habit", name="stretching"), clause("add_todo", name="Buy milk", tags=("buy",), typed_tags=("buy",)),
          clause("check_todo", target="call the plumber"), clause("rollover_todos"),
          clause("other", evidence="and how are you")],
         [ClauseResolution("fact"), tomorrow, ClauseResolution("fact"), ClauseResolution("fact"), None],
@@ -139,7 +140,8 @@ def test_a_fuzzy_habit_match_is_offered_on_the_block_line():
 
 
 def test_a_tag_and_its_first_segment_are_written_once():
-    [line] = plan([clause("add_todo", name="Fix login", tags=("dev-session", "dev"))], [ClauseResolution("fact")])
+    [line] = plan([clause("add_todo", name="Fix login", tags=("dev-session", "dev"), typed_tags=("dev-session",))],
+                  [ClauseResolution("fact")])
     assert line.steps[0].params["text"] == "Fix login #dev-session"
 
 

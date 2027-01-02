@@ -156,7 +156,7 @@ class PatchEventBody(BaseModel):
     location: dict | None = None
     start_time: str | None = None
     end_time: str | None = None
-    activity: str | None = None
+    # No `activity`: the free-form field retired (tags spec §6), and the bot never sent it.
 
 
 class SetStateBody(BaseModel):
@@ -255,7 +255,7 @@ async def patch_event(date: date_type, event_id: str, body: PatchEventBody):
             # user_set for exactly this and wired it only into the agent's
             # update_event; this route was the recorded gap.
             #
-            # Only the five USER_SETTABLE_FIELDS are pinnable: `photos` and
+            # Only the four USER_SETTABLE_FIELDS are pinnable: `photos` and
             # `assets` are preserved by other means, and letting a stray key
             # into user_set would turn it into a way to rewrite
             # reconciliation's own bookkeeping.

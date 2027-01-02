@@ -57,6 +57,42 @@ export interface MessageRequest {
   message_id?: number;
 }
 
+/** An item a tag question is about: a vault file, or a ledger block on its date. */
+export type TagItemRef =
+  | { kind: "file"; path: string }
+  | { kind: "event"; date: string; event_id: string };
+
+/** A tag not on the owner's list (tags spec §5). `new`: the owner typed it, it was
+ *  written and is asked about. `propose`: Mazkir wanted it, and nothing is written
+ *  until ✓. One per tag per turn; `refs` lists every item it was for. */
+export interface TagQuestion {
+  id: string;
+  kind: "new" | "propose";
+  tag: string;
+  /** The nearest listed tag, offered as "did you mean". */
+  closest: string | null;
+  refs: TagItemRef[];
+}
+
+export type TagQuestionAction = "add" | "swap" | "remove";
+
+/** A tag question as the tap route answers about it: what was asked, and how it settled. */
+export interface TagQuestionShown {
+  id: string;
+  kind: "new" | "propose";
+  tag: string;
+  closest: string | null;
+  settled?: TagQuestionAction | null;
+}
+
+/** `POST /tags/questions/{id}/{action}`. `line` is the question to draw again while it is
+ *  still open, null once settled; `question` is what was asked, for the settled line. */
+export interface TagQuestionTapResult {
+  toast: string;
+  line: TagQuestionShown | null;
+  question: TagQuestionShown;
+}
+
 export interface MessageResponse {
   intent: Intent;
   response: string;
@@ -70,6 +106,8 @@ export interface MessageResponse {
   receipt?: Receipt | null;
   /** Receipts for trips the agent edited this turn, sent under the reply. */
   trip_receipts?: Receipt[];
+  /** Tags this turn wrote or wanted that are not on the owner's list; one question line each. */
+  tag_questions?: TagQuestion[];
   /** Set when the fast lane is on. "in_flight": the same message_id is still
    *  being handled, and nothing ran for this delivery. */
   route?: "fast" | "mixed" | "fallthrough" | "router_fallback" | "error" | "in_flight";

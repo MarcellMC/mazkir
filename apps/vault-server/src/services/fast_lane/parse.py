@@ -166,13 +166,13 @@ def _decode(response: Any) -> dict[str, Any]:
     return raw
 
 
-def parse_message(ctx: FastContext, claude, *, model: str, timeout_s: float) -> ParseResult:
+def parse_message(ctx: FastContext, claude, *, model: str, timeout_s: float, tag_list=None) -> ParseResult:
     try:
         response = claude.create_fast_parse(system=SYSTEM_PROMPT, content=build_user_content(ctx),
                                             schema=PARSE_SCHEMA, model=model, timeout_s=timeout_s)
     except Exception as e:
         raise ParseFailure(str(e)) from e
-    return validate(_decode(response), ctx.text)
+    return validate(_decode(response), ctx.text, tag_list=tag_list)
 
 
 def warm_up(claude, model: str, timeout_s: float) -> None:

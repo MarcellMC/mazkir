@@ -20,6 +20,8 @@ import type {
   Receipt,
   ReceiptUpdate,
   ReceiptActionResponse,
+  TagQuestionAction,
+  TagQuestionTapResult,
   LocationIngestResponse,
   TripTapResult,
   TripCard,
@@ -314,6 +316,9 @@ export function createApiClient(baseUrl: string, apiKey: string) {
     // A tap on a fast-lane receipt (spec §8.2): the server acts and re-renders.
     receiptAction: (turnId: string, line: string, action: string) =>
       request<ReceiptActionResponse>(`/fast/receipts/${encodeURIComponent(turnId)}/${encodeURIComponent(line)}/${encodeURIComponent(action)}`, { method: "POST" }),
+    // A tap on a tag question under a reply (tags spec §5): add, swap or remove.
+    tagQuestionAction: (id: string, action: TagQuestionAction) =>
+      request<TagQuestionTapResult>(`/tags/questions/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: "POST" }),
     // One raw location point (location spike L0, spec §4.2).
     postLocationPoint: (point: LocationPoint) =>
       request<LocationIngestResponse>("/locations/points", { method: "POST", body: JSON.stringify(point) }),

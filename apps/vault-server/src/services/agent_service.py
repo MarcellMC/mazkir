@@ -37,6 +37,7 @@ from src.services.tool_handlers.coding_handoff import (
 )
 from src.services.conversation_text import conversation_log_text
 from src.services.location import turn_receipts
+from src.services import tag_questions
 from src.services.tool_response import ErrorCode, err, ok
 from src.services.cards.store import CardWriteError
 from src.services.cards.taskbook import NotATask, TaskBook, due_of, priority_of
@@ -53,6 +54,12 @@ _HABIT_TICK_NOTE = (
     "do not call complete_habit for it."
 )
 
+# The create tools whose item gets the owner's message hashtags the model left off every
+# item, when the model calls them (ruling R12). On an update the model places them itself.
+OWNER_HASHTAG_TOOLS = frozenset({
+    "create_event", "save_knowledge", "create_card", "create_task", "create_habit", "create_goal",
+})
+
 # What a tool call looks like from the user's side while a fallthrough turn
 # works (spec §8.1): plain words, replacing a silent "typing…".
 _TOOL_STAGES = {
@@ -63,6 +70,7 @@ _TOOL_STAGES = {
     "list_goals": "Checking your goals…", "get_tokens": "Counting tokens…",
     "create_event": "Writing…", "update_event": "Writing…", "delete_event": "Writing…",
     "read_card": "Reading a card…", "create_card": "Writing…", "update_card": "Writing…",
+    "find_by_tag": "Searching tags…",
 }
 
 # Canonical task-priority scale (matches memory/AGENTS.md and the Telegram UI):
@@ -86,18 +94,6 @@ def _with_cancel(data: dict, event_id: str | None) -> dict:
     return data
 
 
-def _event_activity(params: dict) -> str | None:
-    """The event's activity, accepting the pre-rename `category` spelling.
-
-    `category` used to be the only tool parameter for this field and wrote
-    straight through to `activity`. An event now carries `activity` and
-    `category` as two separate axes, so the old name is misleading; it is kept
-    as a deprecated alias for one release. `activity` wins when both are sent.
-    """
-    activity = params.get("activity")
-    return activity if activity is not None else params.get("category")
-
-
 def _register_destructive_previews() -> None:
     """Register human-readable preview functions for all destructive tools.
 
@@ -119,9 +115,6 @@ def _register_destructive_previews() -> None:
 
     def _preview_complete_task(params: dict, ctx: Any) -> str:
         return f"Would mark task **{params.get('task_name', '?')}** as done"
-
-    def _preview_complete_habit(params: dict, ctx: Any) -> str:
-        return f"Would log completion of habit **{params.get('habit_name', '?')}**"
 
     def _preview_delete_event(params: dict, ctx: Any) -> str:
         """Name the event, not just its ID.
@@ -188,7 +181,6 @@ def _register_destructive_previews() -> None:
     register_preview_fn("delete_habit", _preview_delete_habit)
     register_preview_fn("archive_goal", _preview_archive_goal)
     register_preview_fn("complete_task", _preview_complete_task)
-    register_preview_fn("complete_habit", _preview_complete_habit)
     register_preview_fn("propose_coding_session", _preview_coding_session)
 
 CONFIDENCE_THRESHOLD = 0.85
@@ -255,6 +247,9 @@ class AgentResponse:
     confirmation_choices: list[dict] | None = None
     # Trip messages an edit redrew this turn; the bot sends each under the reply.
     trip_receipts: list[dict] = field(default_factory=list)
+    # Tags not on the owner's list that this turn wrote or wanted (tags spec §5): one
+    # question line each under the reply (`tag_questions.py`).
+    tag_questions: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -266,6 +261,9 @@ class PendingAction:
     executed_results: list[dict]
     pending_calls: list[dict]
     parent_span_context: SpanContext | None = None
+    # The owner's message the calls answer: a confirmed call's tags are the owner's
+    # only if they were in it (tags spec §10 call 1), not in the "yes".
+    message: str | None = None
 
 
 class AgentService:
@@ -286,6 +284,8 @@ class AgentService:
         cards: Any = None,
         card_store: Any = None,
         places_path: Path | None = None,
+        tag_list: Any = None,
+        tag_question_store: Any = None,
     ):
         self.claude = claude
         self.vault = vault
@@ -295,6 +295,9 @@ class AgentService:
         self.events = events
         self.coding_tasks = coding_tasks
         self._current_chat_id: int | None = None
+        # The owner's tag list (tags spec §5). None: tags pass through as given.
+        self.tag_list = tag_list
+        self.tag_question_store = tag_question_store
         self.skill_registry = skill_registry
         self.router = router
         # Memory cards: the four card tools exist only when an index is given.
@@ -583,6 +586,42 @@ class AgentService:
                 "risk": "safe",
                 "pre_hooks": ["validate_schema"],
             },
+            "find_by_tag": {
+                "schema": {
+                    "name": "find_by_tag",
+                    "description": (
+                        "Find everything that carries one of the owner's tags: knowledge and other "
+                        "vault notes (MOC boards too), cards, ledger blocks (their own tags and the "
+                        "linked card's) and checkbox lines in daily notes. A parent tag includes its "
+                        "children (explore finds explore/watch). By default only what is still open: "
+                        "no done todos, done or retired cards and tasks, or blocks that ended before "
+                        "today; pass open_only=false to include them. Each group lists at most 20 "
+                        "items, and `more` counts the rest per group. Use it for 'my watch list' or "
+                        "'what is tagged dev': a 'watch list' / 'reading list' is the "
+                        "explore/watch / explore/read tag (and listen, play likewise). "
+                        "`see_also` names listed tags ending in the one asked for; an unlisted "
+                        "name searches those instead (`searched`). Any other tag not on the "
+                        "owner's list answers with the closest listed tags."
+                    ),
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "tag": {"type": "string", "description": "The tag, with or without #; a variant works"},
+                            "open_only": {"type": "boolean", "description": "Drop done and past items (default true)"},
+                            "kinds": {
+                                "type": "array",
+                                "items": {"type": "string", "enum": ["notes", "cards", "blocks", "todos"]},
+                                "description": "Only these groups (default all four)",
+                            },
+                        },
+                        "required": ["tag"],
+                    },
+                },
+                "handler": self._tool_find_by_tag,
+                "risk": "safe",
+                "safe_for_parallel": True,
+                "pre_hooks": ["validate_schema"],
+            },
             "find_place": {
                 "schema": {
                     "name": "find_place",
@@ -845,7 +884,7 @@ class AgentService:
                             "repeat": {"type": "string", "description": "How it recurs: daily, weekly, 'weekly, <weekday>', monthly, 'monthly, last working day' or yearly (counted from `due`). A repeating task is never finished: completing it moves `due` to the next occurrence."},
                             "heads_up": {"type": "string", "description": "How long before `due` it starts showing as coming up, e.g. '3d', '2w' (default from priority)."},
                             "belongs_to": {"type": "string", "description": "Name of the card (a project or larger activity) this task is part of."},
-                            "category": {"type": "string", "description": "Category tag (default 'personal')"},
+                            "category": {"type": "string", "description": "Category tag, from the owner's tag list (## Tags, when there is one). Optional."},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
                         },
@@ -865,7 +904,7 @@ class AgentService:
                         "properties": {
                             "name": {"type": "string", "description": "Habit name"},
                             "frequency": {"type": "string", "description": "daily, weekly, 2x/week, 3x/week"},
-                            "category": {"type": "string", "description": "Category (default 'personal')"},
+                            "category": {"type": "string", "description": "Category tag, from the owner's tag list (## Tags, when there is one). Optional."},
                             "scheduled_at": {"type": ["string", "null"], "description": "Recurring daily slot HH:MM"},
                             "duration_minutes": {"type": ["integer", "null"]},
                             "_confidence": {"type": "number"},
@@ -1029,7 +1068,7 @@ class AgentService:
                         "properties": {
                             "name": {"type": "string", "description": "Note title"},
                             "content": {"type": "string", "description": "Note content"},
-                            "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags"},
+                            "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags from the owner's tag list (## Tags, when there is one)"},
                             "links": {"type": "array", "items": {"type": "string"}, "description": "[[wikilinks]]"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
@@ -1130,7 +1169,12 @@ class AgentService:
             "complete_habit": {
                 "schema": {
                     "name": "complete_habit",
-                    "description": "Mark a habit as completed for today. Updates streak and awards tokens.",
+                    "description": (
+                        "Mark a habit as completed for today. Updates streak and awards tokens. "
+                        "Call it without asking when what the user did is that habit, and say so in "
+                        "the reply. It must be the same activity, not a similar one: piano practice "
+                        "does not tick a guitar habit. When no habit is what they did, tick none."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -1142,8 +1186,9 @@ class AgentService:
                     },
                 },
                 "handler": self._tool_complete_habit,
-                "risk": "destructive",
-                "preview": True,
+                # Not destructive: logging what you did ticks its habit with no yes/no,
+                # as one tap in /habits does. A low confidence still asks.
+                "risk": "write",
                 "pre_hooks": ["validate_schema"],
             },
             "delete_task": {
@@ -1232,7 +1277,9 @@ class AgentService:
                         "a start or an end time; `ongoing: true` means it has begun and "
                         "has no end yet — the block a \"done at …\" closes, with "
                         "update_event. A block still going on from yesterday is listed "
-                        "too, under its own `date`. Reaches the calendar, so it is not free. "
+                        "too, under its own `date`. `tags` are the block's own; `card_tags` "
+                        "come from its linked card, read-only — never send them back to "
+                        "update_event. Reaches the calendar, so it is not free. "
                         "For a trip's stops and times, call get_trip."
                     ),
                     "input_schema": {
@@ -1369,11 +1416,12 @@ class AgentService:
                                 "properties": {"lat": {"type": "number"}, "lng": {"type": "number"}, "name": {"type": "string"}},
                                 "description": "Location (optional)",
                             },
-                            "activity": {
-                                "type": "string",
+                            "tags": {
+                                "type": "array", "items": {"type": "string"},
                                 "description": (
-                                    "What the time is spent doing, e.g. walk, work, commute, meal (optional). "
-                                    "This is the activity axis of the event, not its life category."
+                                    "Tags for what the time was, from the owner's tag list "
+                                    "(## Tags, when there is one). Optional. Tags the linked "
+                                    "card already has are read through it, not stored."
                                 ),
                             },
                             "photo_path": {"type": "string", "description": "Path to photo (optional)"},
@@ -1409,7 +1457,7 @@ class AgentService:
                 "schema": {
                     "name": "update_event",
                     "description": (
-                        "Update an existing event's fields (name, start_time, end_time, location, activity). "
+                        "Update an existing event's fields (name, start_time, end_time, location, tags). "
                         "Use list_events first to find the event ID. "
                         + _HABIT_TICK_NOTE
                     ),
@@ -1467,16 +1515,17 @@ class AgentService:
                                 "properties": {"lat": {"type": "number"}, "lng": {"type": "number"}, "name": {"type": "string"}},
                                 "description": "New location",
                             },
-                            "activity": {
-                                "type": "string",
-                                "description": (
-                                    "New activity — what the time is spent doing, e.g. walk, work, commute. "
-                                    "Not the event's life category."
-                                ),
-                            },
                             "card": {
                                 "type": ["string", "null"],
                                 "description": "A memory card this block belongs to (its name or alias): an activity, person or group, never a place (a place goes in `location`). Optional. Send null to remove the link.",
+                            },
+                            "tags": {
+                                "type": "array", "items": {"type": "string"},
+                                "description": (
+                                    "The block's tags, from the owner's tag list (## Tags, when there is one). "
+                                    "Replaces its own tags: send the full list of its own (list_events' "
+                                    "`tags`). Tags its card already gives it (`card_tags`) are not stored."
+                                ),
                             },
                             "revert_fields": {
                                 "type": "array", "items": {"type": "string"},
@@ -1769,7 +1818,9 @@ class AgentService:
                         "attachment_count": len(attachments or []),
                     },
                 ) as span:
-                    with with_span_status(span), turn_receipts.collecting() as trip_receipts:
+                    with with_span_status(span), turn_receipts.collecting() as trip_receipts, \
+                            tag_questions.collecting(self.tag_question_store) as questions, \
+                            tag_questions.owner_message(text):
                         if len(text or "") > 2000:
                             span.set_attribute("truncated", True)
                         result = self._handle_message_inner(
@@ -1777,6 +1828,7 @@ class AgentService:
                             skill=skill, prior_actions=prior_actions, text_handled=text_handled,
                         )
                         result.trip_receipts = list(trip_receipts)
+                        result.tag_questions = list(questions)
                     _output_text = result.response[:2000]
                     span.set_attribute(SpanAttributes.OUTPUT_VALUE, _output_text)
                     if len(result.response) > 2000:
@@ -1940,9 +1992,13 @@ class AgentService:
             ) as span:
                 if len(user_response) > 2000:
                     span.set_attribute("truncated", True)
-                with turn_receipts.collecting() as trip_receipts:
+                # A confirmed call's tags are judged against the message that asked, not the "yes".
+                with turn_receipts.collecting() as trip_receipts, \
+                        tag_questions.collecting(self.tag_question_store) as questions, \
+                        tag_questions.owner_message(pending.message if pending else None):
                     result = self._handle_confirmation_inner(chat_id, action_id, user_response)
                     result.trip_receipts = list(trip_receipts)
+                    result.tag_questions = list(questions)
                 _conf_output = result.response[:2000]
                 span.set_attribute(SpanAttributes.OUTPUT_VALUE, _conf_output)
                 if len(result.response) > 2000:
@@ -1965,7 +2021,9 @@ class AgentService:
             if answer in _AFFIRMATIVE or chosen_mode:
                 tool_results = list(pending.executed_results)
                 pre_tools_audit: list[dict] = []
-                for call in pending.pending_calls:
+                shares = tag_questions.claim_batch(
+                    [(c["name"], c["input"]) for c in pending.pending_calls], self.tag_list)
+                for call, share in zip(pending.pending_calls, shares):
                     params = dict(call["input"])
                     # The gate's answer *is* the lane. Without this the tool
                     # would run with its default whichever button was pressed.
@@ -1973,7 +2031,7 @@ class AgentService:
                         params["session_mode"] = chosen_mode
                     reasoning = params.get("_reasoning")
                     confidence, _ = self._check_confidence(call["name"], params)
-                    result = self._execute_tool(call["name"], params, confidence=confidence, action="auto_execute")
+                    result = self._execute_claimed(call["name"], params, confidence, share)
                     tool_results.append({
                         "type": "tool_result",
                         "tool_use_id": call["id"],
@@ -2271,6 +2329,7 @@ class AgentService:
                                 executed_results=executed,
                                 pending_calls=needs_confirmation,
                                 parent_span_context=current_ctx if current_ctx.is_valid else None,
+                                message=tag_questions.current_message(),
                             )
 
                             for call in needs_confirmation:
@@ -2801,6 +2860,21 @@ class AgentService:
                 "not loaded below, create_card or update_card to change what Mazkir remembers.",
                 *card_lines,
             ])
+        tag_lines = self.tag_list.prompt_lines() if self.tag_list is not None else []
+        if tag_lines:
+            parts.extend([
+                "",
+                "## Tags",
+                "The owner's tag list. Use only these tags (a variant is written as its tag). "
+                "To suggest a new one, propose it: pass it in the tool's tags anyway; it is not "
+                "written, and the owner is asked whether to add it. A tag the owner typed is "
+                "kept and asked about by the server, so never ask about tags yourself. "
+                "A tool's result says `tags_written` (what the item now has) and "
+                "`tags_proposed` (not written; the owner is asked below your reply): say only "
+                "`tags_written` were applied, and mention a proposal only as a suggestion "
+                "awaiting the owner's ✓, never as done.",
+                *(f"- {line}" for line in tag_lines),
+            ])
         return "\n".join(parts)
 
     def _build_system_prompt(self, context) -> str:
@@ -2858,6 +2932,16 @@ class AgentService:
                 parts.extend(["", location_now.context_line(rt, self._current_chat_id or 0)])
         except Exception as e:
             logger.debug(f"Could not describe where the user is: {type(e).__name__}")
+
+        # The owner's hashtags and how each resolves (ruling R12): the model places them,
+        # code adds what it leaves off, and the reply's buttons ask, never the model's prose.
+        try:
+            hashtag_lines = tag_questions.hashtags_prompt(
+                tag_questions.current_message(), self.tag_list, self.tag_question_store)
+            if hashtag_lines:
+                parts.extend(["", *hashtag_lines])
+        except Exception as e:
+            logger.debug(f"Could not describe the message's hashtags: {type(e).__name__}")
 
         selected = getattr(self, "_selected_date", None)
         if selected and selected != now.strftime("%Y-%m-%d"):
@@ -2933,7 +3017,19 @@ class AgentService:
                 span.set_attribute("tool.confidence_threshold", float(threshold) if threshold is not None else 0.0)
                 span.set_attribute("tool.confidence_score", float(confidence) if confidence is not None else 1.0)
                 span.set_attribute("confirmation.required", action == "needs_confirmation")
-                result = self._execute_tool_inner(name, params, risk)
+                # The owner's hashtags left off every item go onto what a model-called
+                # create tool writes (ruling R12); a `run_tool` call nested in it (fast
+                # lane, location writer) adds none, since those store their own. A call
+                # that fails gives back the tags it placed.
+                with tag_questions.tool_call(
+                        not _trusted_fast and name in OWNER_HASHTAG_TOOLS) as tag_call:
+                    try:
+                        result = self._execute_tool_inner(name, params, risk)
+                    except BaseException:
+                        tag_questions.unplace(tag_call)
+                        raise
+                    if not (isinstance(result, dict) and result.get("ok", True)):
+                        tag_questions.unplace(tag_call)
                 if isinstance(result, dict):
                     summary = _summarize_result(result)
                     _tool_output_str = json.dumps(summary)[:2000]
@@ -2965,7 +3061,63 @@ class AgentService:
             ctx={"vault": self.vault, "memory": self.memory, "calendar": self.calendar, "events": self.events},
         )
 
-    def run_tool(self, name: str, params: dict, *, source: str = "fast_lane") -> dict:
+    def _sort_tags(self, tags: Any, keep: Any = ()) -> tuple[list[str], list]:
+        """A tool's tags through the owner's list (tags spec §5): what to write, and the
+        questions to ask once the item is written (`_ask_tags`). `keep`: the item's tags now."""
+        write, asks = tag_questions.sort_tags(tags, tag_list=self.tag_list,
+                                              message=tag_questions.current_message(), keep=keep)
+        tag_questions.place(write, self.tag_list)
+        return write, asks
+
+    def _with_owner_hashtags(self, tags: Any) -> list:
+        """`tags` (a list, a string or None), placed, and then the owner's message hashtags
+        no item has yet this turn, when a create tool the model called is running (ruling
+        R12); `_sort_tags` sorts them."""
+        if tags is None:
+            tags = []
+        elif isinstance(tags, str):
+            tags = [tags]
+        tag_questions.place(tags, self.tag_list)
+        return [*tags, *tag_questions.owner_hashtags(self.tag_list)]
+
+    def _ask_tags(self, asks: list, item_ref: dict) -> list:
+        """Ask about `asks` on `item_ref`; returns those still standing (`tag_report`)."""
+        return tag_questions.ask(asks, tag_list=self.tag_list, item_ref=item_ref)
+
+    def _tag_fold(self, tag: Any) -> str:
+        """A tag compared as the list would write it: its listed name, else as given."""
+        clean = str(tag or "").strip().lstrip("#").strip()
+        listed = self.tag_list.normalize(clean) if self._tags_listed() and clean else None
+        return (listed or clean).casefold()
+
+    def _drop_card_only_tags(self, sent: list, event: dict) -> list:
+        """`sent` less the tags `event` has only through its card (final review I2), unless
+        the owner typed the tag (ruling R10): then it is the block's own, card or not."""
+        from src.services.events_service import card_tags
+        if self.cards is None or not event.get("card"):
+            return sent
+        inherited = {self._tag_fold(t) for t in card_tags(event, self.cards)}
+        if not inherited:
+            return sent
+        return [t for t in sent if self._tag_fold(t) not in inherited or self._owner_typed(t)]
+
+    def _owner_typed(self, tag: Any) -> bool:
+        """Whether the owner's message names `tag` (as a hashtag or a whole word, any case);
+        with no tag list, the same comparison on the tag as given."""
+        message = tag_questions.current_message()
+        clean = str(tag or "").strip().lstrip("#").strip()
+        if not message or not clean:
+            return False
+        if self.tag_list is not None:
+            return self.tag_list.owner_typed(clean, message)
+        from src.services.cards.index import _alias_pattern
+        return bool(_alias_pattern(clean).search(message))
+
+    def _tags_listed(self) -> bool:
+        return self.tag_list is not None and self.tag_list.active()
+
+    def run_tool(self, name: str, params: dict, *, source: str = "fast_lane",
+                 message: str | None = None) -> dict:
         """Run one registered tool the way the agent loop does (fast-lane spec §7.5).
 
         The same pre-hooks, handler, post-hooks, audit log and span as an agent
@@ -2974,7 +3126,14 @@ class AgentService:
 
         This is the only entry point that lets a hidden `_fast` argument
         reach the handler — see `_execute_tool`'s `_trusted_fast` guard.
+
+        `message` is the owner's message the call answers, for a caller outside a turn
+        (the fast lane runs before `handle_message`): tags in it are the owner's
+        (tags spec §10 call 1). Without it the turn's own message, if any, holds.
         """
+        if message is not None:
+            with tag_questions.owner_message(message):
+                return self._execute_tool(name, params, confidence=1.0, action=source, _trusted_fast=True)
         return self._execute_tool(name, params, confidence=1.0, action=source, _trusted_fast=True)
 
     def _execute_tool_batch(self, calls: list[dict], gate_info: dict) -> list[tuple[dict, float, str | None, dict]]:
@@ -2994,11 +3153,18 @@ class AgentService:
         if not calls:
             return []
 
-        if len(calls) == 1:
-            call = calls[0]
+        # The tags the batch's calls carry are placed before any runs (ruling R13), so a
+        # create running first, or at once, never takes a hashtag another call carries.
+        shares = tag_questions.claim_batch([(c["name"], c["input"]) for c in calls], self.tag_list)
+        share_of = {id(c): share for c, share in zip(calls, shares)}
+
+        def _run_call(call: dict) -> tuple[dict, float, str | None, dict]:
             confidence, reasoning = gate_info[call["id"]]
-            result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-            return [(call, confidence, reasoning, result)]
+            result = self._execute_claimed(call["name"], call["input"], confidence, share_of.get(id(call), []))
+            return (call, confidence, reasoning, result)
+
+        if len(calls) == 1:
+            return [_run_call(calls[0])]
 
         all_parallel_safe = all(
             self.tools.get(c["name"], {}).get("safe_for_parallel", False) for c in calls
@@ -3006,12 +3172,7 @@ class AgentService:
 
         if not all_parallel_safe:
             # Serial path
-            out = []
-            for call in calls:
-                confidence, reasoning = gate_info[call["id"]]
-                result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-                out.append((call, confidence, reasoning, result))
-            return out
+            return [_run_call(call) for call in calls]
 
         # Parallel path — each call runs in its own thread with its own OTel span
         logger.info(
@@ -3029,13 +3190,18 @@ class AgentService:
         # context and attach it in each worker so spans parent correctly.
         from opentelemetry import context as _otel_context
         parent_otel_ctx = _otel_context.get_current()
+        # Likewise the turn's collectors (trip receipts, tag questions): `run_in_executor`
+        # does not copy context, so each worker runs in a copy of the caller's.
+        import contextvars as _contextvars
+        parent_vars = _contextvars.copy_context()
 
         def _run_one(call: dict) -> tuple[dict, float, str | None, dict]:
+            return parent_vars.copy().run(_run_one_here, call)
+
+        def _run_one_here(call: dict) -> tuple[dict, float, str | None, dict]:
             token = _otel_context.attach(parent_otel_ctx)
             try:
-                confidence, reasoning = gate_info[call["id"]]
-                result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-                return (call, confidence, reasoning, result)
+                return _run_call(call)
             finally:
                 _otel_context.detach(token)
 
@@ -3068,12 +3234,19 @@ class AgentService:
                 "parallel_executor: parallel dispatch failed (%s), falling back to serial", e,
                 extra={"event_type": "parallel_executor", "mode": "serial_fallback"},
             )
-            out = []
-            for call in calls:
-                confidence, reasoning = gate_info[call["id"]]
-                result = self._execute_tool(call["name"], call["input"], confidence=confidence, action="auto_execute")
-                out.append((call, confidence, reasoning, result))
-            return out
+            return [_run_call(call) for call in calls]
+
+    def _execute_claimed(self, name: str, params: dict, confidence: float | None, share: list) -> dict:
+        """`_execute_tool` for a call of a batch whose carried tags were placed beforehand
+        (`claim_batch`): a call that fails gives its share back."""
+        try:
+            result = self._execute_tool(name, params, confidence=confidence, action="auto_execute")
+        except BaseException:
+            tag_questions.release(share)
+            raise
+        if not (isinstance(result, dict) and result.get("ok", True)):
+            tag_questions.release(share)
+        return result
 
     def _describe_pending_calls(
         self, calls: list[dict], preview_texts: dict[str, str] | None = None
@@ -3354,12 +3527,21 @@ class AgentService:
         due = params.get("due") or params.get("due_date") or None
         book = self._task_book
         if book is not None:
+            # The category is a tag under the tag list's rules (tags spec §10 call 3): an
+            # owner's is kept and asked about, Mazkir's must be listed or is proposed, and
+            # none is invented. With no list, as given. The owner's message hashtags no item
+            # has yet follow it when the model called this (ruling R12).
+            category = params.get("category")
+            if self._tags_listed():
+                category_tags, tag_asks = self._sort_tags(self._with_owner_hashtags([category] if category else []))
+            else:
+                category_tags, tag_asks = self._sort_tags(self._with_owner_hashtags([category or "personal"]))
             try:
                 card = book.create(
                     params["name"],
                     priority=params.get("priority", 3),
                     due=due,
-                    tags=[params.get("category") or "personal"],
+                    tags=category_tags,
                     belongs_to=params.get("belongs_to") or None,
                     repeat=params.get("repeat") or None,
                     heads_up=params.get("heads_up") or None,
@@ -3368,8 +3550,10 @@ class AgentService:
                 )
             except CardWriteError as e:
                 return err(e.code, e.message)
+            tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": card.path})
             data = {"created": card.name, "path": card.path, "priority": priority_of(card),
-                    "due": due_of(card).isoformat() if due_of(card) else None}
+                    "due": due_of(card).isoformat() if due_of(card) else None,
+                    **tag_questions.tag_report(card.tags, tag_asks)}
             if card.meta.get("repeat"):
                 data["repeat"] = card.meta["repeat"]
             return ok(data, items=[card.path])
@@ -3390,41 +3574,59 @@ class AgentService:
                 "path": result["path"],
                 "priority": result["metadata"].get("priority"),
                 "due_date": result["metadata"].get("due_date"),
+                **tag_questions.tag_report(result["metadata"].get("tags") or [], []),
             },
             items=[result["path"]],
         )
 
     def _tool_create_habit(self, params: dict) -> dict:
+        # The category is a tag under the tag list's rules, as for create_task; with no
+        # list, VaultService keeps it as given. Creation never waits on a question.
+        category = params.get("category")
+        category_tags, tag_asks = None, []
+        if self._tags_listed():
+            category_tags, tag_asks = self._sort_tags(self._with_owner_hashtags([category] if category else []))
+        else:
+            with_owner = self._with_owner_hashtags([category or "personal"])
+            if len(with_owner) > 1:   # the owner's hashtags; else VaultService keeps the category
+                category_tags, tag_asks = self._sort_tags(with_owner)
         try:
             result = self.vault.create_habit(
                 name=params["name"],
                 frequency=params.get("frequency", "daily"),
-                category=params.get("category", "personal"),
+                category=category or "personal",
                 scheduled_at=params.get("scheduled_at"),
                 duration_minutes=params.get("duration_minutes"),
+                tags=category_tags,
             )
         except CardWriteError as e:   # a habit card: a taken name, an invalid field
             return err(e.code, e.message)
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
         return ok(
             {
                 "created": result["metadata"]["name"],
                 "path": result["path"],
                 "frequency": result["metadata"].get("frequency"),
+                **tag_questions.tag_report(result["metadata"].get("tags") or [], tag_asks),
             },
             items=[result["path"]],
         )
 
     def _tool_create_goal(self, params: dict) -> dict:
+        extra, tag_asks = self._sort_tags(self._with_owner_hashtags([]))
         result = self.vault.create_goal(
             name=params["name"],
             priority=params.get("priority", "medium"),
             target_date=params.get("target_date"),
             start_date=params.get("start_date"),
+            tags=extra or None,
         )
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
         return ok(
             {
                 "created": result["metadata"]["name"],
                 "path": result["path"],
+                **tag_questions.tag_report(result["metadata"].get("tags") or [], tag_asks),
             },
             items=[result["path"]],
         )
@@ -3443,10 +3645,23 @@ class AgentService:
         }
         if "due_date" in params and "due" not in params:
             changes["due"] = params["due_date"]  # the old name, written as `due`
+        # The category is a tag under the tag list's rules, as in create_task (call 3).
+        tag_asks: list = []
+        if changes.get("category") and self._tags_listed():
+            written, tag_asks = self._sort_tags([changes["category"]], keep=card.tags)
+            if written:
+                changes["category"] = written[0]
+            else:
+                changes.pop("category")   # Mazkir's unlisted category: proposed, not written
         try:
             result = book.update(card.name, changes, note=params.get("append_note"), today=self._card_today())
         except CardWriteError as e:
             return err(e.code, e.message)
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
+        if "category" in params:
+            updated = book.find(result.get("name") or card.name)
+            result = {**result, **tag_questions.tag_report(
+                updated.tags if updated is not None else card.tags, tag_asks)}
         event_id = card.meta.get("google_event_id")
         if event_id and card.status in ("retired", "done") and changes.get("status") == "active":
             # archive_task cancelled it: the sync_to_calendar hook puts it back before syncing.
@@ -3502,10 +3717,10 @@ class AgentService:
 
         self.vault.write_file(path, meta, body)
 
-        return ok(
-            {"path": path, "name": meta.get("name", ""), "changes": history_lines},
-            items=[path],
-        )
+        data = {"path": path, "name": meta.get("name", ""), "changes": history_lines}
+        if "category" in params:
+            data.update(tag_questions.tag_report(meta.get("tags") or [], []))
+        return ok(data, items=[path])
 
     def _tool_update_habit(self, params: dict) -> dict:
         from src.services.resolver import resolve_item
@@ -3591,14 +3806,18 @@ class AgentService:
         )
 
     def _tool_save_knowledge(self, params: dict) -> dict:
+        tags, tag_asks = self._sort_tags(self._with_owner_hashtags(params.get("tags", [])))
         result = self.memory.save_knowledge(
             name=params["name"],
             content=params["content"],
-            tags=params.get("tags", []),
+            tags=tags,
             links=params.get("links", []),
             source="conversation",
         )
-        return ok({"saved": result["path"]}, items=[result["path"]])
+        tag_asks = self._ask_tags(tag_asks, {"kind": "file", "path": result["path"]})
+        written = (result.get("metadata") or {}).get("tags", tags)
+        return ok({"saved": result["path"], **tag_questions.tag_report(written, tag_asks)},
+                  items=[result["path"]])
 
     def _tool_attach_to_daily(self, params: dict) -> dict:
         import datetime as dt
@@ -3828,14 +4047,26 @@ class AgentService:
             return err(ErrorCode.EXTERNAL_FAILURE, "The card store is not available.")
         return None
 
+    def _tool_find_by_tag(self, params: dict) -> dict:
+        from src.services.tag_search import find_by_tag
+        return find_by_tag(params, tag_list=self.tag_list, vault=self.vault, events=self.events,
+                           cards=self.cards, today=self._card_today())
+
     def _tool_read_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import read_card
         return read_card(self.cards, self.events, self.vault, params, self._card_today())
 
     def _tool_create_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import create_card
-        return self._card_store_or_error() or create_card(self.card_store, params, self._card_today(),
-                                                          places_path=self.places_path)
+        fields = params.get("fields") or {}
+        if isinstance(fields, dict) and (fields.get("tags") is None or isinstance(fields["tags"], list)):
+            sent = fields.get("tags") or []
+            with_owner = self._with_owner_hashtags(sent)
+            if len(with_owner) > len(sent):
+                params = {**params, "fields": {**fields, "tags": with_owner}}
+        return self._card_store_or_error() or create_card(
+            self.card_store, params, self._card_today(), places_path=self.places_path,
+            tag_list=self.tag_list, message=tag_questions.current_message())
 
     def _calendar_card(self, name: Any):
         """The habit or task card `name` names, when it has a Google event; else None."""
@@ -3847,7 +4078,11 @@ class AgentService:
     def _tool_update_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import update_card
         before = self._calendar_card(params.get("name"))
-        result = self._card_store_or_error() or update_card(self.card_store, params, self._card_today())
+        current = self.cards.get(params.get("name") or "") if self.cards is not None else None
+        result = self._card_store_or_error() or update_card(
+            self.card_store, params, self._card_today(),
+            tag_list=self.tag_list, message=tag_questions.current_message(),
+            current_tags=current.tags if current is not None else ())
         status = (params.get("fields") or {}).get("status")
         if result.get("ok") and before is not None and status and status != before.status:
             # Retiring a habit or task by hand stops its Google entry, as delete_habit and
@@ -3930,7 +4165,7 @@ class AgentService:
     def _tool_list_events(self, params: dict) -> dict:
         import datetime as dt
         from src.services.approval import still_running
-        from src.services.events_service import is_complete
+        from src.services.events_service import card_tags, is_complete, own_tags
 
         date = params.get("date", dt.date.today().isoformat())
         if not self.events:
@@ -3947,7 +4182,8 @@ class AgentService:
                 "start_time": e.get("start_time"),
                 "end_time": e.get("end_time"),
                 "location": e.get("location"),
-                "activity": e.get("activity"),
+                "tags": own_tags(e),
+                "card_tags": card_tags(e, self.cards),
                 "complete": is_complete(e),
                 "logical_id": e.get("logical_id"),
                 "photo_count": len(e.get("photos", [])),
@@ -3977,7 +4213,8 @@ class AgentService:
                         "start_time": e.get("start_time"),
                         "end_time": None,
                         "location": e.get("location"),
-                        "activity": e.get("activity"),
+                        "tags": own_tags(e),
+                        "card_tags": card_tags(e, self.cards),
                         "complete": False,
                         "ongoing": True,
                         "logical_id": e.get("logical_id"),
@@ -4306,6 +4543,30 @@ class AgentService:
             )
         return link, None
 
+    def _rival_tag(self, name: str | None, aliases: Any = (), own_tags: Any = (),
+                   among: list | None = None) -> str | None:
+        """The tag a card or habit is about instead of the owner's hashtag: `music/guitar` for
+        "Practice guitar" when the message says #piano. None when nothing clashes, or when the
+        owner's message names that other tag too. `among` keeps to the hashtags on one item."""
+        if not self._tags_listed():
+            return None
+        hashtags = tag_questions.message_hashtags(self.tag_list)
+        if among is not None:
+            sent = {self._tag_fold(t) for t in among}
+            hashtags = [t for t in hashtags if self._tag_fold(t) in sent]
+        rival = self.tag_list.rival(hashtags, [name, *(aliases or ())], own_tags)
+        return None if rival is None or self._owner_typed(rival) else rival
+
+    def _rival_card(self, link: str | None, sent: list) -> str | None:
+        """Why a block carrying `sent` is not linked to `link`'s card, or None when it may be."""
+        from src.services.cards.facts import block_card
+        card = block_card(self.cards, {"card": link}) if link else None
+        rival = self._rival_tag(card.name, card.aliases, card.tags, sent) if card is not None else None
+        if rival is None:
+            return None
+        return (f"{card.name} is about {rival}, not what the owner tagged this: "
+                "not linked, and its habit is not this one")
+
     def _tool_create_event(self, params: dict) -> dict:
         import datetime as dt
         if not self.events:
@@ -4351,6 +4612,25 @@ class AgentService:
         fields = dict(fast.get("fields") or {})
         if card_link:
             fields["card"] = card_link
+        # The tool's own tags win over a fast-lane field, through the owner's tag list.
+        tag_asks: list = []
+        model_tags = params.get("tags") or []
+        if isinstance(model_tags, str):
+            model_tags = [model_tags]
+        sent = self._with_owner_hashtags(model_tags)
+        owner_added = len(sent) > len(model_tags)
+        card_skipped = self._rival_card(card_link, sent)
+        if card_skipped:
+            card_link = None
+            fields.pop("card", None)
+        if "tags" in params or owner_added:
+            # Its card's tags are read through the link, never copied (final review I2).
+            sent = self._drop_card_only_tags(sent, {"card": card_link})
+            event_tags, tag_asks = self._sort_tags(sent)
+            if event_tags:
+                fields["tags"] = event_tags
+            else:
+                fields.pop("tags", None)
 
         # Extract HH:MM for GCal (strip date prefix if present)
         def _extract_hhmm(iso_time: str | None) -> str | None:
@@ -4478,7 +4758,6 @@ class AgentService:
                 start_time=frag_start,
                 end_time=frag_end,
                 location=params.get("location"),
-                activity=_event_activity(params),
                 photo_path=params.get("photo_path"),
                 caption=params.get("caption"),
                 wikilinks=params.get("wikilinks"),
@@ -4496,7 +4775,18 @@ class AgentService:
                 "end_time": frag_end,
             })
 
+        standing = tag_asks
+        for row in rows:
+            standing = self._ask_tags(tag_asks, {"kind": "event", "date": row["date"], "event_id": row["event_id"]})
+        # A fast-lane block's own hashtags are placed too, so the agent's items in a mixed
+        # turn do not take them again (ruling R12).
+        tag_questions.place(fields.get("tags"), self.tag_list)
+
         result = dict(created[0])
+        if "tags" in params or owner_added:
+            result.update(tag_questions.tag_report(fields.get("tags") or [], standing))
+        if card_skipped:
+            result["card_skipped"] = card_skipped
         result["event_id"] = result.pop("id")
         result["complete"] = complete
         # The interval as it was actually stored, so the reply quotes the
@@ -4666,12 +4956,8 @@ class AgentService:
                 )
         if "location" in params:
             updates["location"] = params["location"]
-        # `category` is the pre-rename name for this field; accept it for one
-        # release, with `activity` winning when both are supplied.
-        if "activity" in params:
-            updates["activity"] = params["activity"]
-        elif "category" in params:
-            updates["activity"] = params["category"]
+        # What the time was is the block's `tags` (below); the free-form `activity`
+        # and its older `category` spelling retired (tags spec §6).
 
         # A duration is the second half of a partial capture: "just got back
         # from the dog walk" writes an end and no start, and "it was 40
@@ -4745,12 +5031,30 @@ class AgentService:
                 updates[key] = value
         if fast.get("state") in ("approved", "dismissed"):
             updates["state"] = fast["state"]
+        on_block = params.get("tags") if "tags" in params else next(
+            (e.get("tags") for e in self.events.get_events(current_date) if e["id"] == event_id), None)
+        card_skipped = self._rival_card(card_link, [on_block] if isinstance(on_block, str) else on_block or [])
+        if card_skipped:
+            card_link = None
         # The tool's own `card` param wins over a fast-lane field; null unlinks.
         if self.cards is not None and "card" in params:
             if params["card"] is None:
                 updates["card"] = None
             elif card_link:
                 updates["card"] = card_link
+        # `tags` replaces the block's own tags, through the owner's tag list.
+        tag_asks: list = []
+        if "tags" in params:
+            stored_now = next(
+                (e for e in self.events.get_events(current_date) if e["id"] == event_id), {})
+            sent = params.get("tags") or []
+            if isinstance(sent, str):
+                sent = [sent]
+            # A tag the block has only through its card stays the card's (final review I2):
+            # list_events shows it apart, and storing it would copy it onto the block.
+            sent = self._drop_card_only_tags(
+                sent, {**stored_now, "card": updates.get("card", stored_now.get("card"))})
+            updates["tags"], tag_asks = self._sort_tags(sent, keep=stored_now.get("tags") or ())
 
         # Every field the user names in an edit is a field they have now
         # claimed: without pinning, the next merge puts the source's value
@@ -4775,6 +5079,11 @@ class AgentService:
             return err(ErrorCode.PATH_NOT_FOUND, result["error"], details={"event_id": event_id})
 
         stored_date = result.get("date", current_date)
+        tag_asks = self._ask_tags(tag_asks, {"kind": "event", "date": stored_date, "event_id": event_id})
+        if "tags" in updates:
+            result.update(tag_questions.tag_report(updates["tags"], tag_asks))
+        if card_skipped:
+            result["card_skipped"] = card_skipped
         fragments = [] if result.get("moved_from") else self._update_fragments(
             stored_date, event_id, result.get("event") or {}, updates, user_set_fields,
             params.get("revert_fields"), defer_sync=bool(fast.get("defer_calendar_sync")))
@@ -4828,7 +5137,7 @@ class AgentService:
 
     # What a block *is*, as opposed to when its piece of the day is: shared by
     # every fragment of a block split at midnight.
-    _SHARED_FRAGMENT_FIELDS = ("name", "activity", "location")
+    _SHARED_FRAGMENT_FIELDS = ("name", "location", "tags")
 
     def _update_fragments(self, date: str, event_id: str, event: dict, updates: dict,
                           user_set_fields: list[str], revert_fields: list[str] | None,
@@ -4837,7 +5146,7 @@ class AgentService:
 
         `create_event` splits a cross-midnight block into one row per day
         sharing a `logical_id`. To the user it is one block, so a name,
-        activity or place edit on either half applies to all of them
+        tag or place edit on either half applies to all of them
         (2026-11-15: renaming the 14th's half of a night at a bar left the
         15th's half under its old name). Times stay per fragment.
         """
@@ -4987,6 +5296,16 @@ class AgentService:
             return resolved
 
         path = resolved["data"]["path"]
+        meta = next((h["metadata"] for h in self.vault.list_active_habits() if h["path"] == path), {})
+        from src.services.cards.habitbook import aliases_of
+        rival = self._rival_tag(meta.get("name"), aliases_of(meta), meta.get("tags"))
+        if rival:
+            return err(
+                ErrorCode.STATE_CONFLICT,
+                f"'{meta.get('name')}' is about {rival}, not what the owner tagged this message: "
+                "not ticked. Do not ask about it; what they did is logged without this habit.",
+                details={"path": path, "rival_tag": rival},
+            )
         # Shared with PATCH /habits/{name}: one implementation of what a
         # completion means, so the tool and the inline keyboard cannot
         # disagree about the same habit.

@@ -52,8 +52,10 @@ def test_a_record_over_sleep_waits_as_a_proposal():
 
 
 def test_the_activity_tag_counts_as_the_same_activity():
-    dev = block("d", "Evening coding", "2026-09-28T20:00:00", None, activity="dev")
-    assert match_record("Mazkir", ("dev",), at(20, 0), at(22, 0), [dev], TZ).kind == "close"
+    dev = block("d", "Evening coding", "2026-09-28T20:00:00", None, tags=["dev"])
+    keys = frozenset({"dev"})   # the time matrix's activities (tags spec §10 call 4)
+    assert match_record("Mazkir", ("dev",), at(20, 0), at(22, 0), [dev], TZ, activity_keys=keys).kind == "close"
+    assert match_record("Mazkir", ("dev",), at(20, 0), at(22, 0), [dev], TZ).kind != "close"
 
 
 def test_dismissed_blocks_never_match(tmp_path):

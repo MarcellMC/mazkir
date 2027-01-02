@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from src.auth import verify_api_key
 from src.config import settings
+from src.services import tag_questions
 from src.services.tracing_helpers import set_payload_provenance
 
 logger = logging.getLogger(__name__)
@@ -180,7 +181,10 @@ def get_fast_turn_deps(agent):
                     memory=get_memory(), actions_dir=data / "actions", places_path=data / "places.json",
                     suggestions_path=data / "fast-lane-suggestions.json",
                     # Without it the parse runs with no skill catalog to pick a fallthrough skill from.
-                    skills_dir=settings.skills_dir, cards=get_cards())
+                    skills_dir=settings.skills_dir, cards=get_cards(),
+                    # The agent's own list and store, so a fast-lane write asks as the agent's does.
+                    tag_list=getattr(agent, "tag_list", None),
+                    tag_questions=getattr(agent, "tag_question_store", None))
     return deps, get_calendar()
 
 
@@ -287,6 +291,7 @@ def _on_reply(*, response: str, route: str, receipt: dict | None, result=None) -
         "receipt": receipt,
         "route": route,
         "trip_receipts": result.trip_receipts if result else [],
+        "tag_questions": result.tag_questions if result else [],
     }
 
 
@@ -334,11 +339,7 @@ async def _on_turn(body: MessageRequest, agent, *, stream: bool, emit) -> dict:
 async def _on_turn_claimed(body: MessageRequest, agent, *, stream: bool, emit) -> dict:
     from zoneinfo import ZoneInfo
 
-    from src.services.fast_lane import act
     from src.services.fast_lane import context as context_module
-    from src.services.fast_lane import turn as turn_module
-    from src.services.fast_lane.receipt import render_receipt
-    from src.services.fast_lane.shadow import ShadowSettings
 
     kwargs = _prepare_agent_kwargs(body)
     now = datetime.datetime.now(ZoneInfo(settings.vault_timezone))
@@ -360,6 +361,23 @@ async def _on_turn_claimed(body: MessageRequest, agent, *, stream: bool, emit) -
             stage_callback=lambda s: emit({"stage": s}),
         )
         return _on_reply(response=result.response, route="router_fallback", receipt=None, result=result)
+
+    # One tag-question turn for the whole request (tags spec §5): the fast lane and the
+    # agent share it, so a tag both write is one question whose refs cover both items.
+    # The worker threads see it through asyncio.to_thread's copied context.
+    with tag_questions.collecting(deps.tag_questions) as asked:
+        reply = await _on_turn_fast(body, agent, deps, calendar, ctx, kwargs, now, stream=stream, emit=emit)
+    reply["tag_questions"] = list(asked)
+    return reply
+
+
+async def _on_turn_fast(body: MessageRequest, agent, deps, calendar, ctx, kwargs: dict, now, *,
+                        stream: bool, emit) -> dict:
+    """The fast lane, then the skill for what it leaves, inside the request's question turn."""
+    from src.services.fast_lane import act
+    from src.services.fast_lane import turn as turn_module
+    from src.services.fast_lane.receipt import render_receipt
+    from src.services.fast_lane.shadow import ShadowSettings
 
     fast_settings = ShadowSettings(model=settings.fast_parse_model, timeout_s=settings.fast_parse_timeout_s,
                                    day_boundary_hour=settings.fast_lane_day_boundary_hour,
@@ -575,6 +593,7 @@ async def handle_message(body: MessageRequest, stream: bool = False):
             "pending_action_id": result.pending_action_id,
             "confirmation_choices": result.confirmation_choices,
             "trip_receipts": result.trip_receipts,
+            "tag_questions": result.tag_questions,
         }
 
     # Streaming path — return Server-Sent Events.
@@ -631,6 +650,7 @@ async def handle_message(body: MessageRequest, stream: bool = False):
             "pending_action_id": result.pending_action_id,
             "confirmation_choices": result.confirmation_choices,
             "trip_receipts": result.trip_receipts,
+            "tag_questions": result.tag_questions,
         }
         yield f"data: {json.dumps({'done': True, 'response': final_payload})}\n\n"
 
@@ -671,4 +691,5 @@ def handle_confirmation(body: ConfirmationRequest):
         "pending_action_id": result.pending_action_id,
         "confirmation_choices": result.confirmation_choices,
         "trip_receipts": result.trip_receipts,
+        "tag_questions": result.tag_questions,
     }

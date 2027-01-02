@@ -29,8 +29,16 @@ class DailyBlock(BaseModel):
     source: str
     type: str
     completed: bool = False
-    activity: str | None = None   # populated by Ship 6
+    # Retired (tags spec §6): a legacy value, still shown until the tags cleanup migrates it.
+    activity: str | None = None
     category: str | None = None   # populated by Ship 6
+    # The block's own tags, and those it inherits from its card (not stored on it). Apart,
+    # so nothing that writes a block back can copy a card's tags onto it.
+    tags: list[str] = []
+    card_tags: list[str] = []
+    # The block's label in /day (events_service.block_facet): of its tags as read, the first
+    # time-matrix activity, else the first; else the retired `activity`.
+    facet: str | None = None
     # Always set explicitly from `resolve_state` in `_build_blocks_and_coverage`,
     # so this default is unreachable — but it must not name a value the
     # vocabulary no longer contains (services/approval.py).
@@ -302,7 +310,7 @@ def _with_ongoing(events: list[dict], previous_day: list[dict], target: str, now
 
 
 def _build_blocks_and_coverage(
-    events: list[dict], date: str, elapsed_minutes: int
+    events: list[dict], date: str, elapsed_minutes: int, cards=None, activity_keys=frozenset(),
 ) -> tuple[list[DailyBlock], list[DailyGap], DayCoverage]:
     """Turn merged events into the day's timeline, plus its coverage.
 
@@ -314,7 +322,12 @@ def _build_blocks_and_coverage(
     Dismissed events are dropped entirely and the span they occupied becomes
     a gap (spec §2.5): a meeting you skipped means that hour really is
     unaccounted, and the gap is the prompt to say what you did instead.
+
+    `cards` is the card index, for the tags a block inherits from its card;
+    `activity_keys` the time matrix's activities, which a block's label prefers.
     """
+    from src.services.events_service import block_facet, card_tags, own_tags
+
     blocks: list[DailyBlock] = []
     all_intervals: list[tuple[int, int]] = []
     approved_intervals: list[tuple[int, int]] = []
@@ -346,6 +359,9 @@ def _build_blocks_and_coverage(
             completed=bool(e.get("completed") or habit.get("completed", False)),
             activity=e.get("activity"),
             category=e.get("category"),
+            tags=own_tags(e),
+            card_tags=card_tags(e, cards),
+            facet=block_facet(e, cards, activity_keys),
             state=state,
             habit_progress=(
                 f"{habit.get('completions_today', 0)}/{target}" if target else None
@@ -491,7 +507,15 @@ async def get_daily(date: dt_date | None = None):
             logger.warning("GET /daily?date=%s: reading the day before failed", target, exc_info=True)
     events = _with_ongoing(events, previous_day, target, now)
 
-    blocks, gaps, coverage = _build_blocks_and_coverage(events, target, elapsed)
+    from src.main import get_cards, get_tags
+    tag_list = get_tags()
+    try:
+        activity_keys = tag_list.activity_keys() if tag_list is not None else frozenset()
+    except Exception:   # a label is never worth the day
+        logger.warning("GET /daily?date=%s: no time matrix activities", target, exc_info=True)
+        activity_keys = frozenset()
+    blocks, gaps, coverage = _build_blocks_and_coverage(events, target, elapsed, cards=get_cards(),
+                                                        activity_keys=activity_keys)
     incomplete = _build_incomplete(events, target)
     if events_svc is not None:
         try:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 from pathlib import Path
+from typing import Iterable
 
 from ..tool_response import ErrorCode
 from .index import CardIndex
@@ -129,7 +130,7 @@ class HabitBook:
         name: str,
         *,
         frequency: str,
-        category: str,
+        tags: Iterable[str] = (),
         difficulty: str,
         tokens_per_completion: int,
         scheduled_at: str | None = None,
@@ -144,12 +145,15 @@ class HabitBook:
                 f"{name.strip()!r} is the habit {legacy['metadata'].get('name')!r} in {legacy['path']}, "
                 "not yet moved to a card. Use that habit, or give the new one another name.",
             )
-        tags = [HABIT_TAG]
-        category_tag = str(category or "").strip().lstrip("#")
-        if category_tag and category_tag != HABIT_TAG:
-            tags.append(category_tag)
+        # `tags` is the category, already through the tag list (`VaultService.create_habit`):
+        # a category becomes a tag only that way (tags spec §10 call 3).
+        card_tags = [HABIT_TAG]
+        for tag in tags or ():
+            tag = str(tag).strip().lstrip("#")
+            if tag and tag not in card_tags:
+                card_tags.append(tag)
         fields: dict = {
-            "tags": tags,
+            "tags": card_tags,
             "frequency": frequency,
             "daily_target": 1,
             "difficulty": difficulty,

@@ -86,9 +86,12 @@ function facetLabel(b: DailyBlock): string {
   // Render whichever facets exist: a block can have an activity without a
   // category (or vice versa) — Ship 6 populates them independently, and
   // discarding a partial classification throws away the only signal a
-  // block has.
-  if (b.activity && b.category) return `${escapeHtml(b.activity)} × ${escapeHtml(b.category)}`;
-  if (b.activity) return escapeHtml(b.activity);
+  // block has. The activity is now the server's `facet`, read from the
+  // block's tags (tags spec §6); `activity` is the fallback for a server
+  // that does not send one.
+  const activity = b.facet ?? b.activity;
+  if (activity && b.category) return `${escapeHtml(activity)} × ${escapeHtml(b.category)}`;
+  if (activity) return escapeHtml(activity);
   if (b.category) return escapeHtml(b.category);
   return "";
 }

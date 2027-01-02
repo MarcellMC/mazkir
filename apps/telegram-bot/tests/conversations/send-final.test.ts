@@ -87,3 +87,32 @@ describe("sendFinal", () => {
     expect(takeOpenQuestion(1)).toBe("Which one?");
   });
 });
+
+describe("sendFinal tag questions", () => {
+  beforeEach(() => resetOpenQuestions());
+
+  it("draws each tag question after the reply and trip receipts, then arms the question", async () => {
+    const c = ctx();
+    const tripReceipt = { ...receipt, turn_id: "trip1", open_question: "Which one?", text: "trip 1" };
+    await sendFinal(c, 1, {
+      response: "Saved.", trip_receipts: [tripReceipt],
+      tag_questions: [
+        { id: "0a1b2c3d", kind: "new", tag: "piano", closest: null, refs: [] },
+        { id: "0a1b2c3e", kind: "propose", tag: "cooking", closest: null, refs: [] },
+      ],
+    } as any, false);
+    expect(c.replyWithRichMessage).toHaveBeenCalledTimes(4);
+    expect(c.replyWithRichMessage.mock.calls[0][0]).toEqual({ markdown: "Saved." });
+    expect(c.replyWithRichMessage.mock.calls[2][0].html).toContain("tq:0a1b2c3d:a");
+    expect(c.replyWithRichMessage.mock.calls[3][0].html).toContain("tq:0a1b2c3e:a");
+    expect(takeOpenQuestion(1)).toBe("Which one?");
+  });
+
+  it("a fast turn's receipt carries its tag questions under it", async () => {
+    const c = ctx();
+    await sendFinal(c, 1, { response: "✓ Gym", route: "fast", receipt,
+      tag_questions: [{ id: "0a1b2c3d", kind: "new", tag: "gymm", closest: "gym", refs: [] }] } as any, false);
+    expect(c.replyWithRichMessage).toHaveBeenCalledTimes(2);
+    expect(c.replyWithRichMessage.mock.calls[1][0].html).toContain("tq:0a1b2c3d:s");
+  });
+});
