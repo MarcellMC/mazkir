@@ -116,9 +116,6 @@ def _register_destructive_previews() -> None:
     def _preview_complete_task(params: dict, ctx: Any) -> str:
         return f"Would mark task **{params.get('task_name', '?')}** as done"
 
-    def _preview_complete_habit(params: dict, ctx: Any) -> str:
-        return f"Would log completion of habit **{params.get('habit_name', '?')}**"
-
     def _preview_delete_event(params: dict, ctx: Any) -> str:
         """Name the event, not just its ID.
 
@@ -184,7 +181,6 @@ def _register_destructive_previews() -> None:
     register_preview_fn("delete_habit", _preview_delete_habit)
     register_preview_fn("archive_goal", _preview_archive_goal)
     register_preview_fn("complete_task", _preview_complete_task)
-    register_preview_fn("complete_habit", _preview_complete_habit)
     register_preview_fn("propose_coding_session", _preview_coding_session)
 
 CONFIDENCE_THRESHOLD = 0.85
@@ -1173,7 +1169,12 @@ class AgentService:
             "complete_habit": {
                 "schema": {
                     "name": "complete_habit",
-                    "description": "Mark a habit as completed for today. Updates streak and awards tokens.",
+                    "description": (
+                        "Mark a habit as completed for today. Updates streak and awards tokens. "
+                        "Call it without asking when what the user did is that habit, and say so in "
+                        "the reply. It must be the same activity, not a similar one: piano practice "
+                        "does not tick a guitar habit. When no habit is what they did, tick none."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -1185,8 +1186,9 @@ class AgentService:
                     },
                 },
                 "handler": self._tool_complete_habit,
-                "risk": "destructive",
-                "preview": True,
+                # Not destructive: logging what you did ticks its habit with no yes/no,
+                # as one tap in /habits does. A low confidence still asks.
+                "risk": "write",
                 "pre_hooks": ["validate_schema"],
             },
             "delete_task": {
@@ -4541,6 +4543,30 @@ class AgentService:
             )
         return link, None
 
+    def _rival_tag(self, name: str | None, aliases: Any = (), own_tags: Any = (),
+                   among: list | None = None) -> str | None:
+        """The tag a card or habit is about instead of the owner's hashtag: `music/guitar` for
+        "Practice guitar" when the message says #piano. None when nothing clashes, or when the
+        owner's message names that other tag too. `among` keeps to the hashtags on one item."""
+        if not self._tags_listed():
+            return None
+        hashtags = tag_questions.message_hashtags(self.tag_list)
+        if among is not None:
+            sent = {self._tag_fold(t) for t in among}
+            hashtags = [t for t in hashtags if self._tag_fold(t) in sent]
+        rival = self.tag_list.rival(hashtags, [name, *(aliases or ())], own_tags)
+        return None if rival is None or self._owner_typed(rival) else rival
+
+    def _rival_card(self, link: str | None, sent: list) -> str | None:
+        """Why a block carrying `sent` is not linked to `link`'s card, or None when it may be."""
+        from src.services.cards.facts import block_card
+        card = block_card(self.cards, {"card": link}) if link else None
+        rival = self._rival_tag(card.name, card.aliases, card.tags, sent) if card is not None else None
+        if rival is None:
+            return None
+        return (f"{card.name} is about {rival}, not what the owner tagged this: "
+                "not linked, and its habit is not this one")
+
     def _tool_create_event(self, params: dict) -> dict:
         import datetime as dt
         if not self.events:
@@ -4593,6 +4619,10 @@ class AgentService:
             model_tags = [model_tags]
         sent = self._with_owner_hashtags(model_tags)
         owner_added = len(sent) > len(model_tags)
+        card_skipped = self._rival_card(card_link, sent)
+        if card_skipped:
+            card_link = None
+            fields.pop("card", None)
         if "tags" in params or owner_added:
             # Its card's tags are read through the link, never copied (final review I2).
             sent = self._drop_card_only_tags(sent, {"card": card_link})
@@ -4755,6 +4785,8 @@ class AgentService:
         result = dict(created[0])
         if "tags" in params or owner_added:
             result.update(tag_questions.tag_report(fields.get("tags") or [], standing))
+        if card_skipped:
+            result["card_skipped"] = card_skipped
         result["event_id"] = result.pop("id")
         result["complete"] = complete
         # The interval as it was actually stored, so the reply quotes the
@@ -4999,6 +5031,11 @@ class AgentService:
                 updates[key] = value
         if fast.get("state") in ("approved", "dismissed"):
             updates["state"] = fast["state"]
+        on_block = params.get("tags") if "tags" in params else next(
+            (e.get("tags") for e in self.events.get_events(current_date) if e["id"] == event_id), None)
+        card_skipped = self._rival_card(card_link, [on_block] if isinstance(on_block, str) else on_block or [])
+        if card_skipped:
+            card_link = None
         # The tool's own `card` param wins over a fast-lane field; null unlinks.
         if self.cards is not None and "card" in params:
             if params["card"] is None:
@@ -5045,6 +5082,8 @@ class AgentService:
         tag_asks = self._ask_tags(tag_asks, {"kind": "event", "date": stored_date, "event_id": event_id})
         if "tags" in updates:
             result.update(tag_questions.tag_report(updates["tags"], tag_asks))
+        if card_skipped:
+            result["card_skipped"] = card_skipped
         fragments = [] if result.get("moved_from") else self._update_fragments(
             stored_date, event_id, result.get("event") or {}, updates, user_set_fields,
             params.get("revert_fields"), defer_sync=bool(fast.get("defer_calendar_sync")))
@@ -5257,6 +5296,16 @@ class AgentService:
             return resolved
 
         path = resolved["data"]["path"]
+        meta = next((h["metadata"] for h in self.vault.list_active_habits() if h["path"] == path), {})
+        from src.services.cards.habitbook import aliases_of
+        rival = self._rival_tag(meta.get("name"), aliases_of(meta), meta.get("tags"))
+        if rival:
+            return err(
+                ErrorCode.STATE_CONFLICT,
+                f"'{meta.get('name')}' is about {rival}, not what the owner tagged this message: "
+                "not ticked. Do not ask about it; what they did is logged without this habit.",
+                details={"path": path, "rival_tag": rival},
+            )
         # Shared with PATCH /habits/{name}: one implementation of what a
         # completion means, so the tool and the inline keyboard cannot
         # disagree about the same habit.

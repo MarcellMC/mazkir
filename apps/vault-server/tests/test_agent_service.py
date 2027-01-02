@@ -64,7 +64,12 @@ class TestToolRegistry:
     def test_destructive_tools_exist(self, agent):
         destructive = [n for n, t in agent.tools.items() if t["risk"] == "destructive"]
         assert "complete_task" in destructive
-        assert "complete_habit" in destructive
+        assert "delete_habit" in destructive
+
+    def test_ticking_a_habit_asks_nothing(self, agent):
+        tool = agent.tools["complete_habit"]
+        assert (tool["risk"], tool["preview"]) == ("write", False)
+        assert agent._check_confidence("complete_habit", {"_confidence": 0.9})[1] == "auto_execute"
 
     def test_card_tools_absent_without_cards(self, agent):
         for name in ("read_card", "create_card", "update_card", "delete_card"):

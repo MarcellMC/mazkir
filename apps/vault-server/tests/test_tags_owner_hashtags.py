@@ -292,7 +292,7 @@ def test_prompt_says_how_each_hashtag_resolves(tmp_path):
             "off everything is added to what you create.") in prompt
     assert "Never ask about tags in your reply — the buttons do that." in prompt
     assert "If you create nothing, don't mention the tags." in prompt
-    assert "Never say a tag was saved unless tags_written lists it." in prompt
+    assert "Never say a tag was saved unless tags_written lists it, and name it as tags_written does." in prompt
     # The cached prefix never carries a message's hashtags.
     with tag_questions.owner_message("read #learning"):
         assert "Hashtags in this message" not in agent._build_static_prefix()

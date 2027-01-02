@@ -258,6 +258,31 @@ class TagList:
                     )
             return self._activity_keys
 
+    def _names(self, tag: str, texts, own_tags) -> bool:
+        """Whether something called `texts` and tagged `own_tags` is about `tag`: it carries the
+        tag (or a child), or its name holds the tag's last part or a variant as a whole word."""
+        if any(t == tag or t.startswith(f"{tag}/") for t in (self.normalize(o) for o in own_tags or ()) if t):
+            return True
+        loaded = self._refresh()
+        terms = {tag.rsplit("/", 1)[-1], *(loaded.entries[tag]["variants"] if loaded else ())}
+        return any(_alias_pattern(term).search(str(text)) for term in terms if term for text in texts if text)
+
+    def rival(self, tags, texts, own_tags=()) -> str | None:
+        """The listed sibling of one of `tags` that a card or habit called `texts` is about
+        instead: `music/guitar` for `#piano` against "Practice guitar". None when it is about
+        one of `tags` too, or about no sibling of theirs. Only nested tags have siblings."""
+        if not self.active():
+            return None
+        wanted = [key for key in (self.normalize(t) for t in tags or ()) if key]
+        if any("/" in key and self._names(key, texts, own_tags) for key in wanted):
+            return None
+        for key in wanted:
+            parent = _parent(key)
+            for sibling in self.children(parent) if parent else ():
+                if sibling not in wanted and self._names(sibling, texts, own_tags):
+                    return sibling
+        return None
+
     # -- provenance ------------------------------------------------------
 
     def owner_typed(self, tag: str, message: str | None) -> bool:

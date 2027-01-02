@@ -133,7 +133,7 @@ def activity_tags(tags, activity_keys) -> set[str]:
 
 def same_activity(name: str | None, tags, block: dict, card: str | None = None,
                   cards: CardIndex | None = None, activity_keys=frozenset()) -> bool:
-    """Same name, a shared activity tag, or the same card: "Work with Dani" and "LCD setup" when both link to it.
+    """Same name, a shared activity tag, or the same card: "Band practice" and "LCD setup" when both link to it.
 
     A shared activity tag is the record's tags and the block's **stored** tags meeting in
     `activity_keys` (the matrix's activities): a card's inherited tags never count, since a
