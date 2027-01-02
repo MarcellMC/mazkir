@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **Task 0 is a gate:** do not write code until its results are filled in.
 
-**Status:** Draft, not approved and not scheduled. Nothing here is built. The route (through the project) is a recommendation the owner has not confirmed.
+**Status:** A plan for a future update; not scheduled, and nothing here is built. On 2027-01-02 the owner chose the route (through the project) and that each hand-off starts with a tap. Section 7 lists what is still open.
 
 **Goal:** When Mazkir hits something that needs an engineer, one tap in Telegram hands it to the Mazkir project on claude.ai, where a thread investigates on the owner's computer with the real files and logs, and proposes a fix.
 
-**Architecture:** A fifth lane, "Send to the project", joins the four that `propose_coding_session` already offers. It starts no container. vault-server POSTs a short brief to the API trigger of a cloud scheduled task belonging to the project; that run opens a thread in the mazkir folder on the owner's computer through Remote Control. The thread investigates and stops with a proposal until the owner approves.
+**Architecture:** A fifth lane, `project-thread`, joins the four that `propose_coding_session` already offers. It starts no container. vault-server POSTs a short brief to the API trigger of a cloud scheduled task belonging to the project; that run opens a thread in the mazkir folder on the owner's computer through Remote Control. The thread investigates and stops with a proposal until the owner approves.
 
 **Tech Stack:** Python, FastAPI, httpx, pytest; Claude Code cloud scheduled tasks (API trigger) and Remote Control.
 
@@ -36,7 +36,7 @@ So the gain is twofold: the investigator reads the real evidence, and the work a
 
 | Route | Files and logs | Appears in the project | Main cost |
 |---|---|---|---|
-| **A. Through the project (recommended)** | Yes, if the run can open a thread on the computer | Yes | The jump from cloud run to computer is untested |
+| **A. Through the project (chosen)** | Yes, if the run can open a thread on the computer | Yes | The jump from cloud run to computer is untested |
 | B. Mazkir starts Claude Code on this computer, outside a container | Yes, at once | No, only as a Remote Control session | A second place to look; no container around it |
 | C. Push into an open local session ([channels](https://code.claude.com/docs/en/channels.md)) | Yes | Not documented | Needs a session kept open; a custom channel needs a development flag; research preview |
 | D. Keep only the container lanes | No | No | Nothing to build, and the blind spot stays |
@@ -45,7 +45,7 @@ The container lanes stay under every route: they are the isolated choice for a s
 
 ## 3. How it would work
 
-1. Mazkir proposes a coding session, as now. The owner taps **Send to the project**.
+1. Mazkir proposes a coding session, as now. The owner taps the new button (its name is not decided, section 7).
 2. vault-server saves the record, sends the brief, and replies in Telegram with the run's link.
 3. The run starts in the cloud with the repository only. It opens a thread in the mazkir folder, in its own worktree, and passes the brief on.
 4. That thread reads the live logs and ledger, compares them with the brief, and posts what it found, the evidence, and a proposed fix. Then it stops.
@@ -169,7 +169,7 @@ Its sections, in order: `Hand-off <id>`; **Reported** (time with offset); **What
 
 **Interfaces:**
 - Consumes: `ProjectTrigger`, `FireResult`, `assemble_project_brief`
-- Produces: lane value `project-thread`, label `Send to the project`; `session_choices(project_available: bool) -> list[dict]`, with the lane first when available; `CodingTasksService(..., project_trigger: ProjectTrigger | None = None)`; record field `session_url` and statuses `sent` and `unconfirmed`
+- Produces: lane value `project-thread`, its button label (section 7); `session_choices(project_available: bool) -> list[dict]`, with the lane first when available; `CodingTasksService(..., project_trigger: ProjectTrigger | None = None)`; record field `session_url` and statuses `sent` and `unconfirmed`
 
 - [ ] **Step 1: Write the failing tests:**
   - `test_project_lane_is_offered_only_when_configured`
@@ -227,9 +227,30 @@ investigate from the repository alone.
 - **The result back in Telegram.** The project notifies already; add this only if that proves too easy to miss.
 - **Closing stale hand-off records**, such as the one from August.
 
+- **Claude Duet as an extra layer.** See below.
+
+### Claude Duet
+
+The owner asked whether [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet), which can start work before being asked, could replace the scheduled task. From its help article (read 2027-01-02), it fits as a later layer and not as the trigger:
+
+- **No direct way in.** The article mentions no API, webhook or Telegram connector. Mazkir would have to leave its reports where Duet looks, such as email or Slack, which puts them in one more service.
+- **Not immediate.** It checks connected apps every few hours and "might not see something urgent right away".
+- **It can reach Claude Code.** It can start a Claude Code session or post an update in a project, and asks first unless always allowed. The article does not say whether its post would start a thread.
+- **No files here.** It sees only files that are attached or opened with the Mac app. This computer runs Linux, so the investigation would still need the thread on the computer.
+- **Cost.** No extra charge, but its background checks count toward the weekly usage limit.
+
+Where it could help is noticing: reading a daily digest of Mazkir's failures and suggesting a hand-off. Compare it with the code-based check above when that work starts. The owner has not decided on it.
+
 ## 7. Decisions for the owner
 
-1. **Route:** through the project (recommended), or Mazkir starting Claude Code on this computer?
+Decided on 2027-01-02:
+
+- **Route:** through the project.
+- **Start:** a tap on each hand-off. Mazkir noticing problems by itself comes later.
+
+Still open:
+
+1. **The button's name.** "Send to the project" was turned down as unnatural; the owner suggested wording like "Refer this to engineering" or "Review in Claude".
 2. **Guard on the computer:** rely on the prompt to investigate only (recommended for a start, since every hand-off begins with a tap), or run Remote Control with stricter permissions for all threads?
-3. **Self-noticing:** is conversation-only enough for the first version (recommended)?
-4. **Go-ahead for Task 0,** which uses a few runs of the subscription's allowance.
+3. **Go-ahead for Task 0,** which uses a few runs of the subscription's allowance.
+4. **Claude Duet:** whether to try it as a later layer.
