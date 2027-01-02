@@ -34,6 +34,7 @@ and the repo `CLAUDE.md` overrides that, so a file appearing under
 - [`specs/2026-12-07-trip-card-sandbox-design.md`](specs/2026-12-07-trip-card-sandbox-design.md) — trip card, map images and a UI sandbox (plan: [`plans/2026-12-07-trip-card-sandbox.md`](plans/2026-12-07-trip-card-sandbox.md))
 - [`specs/2026-12-10-trip-messages-map-design.md`](specs/2026-12-10-trip-messages-map-design.md) — the stop question and the home message as card screens with maps, breadcrumbs, parked fixes (plan: [`plans/2026-12-10-trip-messages-map.md`](plans/2026-12-10-trip-messages-map.md))
 - [`specs/2026-12-16-memory-cards-design.md`](specs/2026-12-16-memory-cards-design.md) — memory cards: one card per person, place, group or activity in `20-cards/`; habits and tasks as labels; built in four steps (plans: [`step 1`](plans/2026-12-16-memory-cards-step1.md), [`step 4`](plans/2026-12-16-memory-cards-step4.md))
+- [`plans/2027-01-02-coding-handoff-project.md`](plans/2027-01-02-coding-handoff-project.md) — draft, not approved: coding hand-off to the Claude project, so a thread can investigate with the real files and logs
 - [`research/jev-message-routing/report.md`](research/jev-message-routing/report.md) — whether TypeSafe AI's Jev fits Mazkir's message router
 - [`research/cross-midnight/report.md`](research/cross-midnight/report.md) — how apps and agents handle things that cross midnight, and an audit of Mazkir's own day rules
 
