@@ -1,7 +1,7 @@
 """Context for the guess, chosen by time only and quoted as found (trips spec §5.2 item 2).
 
 Nothing here interprets a line. Each gets an id so the model can cite it, and
-code checks that citation (`guess.py`): the model can find "Dana's for
+code checks that citation (`guess.py`): the model can find "Robin's for
 dinner" in yesterday's messages without being able to make one up.
 """
 

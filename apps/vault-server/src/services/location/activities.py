@@ -46,7 +46,7 @@ KIND_ACTIVITY = {
 # An activity that is itself movement: it can be a trip's type, never what you did at a stop.
 MOVING = re.compile(r"\b(?:walk|run|ride|bike|cycl\w*|hike|jog)", re.IGNORECASE)
 MODE_WORD = {"walk": "Walk", "ride": "Bicycle", "vehicle": "Drive"}
-# "Coffee at Lev": the activity, at its place.
+# "Coffee at Lumen": the activity, at its place.
 AT = re.compile(r"^(.+?)\s+(?:at|in)\s+(.+)$", re.IGNORECASE)
 
 

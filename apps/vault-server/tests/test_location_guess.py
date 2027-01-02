@@ -49,10 +49,10 @@ def test_unknown_history_id_is_dropped():
 
 
 def test_new_purpose_must_cite_a_real_line():
-    lines = [ContextLine("c1", "conversation", "[yesterday 21:40] user: Dana's for dinner")]
-    fake = Fake({"guesses": [g("Dinner at Dana's", cites=["c1"]), g("Gym", cites=[]), g("Bar", cites=["c9"])]})
+    lines = [ContextLine("c1", "conversation", "[yesterday 21:40] user: Robin's for dinner")]
+    fake = Fake({"guesses": [g("Dinner at Robin's", cites=["c1"]), g("Gym", cites=[]), g("Bar", cites=["c9"])]})
     kept, dropped = guess("stop", "…", [], lines, fake, **KW)
-    assert [k.purpose for k in kept] == ["Dinner at Dana's"]
+    assert [k.purpose for k in kept] == ["Dinner at Robin's"]
     assert {d["reason"] for d in dropped} == {"cites nothing", "cites a line that does not exist"}
 
 
@@ -82,16 +82,16 @@ def test_content_has_no_coordinates():
 
 
 def test_describe_names_a_known_place():
-    trip = trip_with_stop(place_id="gan-meir")
-    text = describe_trip(trip, trip.stops[0], [Place("gan-meir", "Gan Meir")], t(10, 10, 28), TZ)
-    assert "Gan Meir" in text and "Stopped since 10:24 (4 min)" in text
+    trip = trip_with_stop(place_id="elm-park")
+    text = describe_trip(trip, trip.stops[0], [Place("elm-park", "Elm Park")], t(10, 10, 28), TZ)
+    assert "Elm Park" in text and "Stopped since 10:24 (4 min)" in text
 
 
 def test_a_guess_citing_an_address_keeps_its_purpose_but_not_the_address():
     # 2 Dec: "Band practice" at a friend's address was dropped whole.
-    address = SimpleNamespace(group="address", label="Fein 5", osm="n1", kind="address")
+    address = SimpleNamespace(group="address", label="Oak 5", osm="n1", kind="address")
     lines = [ContextLine("c1", "block", "Band practice 10:00–14:00")]
-    payload = {"guesses": [{**g("Band practice", cites=["c1"], destination="Fein 5"), "map_id": "m1"}]}
+    payload = {"guesses": [{**g("Band practice", cites=["c1"], destination="Oak 5"), "map_id": "m1"}]}
     kept, dropped = guess("trip", "…", [], lines, Fake(payload), map_places=[address], **KW)
     assert [(k.purpose, k.destination, k.osm) for k in kept] == [("Band practice", None, None)]
     assert dropped == []

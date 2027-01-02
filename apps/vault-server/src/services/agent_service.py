@@ -538,7 +538,7 @@ class AgentService:
                         "took the bus\"). It renames that trip's blocks; never create_event for "
                         "an answer. Times are corrected with update_event on the blocks "
                         "list_events shows for that trip. Give `place` only when the answer names "
-                        "a place (\"the café on Dizengoff\"): Mazkir learns where it is. If the "
+                        "a place (\"the café on Main Street\"): Mazkir learns where it is. If the "
                         "result has `conflict`, ask whether this is a different place of that name. "
                         "Also use it, without asking anything, when the user says what they are doing "
                         "while a trip is in progress (\"dog walking\", \"off to the pharmacy\"): "
@@ -551,7 +551,7 @@ class AgentService:
                             "stop_id": {"type": "string", "description": "s1, s2… — omit for the whole trip"},
                             "purpose": {"type": "string", "description": (
                                 "The block's title, as the user would log it — a short name, not their "
-                                "sentence: 'Went to Chaser bar' is 'Chaser bar'; 'Drinks with Alex' stays")},
+                                "sentence: 'Went to Corner bar' is 'Corner bar'; 'Drinks with Sam' stays")},
                             "place": {"type": "string", "description": "The place's name, when the answer names one"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
@@ -1091,7 +1091,7 @@ class AgentService:
                         "Attach a saved photo or file to a daily note (today's by default). "
                         "Pass 'date' to target a different day's note. "
                         "Use after a photo has been saved to disk. "
-                        "Can include wikilinks (e.g. [[City Watch]]). A map link is added by the server "
+                        "Can include wikilinks (e.g. [[Street Art]]). A map link is added by the server "
                         "from where the photo was taken, or from `anchor` (a sent location); you never "
                         "give a position yourself."
                     ),
@@ -1109,7 +1109,7 @@ class AgentService:
                             "wikilinks": {
                                 "type": "array",
                                 "items": {"type": "string"},
-                                "description": "Wikilink targets to include, e.g. ['City Watch']",
+                                "description": "Wikilink targets to include, e.g. ['Street Art']",
                             },
                             "location": {
                                 "type": "object",
@@ -1607,6 +1607,8 @@ class AgentService:
             "archive_task", "delete_task",
             "create_habit", "update_habit", "complete_habit",
             "delete_habit",
+            # Cancel or restore only, when a habit or task card is retired, deleted or brought back.
+            "update_card", "delete_card",
         }
         for name in SYNC_TOOLS:
             if name in tools and "sync_to_calendar" not in tools[name].get("post_hooks", []):
@@ -4064,17 +4066,39 @@ class AgentService:
             self.card_store, params, self._card_today(), places_path=self.places_path,
             tag_list=self.tag_list, message=tag_questions.current_message())
 
+    def _calendar_card(self, name: Any):
+        """The habit or task card `name` names, when it has a Google event; else None."""
+        card = self.cards.get(str(name or "")) if self.cards is not None else None
+        if card is None or card.category != "activity" or not card.meta.get("google_event_id"):
+            return None
+        return card if {"habit", "task"} & set(card.tags) else None
+
     def _tool_update_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import update_card
+        before = self._calendar_card(params.get("name"))
         current = self.cards.get(params.get("name") or "") if self.cards is not None else None
-        return self._card_store_or_error() or update_card(
+        result = self._card_store_or_error() or update_card(
             self.card_store, params, self._card_today(),
             tag_list=self.tag_list, message=tag_questions.current_message(),
             current_tags=current.tags if current is not None else ())
+        status = (params.get("fields") or {}).get("status")
+        if result.get("ok") and before is not None and status and status != before.status:
+            # Retiring a habit or task by hand stops its Google entry, as delete_habit and
+            # archive_task do; bringing it back restores it (the sync_to_calendar hook acts).
+            event_id = before.meta["google_event_id"]
+            if status == "retired":
+                result["data"]["cancel_event_id"] = event_id
+            elif status == "active" and before.status == "retired":
+                result["data"]["reopened_event_id"] = event_id
+        return result
 
     def _tool_delete_card(self, params: dict) -> dict:
         from src.services.tool_handlers.cards import delete_card
-        return self._card_store_or_error() or delete_card(self.card_store, params)
+        before = self._calendar_card(params.get("name"))
+        result = self._card_store_or_error() or delete_card(self.card_store, params)
+        if result.get("ok") and before is not None:
+            result["data"]["cancel_event_id"] = before.meta["google_event_id"]
+        return result
 
     def _tool_daily_add_task(self, params: dict) -> dict:
         from src.services.tool_handlers.daily import daily_add_task
@@ -4603,7 +4627,7 @@ class AgentService:
             #
             # Having a start but no end used to land here too, as
             # reason="incomplete" — which is how "add a calendar reminder for
-            # the Milpro pill in a month" became a row that never reached
+            # the dog pill in a month" became a row that never reached
             # Google while the agent reported success (2026-09-11 03:22).
             # A reminder is a point in time by definition, so gating the sync
             # on an end time made reminders unsyncable in principle.

@@ -805,7 +805,7 @@ def test_create_event_writes_no_activity(tmp_path):
 
 
 def _persisted(**kw):
-    e = {"id": "evt_1", "name": "Visit Alex", "type": "calendar",
+    e = {"id": "evt_1", "name": "Visit Sam", "type": "calendar",
          "start_time": "2026-08-30T00:00", "end_time": "2026-08-30T01:00",
          "source": "calendar", "source_ids": {"calendar_id": "cal1"},
          "state": "approved", "photos": []}
@@ -821,7 +821,7 @@ def test_an_unavailable_source_does_not_delete_its_events(tmp_path):
     svc = EventsService(tmp_path)
     svc.save_events("2026-08-30", [_persisted()])
     result = svc.refresh_events("2026-08-30", [], available_sources=set())
-    assert [e["name"] for e in result] == ["Visit Alex"]
+    assert [e["name"] for e in result] == ["Visit Sam"]
     assert result[0]["state"] == "approved"
 
 
@@ -840,11 +840,11 @@ def test_one_failed_source_does_not_delete_another_source_events(tmp_path):
     svc = EventsService(tmp_path)
     svc.save_events("2026-08-30", [
         _persisted(id="evt_cal", source_ids={"calendar_id": "cal1"}),
-        _persisted(id="evt_visit", name="Xoho", source="timeline",
+        _persisted(id="evt_visit", name="Lumen", source="timeline",
                    source_ids={"visit_id": "v1"}),
     ])
     result = svc.refresh_events("2026-08-30", [], available_sources={"calendar"})
-    assert [e["name"] for e in result] == ["Xoho"]
+    assert [e["name"] for e in result] == ["Lumen"]
 
 
 def test_omitting_available_sources_preserves_everything(tmp_path):
@@ -873,7 +873,7 @@ def test_reconcile_does_not_persist(tmp_path):
     # The file on disk must be untouched — reconcile only computed a view.
     on_disk = svc.get_events("2026-08-30")
     assert len(on_disk) == 1
-    assert on_disk[0]["name"] == "Visit Alex"
+    assert on_disk[0]["name"] == "Visit Sam"
 
 
 def test_refresh_events_still_persists(tmp_path):
@@ -941,7 +941,7 @@ def test_timeline_events_stay_deletable(tmp_path):
     still removed."""
     svc = EventsService(tmp_path)
     svc.save_events("2026-08-30", [_persisted(
-        id="evt_visit", name="Xoho", source="timeline", source_ids={"visit_id": "v1"},
+        id="evt_visit", name="Lumen", source="timeline", source_ids={"visit_id": "v1"},
     )])
     assert svc.reconcile("2026-08-30", [], available_sources={"timeline"}) == []
 

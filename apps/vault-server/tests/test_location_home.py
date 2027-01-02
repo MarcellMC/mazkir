@@ -8,7 +8,7 @@ from tests.location_fixtures import TZ, Track, at, t
 import datetime as dt
 
 A = (0, 0)
-B = (2400, 0)          # Alex's
+B = (2400, 0)          # Sam's
 
 
 def night(day: int, where, scatter: float = 5.0) -> list[Fix]:

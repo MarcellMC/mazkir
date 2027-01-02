@@ -882,7 +882,7 @@ describe("a block still going on (2026-11-15)", () => {
       date: "2026-11-15",
       coverage: { covered_minutes: 146, unaccounted_minutes: 0, elapsed_minutes: 146,
                   confirmed_minutes: 0, pending_minutes: 146 },
-      blocks: [s5block({ id: "evt_bar", start: "00:00", end: "02:26", title: "Chaser bar",
+      blocks: [s5block({ id: "evt_bar", start: "00:00", end: "02:26", title: "Corner bar",
                          source: "manual", ongoing: true })],
     }));
     expect(out).toContain("● 00:00–now");
@@ -896,7 +896,7 @@ describe("a block still going on (2026-11-15)", () => {
       date: "2026-11-14",
       coverage: { covered_minutes: 3, unaccounted_minutes: 0, elapsed_minutes: 1440,
                   confirmed_minutes: 0, pending_minutes: 3 },
-      blocks: [s5block({ start: "23:57", end: "24:00", title: "Chaser bar", source: "manual", ongoing: true })],
+      blocks: [s5block({ start: "23:57", end: "24:00", title: "Corner bar", source: "manual", ongoing: true })],
     }));
     expect(out).toContain("● 23:57–…");
   });
@@ -913,16 +913,16 @@ describe("a trip's stops drawn under the trip (2026-12-02)", () => {
     const out = html(day([
       s5block({ id: "t", start: "15:33", end: "16:01", title: "Dog walk", source: "manual", trip: trip("trip") }),
       s5block({ id: "x", start: "15:35", end: "15:36", title: "Call", source: "manual", state: "approved" }),
-      s5block({ id: "s", start: "15:37", end: "15:57", title: "Dog park Electra", source: "manual", trip: trip("stop:s1") }),
+      s5block({ id: "s", start: "15:37", end: "15:57", title: "Dog park Bramble", source: "manual", trip: trip("stop:s1") }),
     ]));
     expect(out).toContain(" ↳ ● 15:37–15:57");
-    expect(out.indexOf("Dog park Electra")).toBeLessThan(out.indexOf("Call"));
+    expect(out.indexOf("Dog park Bramble")).toBeLessThan(out.indexOf("Call"));
   });
 
   it("gives a stop only ✎ while its trip still waits, since the trip's ✓ settles it", () => {
     const out = html(day([
       s5block({ id: "t", start: "15:33", end: "16:01", title: "Dog walk", source: "manual", trip: trip("trip") }),
-      s5block({ id: "s", start: "15:37", end: "15:57", title: "Dog park Electra", source: "manual", trip: trip("stop:s1") }),
+      s5block({ id: "s", start: "15:37", end: "15:57", title: "Dog park Bramble", source: "manual", trip: trip("stop:s1") }),
     ]));
     expect(out).toContain("block:approve:2026-09-10:t");
     expect(out).not.toContain("block:approve:2026-09-10:s");

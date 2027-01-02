@@ -469,7 +469,7 @@ def test_validate_schema_rejects_missing_required():
 
 
 def test_validate_schema_rejects_additional_props():
-    """The Migdal failure mode: passing extra fields not in schema."""
+    """The Northwind failure mode: passing extra fields not in schema."""
     ctx = {
         "tool": {
             "schema": {
@@ -572,7 +572,7 @@ Expected: all 10 tests pass.
 ```bash
 cd ~/dev/mazkir
 git add apps/vault-server/src/services/hooks/validate_schema.py apps/vault-server/tests/test_hooks.py
-git commit -m "feat(vault-server): add validate_schema pre-hook covering Migdal failure modes"
+git commit -m "feat(vault-server): add validate_schema pre-hook covering Northwind failure modes"
 ```
 
 ---
@@ -604,7 +604,7 @@ def _mk_item(path: str, name: str):
 def vault():
     v = MagicMock()
     v.list_active_tasks.return_value = [
-        _mk_item("40-tasks/active/migdal-insurance.md", "Submit missing documents to Migdal Insurance"),
+        _mk_item("40-tasks/active/northwind-insurance.md", "Submit missing documents to Northwind Insurance"),
         _mk_item("40-tasks/active/order-phone.md", "Order phone from AliExpress"),
         _mk_item("40-tasks/active/walk-dog.md", "Walk the dog"),
     ]
@@ -626,9 +626,9 @@ def test_exact_name_match(vault):
 
 
 def test_substring_match(vault):
-    r = resolve_item("task", "migdal", vault)
+    r = resolve_item("task", "northwind", vault)
     assert r["ok"] is True
-    assert "migdal-insurance" in r["data"]["path"]
+    assert "northwind-insurance" in r["data"]["path"]
 
 
 def test_fuzzy_match_typo(vault):
@@ -646,10 +646,10 @@ def test_no_match_returns_path_not_found(vault):
 def test_ambiguous_returns_candidates():
     v = MagicMock()
     v.list_active_tasks.return_value = [
-        _mk_item("40-tasks/active/migdal-insurance.md", "Migdal Insurance docs"),
-        _mk_item("40-tasks/active/migdal-bank.md", "Migdal Bank statement"),
+        _mk_item("40-tasks/active/northwind-insurance.md", "Northwind Insurance docs"),
+        _mk_item("40-tasks/active/northwind-bank.md", "Northwind Bank statement"),
     ]
-    r = resolve_item("task", "migdal", v)
+    r = resolve_item("task", "northwind", v)
     assert r["ok"] is False
     assert r["error"]["code"] == "AMBIGUOUS_MATCH"
     assert len(r["error"]["details"]["candidates"]) >= 2
@@ -1274,23 +1274,23 @@ def agent(mock_services):
 
 def test_update_task_appends_note_to_body(agent):
     agent.vault.list_active_tasks.return_value = [
-        {"path": "40-tasks/active/migdal.md", "metadata": {"name": "Migdal docs"}}
+        {"path": "40-tasks/active/northwind.md", "metadata": {"name": "Northwind docs"}}
     ]
     agent.vault.read_file.return_value = {
-        "metadata": {"name": "Migdal docs", "priority": 2},
+        "metadata": {"name": "Northwind docs", "priority": 2},
         "content": "Existing body text.\n",
     }
 
     result = agent._tool_update_task({
-        "name": "Migdal docs",
-        "append_note": "Got the missing-docs message from Migdal.",
+        "name": "Northwind docs",
+        "append_note": "Got the missing-docs message from Northwind.",
     })
 
     assert result["ok"] is True
     # write_file should have been called with the appended body
     args, _ = agent.vault.write_file.call_args
     written_body = args[2]  # write_file(path, metadata, content)
-    assert "Got the missing-docs message from Migdal." in written_body
+    assert "Got the missing-docs message from Northwind." in written_body
 
 
 def test_update_task_changes_priority_and_logs_history(agent):
@@ -1318,11 +1318,11 @@ def test_update_task_changes_priority_and_logs_history(agent):
 
 def test_update_task_returns_ambiguous_match_error(agent):
     agent.vault.list_active_tasks.return_value = [
-        {"path": "40-tasks/active/migdal-insurance.md", "metadata": {"name": "Migdal insurance"}},
-        {"path": "40-tasks/active/migdal-bank.md", "metadata": {"name": "Migdal bank"}},
+        {"path": "40-tasks/active/northwind-insurance.md", "metadata": {"name": "Northwind insurance"}},
+        {"path": "40-tasks/active/northwind-bank.md", "metadata": {"name": "Northwind bank"}},
     ]
 
-    result = agent._tool_update_task({"name": "migdal", "priority": 4})
+    result = agent._tool_update_task({"name": "northwind", "priority": 4})
 
     assert result["ok"] is False
     assert result["error"]["code"] == "AMBIGUOUS_MATCH"

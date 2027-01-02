@@ -212,12 +212,12 @@ def test_notes_leave_out_the_sections_mazkir_writes():
     body = (
         "Call the bank first.\n\n## Steps\n- [ ] forms\n\n"
         "## Completion Log\n- 2026-11-30T09:00:00\n\n"
-        "## Notes\nAsk [[Dana]].\n\n## History\n- 2026-12-21: dropped\n"
+        "## Notes\nAsk [[Robin]].\n\n## History\n- 2026-12-21: dropped\n"
     )
     notes = notes_of(body)
     assert "Completion Log" not in notes and "2026-11-30" not in notes
     assert "History" not in notes and "dropped" not in notes
-    assert "Call the bank first." in notes and "## Steps" in notes and "Ask [[Dana]]." in notes
+    assert "Call the bank first." in notes and "## Steps" in notes and "Ask [[Robin]]." in notes
     assert notes_of("## Completion Log\n- 2026-11-30T09:00:00\n").strip() == ""
     assert notes_of("Just notes.") == "Just notes."
 

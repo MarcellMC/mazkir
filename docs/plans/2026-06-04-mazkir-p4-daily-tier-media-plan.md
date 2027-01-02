@@ -488,7 +488,7 @@ Format:
     ## Tasks
     - [ ] 14:00 — Visit dentist (60m)
       - [ ] bring insurance card
-      - check tooth still hurts
+      - ask about next cleaning
     - [x] Walk dog
     - [ ] ~~Order phone~~ — moved to [[2026-06-05#Tasks]]
 

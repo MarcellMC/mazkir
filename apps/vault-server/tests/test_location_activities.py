@@ -84,10 +84,10 @@ def test_place_of_yours_by_id_is_at(tmp_path):
     deps, _ = make_deps(tmp_path)
     rec, s = trip_rec(deps, "aa000002", 13)
     data = json.loads(deps.places_path.read_text())
-    data["places"].append({"id": "lev", "name": "Lev"})
+    data["places"].append({"id": "lumen", "name": "Lumen"})
     deps.places_path.write_text(json.dumps(data))
-    s.place_id = "lev"
-    assert act.place_label(deps, rec, s) == ("Lev", "at")
+    s.place_id = "lumen"
+    assert act.place_label(deps, rec, s) == ("Lumen", "at")
 
 
 def test_map_place_near_or_at(tmp_path, monkeypatch):
@@ -138,10 +138,10 @@ def test_past_answers_name_an_activity(tmp_path, monkeypatch):
     monkeypatch.setattr(act, "_near", lambda d, stop: [])
     deps, _ = make_deps(tmp_path)
     old, _ = trip_rec(deps, "bb000021", 6)
-    old["stops"]["s1"] = {"name": "Coffee at Lev", "place": "Lev", "answered": True}
+    old["stops"]["s1"] = {"name": "Coffee at Lumen", "place": "Lumen", "answered": True}
     deps.records.save(old)
     other, _ = trip_rec(deps, "bb000022", 7)
-    other["stops"]["s1"] = {"name": "Lev", "place": "Lev", "answered": True}     # only the place
+    other["stops"]["s1"] = {"name": "Lumen", "place": "Lumen", "answered": True}     # only the place
     deps.records.save(other)
     rec, s = trip_rec(deps, "bb000023", 13)
     assert act.history_here(deps, rec, s) == ["Coffee"]
@@ -220,16 +220,16 @@ class NamesModel:
 def view_of(rec):
     return {"id": rec["id"], "version": 3, "name": "Coffee", "left": t(13, 10, 0).isoformat(),
             "back": None, "km": 2.1, "mode": "Walk",
-            "parts": [{"kind": "stop", "state": "pending", "activity": "Coffee", "place": "Lev",
+            "parts": [{"kind": "stop", "state": "pending", "activity": "Coffee", "place": "Lumen",
                        "start": t(13, 10, 10).isoformat(), "end": t(13, 10, 40).isoformat()}]}
 
 
 def test_suggestions_one_call_per_version(tmp_path):
-    model = NamesModel(["Coffee", "Morning coffee", "Coffee at Lev", "A fourth"])
+    model = NamesModel(["Coffee", "Morning coffee", "Coffee at Lumen", "A fourth"])
     deps, _ = make_deps(tmp_path, model=model)
     rec, _ = trip_rec(deps, "ab000001", 13)
-    assert act.suggest_names(deps, view_of(rec), rec) == ["Morning coffee", "Coffee at Lev", "A fourth"]
-    assert act.suggest_names(deps, view_of(rec), deps.records.get("ab000001")) == ["Morning coffee", "Coffee at Lev", "A fourth"]
+    assert act.suggest_names(deps, view_of(rec), rec) == ["Morning coffee", "Coffee at Lumen", "A fourth"]
+    assert act.suggest_names(deps, view_of(rec), deps.records.get("ab000001")) == ["Morning coffee", "Coffee at Lumen", "A fourth"]
     assert len(model.calls) == 1
     assert not re.search(r"\d+\.\d{3,}", model.calls[0]["content"])     # no coordinates reach the model
 

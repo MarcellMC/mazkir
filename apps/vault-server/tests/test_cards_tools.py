@@ -122,11 +122,11 @@ def test_create_then_update_roundtrip(vault, index, store):
 
 def test_update_ambiguous_maps_to_error_code(vault, index, store):
     seed(vault, "people/Dani.md", person("Dani", aliases=["D"]))
-    seed(vault, "people/Dana.md", person("Dana", aliases=["D"]))
+    seed(vault, "people/Robin.md", person("Robin", aliases=["D"]))
     result = handlers.update_card(store, {"name": "D", "fields": {"relation": "x"}}, TODAY)
     assert result["ok"] is False
     assert result["error"]["code"] == "AMBIGUOUS_MATCH"
-    assert "Dani" in result["error"]["message"] and "Dana" in result["error"]["message"]
+    assert "Dani" in result["error"]["message"] and "Robin" in result["error"]["message"]
 
 
 def test_update_rename_keeps_alias(vault, index, store):
@@ -387,18 +387,18 @@ def test_create_card_place_for_a_place_named_in_the_json_links_it(vault, index, 
 
 
 def test_create_card_place_never_links_by_an_alias(vault, index, store, placed):
-    """ "Dog park" is an alias of "Dog park Electra", not its name: the new card gets a place of its own."""
+    """ "Dog park" is an alias of "Dog park Bramble", not its name: the new card gets a place of its own."""
     placed.write_text(json.dumps({"places": [
-        {"id": "dog-park-electra", "name": "Dog park Electra", "aliases": ["dog park"], "kind": None,
+        {"id": "dog-park-bramble", "name": "Dog park Bramble", "aliases": ["dog park"], "kind": None,
          "lat": 10.5, "lng": 20.5}]}))
     assert handlers.create_card(store, {"category": "place", "name": "Dog park"}, TODAY, places_path=placed)["ok"]
     assert index.get("Dog park").meta["place_id"] == "dog-park"
     places_mod.add_place(placed, "Corner Café")                       # a later save
-    electra = entries(placed)["dog-park-electra"]
-    assert (electra["name"], electra["aliases"], electra["lat"]) == ("Dog park Electra", ["dog park"], 10.5)
+    bramble = entries(placed)["dog-park-bramble"]
+    assert (bramble["name"], bramble["aliases"], bramble["lat"]) == ("Dog park Bramble", ["dog park"], 10.5)
     assert "name" not in entries(placed)["dog-park"]
     by_id = {p.id: p for p in places_mod.load_places(placed)}
-    assert by_id["dog-park-electra"].name == "Dog park Electra" and by_id["dog-park"].name == "Dog park"
+    assert by_id["dog-park-bramble"].name == "Dog park Bramble" and by_id["dog-park"].name == "Dog park"
 
 
 def test_a_json_alias_another_card_holds_keeps_the_entry_named(vault, index, store, placed):

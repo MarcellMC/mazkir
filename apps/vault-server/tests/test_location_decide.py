@@ -32,8 +32,8 @@ def test_trip_with_one_strong_guess_asks():
 
 
 def test_a_guess_keeps_its_destination_as_an_option():
-    d = decide([g("Coffee at Gan Meir", destination="Gan Meir")], [], **KW)
-    assert d.action == "ask" and d.options[0].destination == "Gan Meir"
+    d = decide([g("Coffee at Elm Park", destination="Elm Park")], [], **KW)
+    assert d.action == "ask" and d.options[0].destination == "Elm Park"
 
 
 def test_two_strong_guesses_ask():
@@ -73,5 +73,5 @@ def test_rule_7_with_nothing_still_asks():
 
 
 def test_option_round_trips():
-    o = Option("Coffee", "Gan Meir")
+    o = Option("Coffee", "Elm Park")
     assert Option.from_dict(o.to_dict()) == o

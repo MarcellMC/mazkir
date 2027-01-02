@@ -57,7 +57,7 @@
   - a human block covering half of a past stop 40 m away counts;
   - one 200 m away does not;
   - a proposed / dismissed / trip block does not;
-  - past answers "Coffee at Lev" → "Coffee";
+  - past answers "Coffee at Lumen" → "Coffee";
   - a place name answer → nothing;
   - ranking by count, then recency;
   - older than 90 days ignored.
@@ -81,7 +81,7 @@
 **Tests:**
 - An asked stop with history here becomes `pending`, `defaulted`, named after the default.
 - An asked stop with only map-kind options stays `asked` with those `guesses`.
-- `"Coffee at Lev"` → activity Coffee.
+- `"Coffee at Lumen"` → activity Coffee.
 - A stop named the trip's own activity → state `route`, name None.
 - A human block half inside the trip → a `yours` part.
 - The built name "Coffee and Sauna".

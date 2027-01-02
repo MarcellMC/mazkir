@@ -192,7 +192,7 @@ def test_calendar_event_carries_its_calendar_id():
 
 
 def test_unplanned_stop_source_id_is_stable_for_the_same_visit():
-    visit = {"name": "Xoho", "start_time": "2026-08-29T11:00", "end_time": "2026-08-29T12:00",
+    visit = {"name": "Lumen", "start_time": "2026-08-29T11:00", "end_time": "2026-08-29T12:00",
              "duration_minutes": 60, "lat": 32.07, "lng": 34.78, "place_id": "p123"}
     m = MergerService()
     a = m.merge(calendar_events=[], timeline_data={"visits": [visit], "activities": []})

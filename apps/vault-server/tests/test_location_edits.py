@@ -155,11 +155,11 @@ def test_unknown_op_refused(tmp_path):
 def test_name_stop_with_a_map_ref(tmp_path):
     deps, _ = closed_trip(tmp_path)
     lat, lng = at(700)
-    resolved = {"kind": "map", "osm": "n7", "label": "Café Nimrod", "place_kind": "cafe", "lat": lat, "lng": lng}
+    resolved = {"kind": "map", "osm": "n7", "label": "Café Juno", "place_kind": "cafe", "lat": lat, "lng": lng}
     out = apply_edit(TRIP, "name_stop", {"stop_id": "s1", "name": "Coffee", "ref": "m3"}, deps,
                      resolve=lambda h: resolved)
     rec = out["record"]
-    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["place"] == "Café Nimrod"
+    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["place"] == "Café Juno"
     assert not rec.get("edits")                       # an answer, not an overlay edit
     assert any(p.osm == "n7" for p in load_places(tmp_path / "places.json"))
     assert "stop:s1" in rec["blocks"]
@@ -552,10 +552,10 @@ def test_split_of_an_asked_stop_asks_at_home(tmp_path):               # finding 
 # --- fix round 2 ----------------------------------------------------------------
 
 def walk_with_approved_legs(tmp_path):
-    """Walk → Gan Meir via Market (s1) and Bakery (s2), every leg approved."""
+    """Walk → Elm Park via Market (s1) and Bakery (s2), every leg approved."""
     deps, clock = closed_trip(tmp_path)
     deps.calendar = FakeCalendar()
-    apply_answer(TRIP, None, "Walk", "Gan Meir", deps)
+    apply_answer(TRIP, None, "Walk", "Elm Park", deps)
     apply_answer(TRIP, "s1", "Market", None, deps)
     apply_answer(TRIP, "s2", "Bakery", None, deps)
     rec = deps.records.get(TRIP)
@@ -1021,7 +1021,7 @@ def photo_on(deps, rec, part, path="IMG_1.jpg"):
 
 def test_a_photo_follows_onto_the_approved_leg_that_takes_its_place(tmp_path):   # finding 2, _follow_legs
     deps, clock = closed_trip(tmp_path)
-    apply_answer(TRIP, None, "Walk", "Gan Meir", deps)
+    apply_answer(TRIP, None, "Walk", "Elm Park", deps)
     apply_answer(TRIP, "s1", "Market", None, deps)
     apply_answer(TRIP, "s2", "Bakery", None, deps)
     rec = deps.records.get(TRIP)
@@ -1042,7 +1042,7 @@ def test_a_photo_follows_onto_the_approved_leg_a_split_or_join_settles(tmp_path)
     from src.services.location.pipeline import _apply, _places
 
     deps, clock = closed_trip(tmp_path)
-    apply_answer(TRIP, None, "Walk", "Gan Meir", deps)
+    apply_answer(TRIP, None, "Walk", "Elm Park", deps)
     apply_answer(TRIP, "s1", "Market", None, deps)
     apply_answer(TRIP, "s2", "Bakery", None, deps)
     rec = deps.records.get(TRIP)
@@ -1067,7 +1067,7 @@ def test_naming_a_short_stop_keeps_the_approved_leg(tmp_path):          # final 
     run(deps, clock, events_of(short_then_long()))
     clock["now"] = t(13, 12, 0)
     deps.calendar = FakeCalendar()
-    apply_answer(TRIP, None, "Walk", "Gan Meir", deps)
+    apply_answer(TRIP, None, "Walk", "Elm Park", deps)
     apply_answer(TRIP, "s2", "Bakery", None, deps)
     rec = deps.records.get(TRIP)
     legs = {p: approve(deps, rec, p) for p in rec["blocks"] if p.startswith("leg:")}     # ✓ All at home
@@ -1298,7 +1298,7 @@ def test_end_trip_at_the_first_stop_cancels_an_approved_leg_into_it(tmp_path):  
 
 def test_end_trip_at_the_first_stop_leaves_a_trip_with_no_stops(tmp_path):
     deps, _ = closed_trip(tmp_path)
-    apply_answer(TRIP, None, "Walk", "Gan Meir", deps)
+    apply_answer(TRIP, None, "Walk", "Elm Park", deps)
     s1 = trip_of(deps.records.get(TRIP)).stop("s1")
     out = apply_edit(TRIP, "end_trip_at", {"stop_id": "s1"}, deps)
     rec = out["record"]

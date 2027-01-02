@@ -68,8 +68,8 @@ def osm_index(tmp_path: Path, nodes=(), rects=()) -> Path:
 
 
 DOG_PARK_IN_PARK = dict(rects=[(STOP_N, 0, 90, {"leisure": "park"}), (STOP_N, 0, 30, {"leisure": "dog_park"})],
-                        nodes=[(STOP_N + 100, 0, {"place": "neighbourhood", "name": "Neve Sha'anan"})])
-BARZILAY = dict(nodes=[(STOP_N + 5, 0, {"amenity": "cafe", "name": "קפה ברזילי"})])
+                        nodes=[(STOP_N + 100, 0, {"place": "neighbourhood", "name": "Old Town"})])
+LUMEN = dict(nodes=[(STOP_N + 5, 0, {"amenity": "cafe", "name": "קפה לומן"})])
 
 
 def _deps(tmp_path, model=None, **osm):
@@ -94,25 +94,25 @@ def test_map_places_become_buttons(tmp_path):
 def test_one_good_guess_is_offered_alone(tmp_path):
     model = FakeModel({"stop": [{"purpose": "Coffee", "likelihood": "plausible", "history_id": None,
                                  "map_id": "m1", "cites": [], "destination": None}]})
-    deps, clock = _deps(tmp_path, model, **BARZILAY)
+    deps, clock = _deps(tmp_path, model, **LUMEN)
     _, info = _asked(deps, clock)
     assert [o["name"] for o in info["options"]] == ["Coffee"]
 
 
 def test_only_the_nearest_map_place_when_none_is_close(tmp_path):
-    deps, clock = _deps(tmp_path, nodes=[(STOP_N + 25, 0, {"amenity": "pharmacy", "name": "Super-Pharm"}),
+    deps, clock = _deps(tmp_path, nodes=[(STOP_N + 25, 0, {"amenity": "pharmacy", "name": "CityPharm"}),
                                           (STOP_N - 28, 0, {"shop": "kiosk"})])
     _, info = _asked(deps, clock)
-    assert [o["name"] for o in info["options"]] == ["Super-Pharm"]
+    assert [o["name"] for o in info["options"]] == ["CityPharm"]
 
 
 def test_a_guess_citing_the_map_keeps_the_place(tmp_path):
-    model = FakeModel({"stop": [{"purpose": "Coffee at קפה ברזילי", "likelihood": "strong", "history_id": None,
+    model = FakeModel({"stop": [{"purpose": "Coffee at קפה לומן", "likelihood": "strong", "history_id": None,
                                  "map_id": "m1", "cites": [], "destination": None}]})
-    deps, clock = _deps(tmp_path, model, **BARZILAY)
+    deps, clock = _deps(tmp_path, model, **LUMEN)
     _, info = _asked(deps, clock)
-    assert info["options"][0]["name"] == "Coffee at קפה ברזילי"
-    assert info["options"][0]["destination"] == "קפה ברזילי"
+    assert info["options"][0]["name"] == "Coffee at קפה לומן"
+    assert info["options"][0]["destination"] == "קפה לומן"
     assert info["status"] == "asked"                          # never named silently from the map
 
 
@@ -121,9 +121,9 @@ def test_unknown_map_id_is_dropped(tmp_path):
     model = FakeModel({"stop": [{"purpose": "Gym", "likelihood": "strong", "history_id": None,
                                  "map_id": "m9", "cites": [], "destination": "Gym"}]})
     deps, clock = make_deps(tmp_path, model, logs=logs)
-    deps.map_index = osm_index(tmp_path, **BARZILAY)
+    deps.map_index = osm_index(tmp_path, **LUMEN)
     _, info = _asked(deps, clock)
-    assert [o["name"] for o in info["options"]] == ["קפה ברזילי"]
+    assert [o["name"] for o in info["options"]] == ["קפה לומן"]
     stopped = [line for line in logs if line["event"] == "STOPPED"][0]
     assert {"purpose": "Gym", "reason": "unknown map id"} in stopped["dropped"]
 
@@ -133,37 +133,37 @@ def test_question_says_what_is_there(tmp_path):
     run(deps, clock, events()[:2])
     [q] = deps.outbox.serve()
     text = q["receipt"]["lines"][0]["text"]
-    assert "by Dog park" in text and ", in Neve Sha'anan" in text
+    assert "by Dog park" in text and ", in Old Town" in text
 
 
 def test_tapping_a_map_option_saves_the_place_with_its_osm_id(tmp_path):
-    deps, clock = _deps(tmp_path, **BARZILAY)
+    deps, clock = _deps(tmp_path, **LUMEN)
     evs = events()
     run(deps, clock, evs[:2])
     rt = LocationRuntime.__new__(LocationRuntime)
     rt.deps = deps
     rt.tap("1a2b3c4d", "s1", "a0")
-    [place] = [p for p in load_places(deps.places_path) if p.name == "קפה ברזילי"]
+    [place] = [p for p in load_places(deps.places_path) if p.name == "קפה לומן"]
     assert place.osm and place.osm.startswith("n") and place.lat is not None
     # The next visit is named from your place, silently.
     deps2, clock2 = make_deps(tmp_path / "again")
     deps2.places_path.write_text(deps.places_path.read_text())
     deps2.map_index = deps.map_index
     rec = run(deps2, clock2, events(load_places(deps2.places_path))[:2])
-    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "קפה ברזילי"
+    assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "קפה לומן"
 
 
 def test_user_place_wins_and_skips_the_map(tmp_path, monkeypatch):
-    deps, clock = _deps(tmp_path, **BARZILAY)
+    deps, clock = _deps(tmp_path, **LUMEN)
     from src.services.fast_lane.places import learn_place
     lat, lng = at(STOP_N)
-    learn_place(deps.places_path, "Café Barzilay", lat, lng, 10)
+    learn_place(deps.places_path, "Café Lumen", lat, lng, 10)
 
     def boom(*a, **k):
         raise AssertionError("the map was consulted")
     monkeypatch.setattr(pipeline_mod, "map_near", boom)
     _, info = _asked(deps, clock)
-    assert info["status"] == "named" and info["name"] == "Café Barzilay"
+    assert info["status"] == "named" and info["name"] == "Café Lumen"
     assert deps.claude.calls == []                            # nothing to guess either
 
 
@@ -187,7 +187,7 @@ def test_trip_purpose_still_never_names_a_stop(tmp_path):
 
 
 def test_hebrew_and_long_map_labels(tmp_path):
-    long_name = "בית קפה ומאפייה שכונתית של רחוב ברזילי"
+    long_name = "בית קפה ומאפייה שכונתית של רחוב לומן"
     deps, clock = _deps(tmp_path, nodes=[(STOP_N + 5, 0, {"amenity": "cafe", "name": long_name})])
     run(deps, clock, events()[:2])
     [q] = deps.outbox.serve()
@@ -213,17 +213,17 @@ def test_model_and_log_never_see_coordinates_or_osm_ids(tmp_path):
 
 
 def test_an_address_is_never_a_button(tmp_path):
-    deps, clock = _deps(tmp_path, nodes=[(STOP_N + 5, 0, {"addr:housenumber": "5", "addr:street": "Yesod HaMa'ala"})])
+    deps, clock = _deps(tmp_path, nodes=[(STOP_N + 5, 0, {"addr:housenumber": "5", "addr:street": "Harbour Street"})])
     _, info = _asked(deps, clock)
     assert info["status"] == "asked" and info["options"] == []
     assert info["map"][0]["group"] == "address"            # the model still hears which street it is
 
 
 def test_the_model_cannot_make_an_address_a_button(tmp_path):     # final review I-1
-    model = FakeModel({"stop": [{"purpose": "Yesod HaMa'ala", "likelihood": "strong", "history_id": None,
+    model = FakeModel({"stop": [{"purpose": "Harbour Street", "likelihood": "strong", "history_id": None,
                                  "map_id": "m1", "cites": [], "destination": None}]})
     deps, clock = _deps(tmp_path, model, nodes=[(STOP_N + 5, 0, {"addr:housenumber": "5",
-                                                                  "addr:street": "Yesod HaMa'ala"})])
+                                                                  "addr:street": "Harbour Street"})])
     _, info = _asked(deps, clock)
     assert info["options"] == []
 

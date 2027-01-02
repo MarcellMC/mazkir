@@ -126,7 +126,7 @@ def test_latitude_out_of_range_is_rejected(client):     # lat 91 → 422
 def test_off_answers_404_and_writes_nothing(client_off, tmp_path):
     assert client_off.post("/locations/points", json=BODY).status_code == 404
     assert not (tmp_path / "raw").exists()
-def test_a_check_in_keeps_its_venue_title(client, tmp_path):   # kind "check_in", venue_title "Superpharm"
+def test_a_check_in_keeps_its_venue_title(client, tmp_path):   # kind "check_in", venue_title "CityPharm"
 ```
 
 - [ ] **Step 7: Run them; expect FAIL** (no route module)
@@ -212,7 +212,7 @@ it("an edited live location posts one point stamped with edit_date and never rea
   //   accuracy_m 12, heading 270, live_period 28800; next not called
 it("a live share starting posts live_start and does not reach the agent")   // message.location.live_period set → next not called
 it("a one-off location posts a check_in and still reaches the agent")      // no live_period → posted, then next called once
-it("a venue is a check_in carrying its title")                             // message.venue.title "Superpharm"
+it("a venue is a check_in carrying its title")                             // message.venue.title "CityPharm"
 it("a check-in whose post fails still reaches the agent and logs no coordinates")   // Review Focus 4
   // postLocationPoint rejects with ApiError(404) → next called; logger.warn called with event_type "location_ingest_failed",
   // kind "check_in", status 404; JSON.stringify of the logged object contains neither "32.08" nor "34.78"

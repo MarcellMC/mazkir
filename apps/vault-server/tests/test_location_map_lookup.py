@@ -20,7 +20,7 @@ LAT_M, LNG_M = 111195.0, 94300.0
 
 DOG_PARK = (32.0 + 60 / LAT_M, 34.8 + 60 / LNG_M)
 NEAR_PARK_CAFE = (32.011 + 10 / LAT_M, 34.8011)
-BARZILAY = (32.02, 34.80)
+LUMEN = (32.02, 34.80)
 ADDRESS = (32.03, 34.80)
 PHARMACY = (32.05, 34.80)
 
@@ -53,34 +53,34 @@ def test_big_containing_area_counts_as_20m(index):
 def test_radius_is_spread_plus_30_capped_at_80(index):
     at_70 = (PHARMACY[0] - 70 / LAT_M, PHARMACY[1])
     at_90 = (PHARMACY[0] - 90 / LAT_M, PHARMACY[1])
-    assert [p.label for p in map_near(index, *at_70, spread_m=45)] == ["Super-Pharm"]
+    assert [p.label for p in map_near(index, *at_70, spread_m=45)] == ["CityPharm"]
     assert map_near(index, *at_70, spread_m=20) == []
     assert map_near(index, *at_90, spread_m=100) == []
 
 
 def test_addresses_only_when_no_place(index):
     [only] = map_near(index, *ADDRESS, spread_m=10)
-    assert only.group == "address" and only.label == "Ha'Yarkon"
+    assert only.group == "address" and only.label == "Harbour Street"
     assert all(p.group != "address" for p in map_near(index, *DOG_PARK, spread_m=10))
 
 
 def test_transit_and_areas_are_not_buttons(index):
-    found = map_near(index, *BARZILAY, spread_m=20)
-    assert [p.label for p in found] == ["קפה ברזילי"]
+    found = map_near(index, *LUMEN, spread_m=20)
+    assert [p.label for p in found] == ["קפה לומן"]
     assert all(p.group == "place" for p in map_near(index, *DOG_PARK, spread_m=80))
 
 
 def test_labels(index):
-    [cafe] = map_near(index, *BARZILAY, spread_m=5)
-    assert cafe.label == "קפה ברזילי" and cafe.name == "קפה ברזילי" and cafe.kind == "cafe"
+    [cafe] = map_near(index, *LUMEN, spread_m=5)
+    assert cafe.label == "קפה לומן" and cafe.name == "קפה לומן" and cafe.kind == "cafe"
     assert map_near(index, *DOG_PARK, spread_m=10)[0].name is None
     assert kind_words("pottery_studio") == "Pottery studio"
     assert kind_words("dog_park") == "Dog park" and kind_words("cafe") == "Café"
 
 
 def test_map_area_names_the_neighbourhood(index):
-    assert map_area(index, *DOG_PARK) == "Neve Sha'anan"
-    assert map_area(index, *BARZILAY) is None
+    assert map_area(index, *DOG_PARK) == "Old Town"
+    assert map_area(index, *LUMEN) is None
 
 
 def test_missing_or_corrupt_index_returns_nothing(tmp_path):
@@ -103,7 +103,7 @@ def test_lookup_during_swap_sees_old_or_new(tmp_path):
 
 
 def test_to_dict_has_no_coordinates(index):
-    d = map_near(index, *BARZILAY, spread_m=5)[0].to_dict()
+    d = map_near(index, *LUMEN, spread_m=5)[0].to_dict()
     assert set(d) == {"osm", "group", "kind", "label", "name", "street", "distance_m"}
     assert isinstance(MapPlace(**d), MapPlace)
 
@@ -161,26 +161,26 @@ def test_limit_and_blank_query(sindex):
 
 
 def test_street_is_searchable_as_an_address(sindex):
-    found = map_search(sindex, "יסוד המעלה", *HERE)
+    found = map_search(sindex, "רחוב הנמל", *HERE)
     assert found and all(p.group == "address" for p in found)
 
 
 def test_map_address_street_and_number(sindex):
-    assert map_address(sindex, HERE[0] - 100 / S_LAT_M, HERE[1] + 5 / S_LNG_M) == "יסוד המעלה 12"
+    assert map_address(sindex, HERE[0] - 100 / S_LAT_M, HERE[1] + 5 / S_LNG_M) == "רחוב הנמל 12"
     assert map_address(sindex, HERE[0] + 1000 / S_LAT_M, HERE[1]) is None
 
 
 def test_street_named_true_for_street_without_place(sindex):
-    assert street_named(sindex, "יסוד המעלה", *HERE) is True
+    assert street_named(sindex, "רחוב הנמל", *HERE) is True
     assert street_named(sindex, "רחוב אחר", *HERE) is False
 
 
 def test_street_named_false_when_a_place_has_that_name(sindex):
-    assert street_named(sindex, "יסוד המעלה", *OTHER) is False
+    assert street_named(sindex, "רחוב הנמל", *OTHER) is False
 
 
 def test_search_helpers_without_an_index(tmp_path):
     for idx in (None, tmp_path / "missing.sqlite"):
         assert map_search(idx, "קפה", *HERE) == []
         assert map_address(idx, *HERE) is None
-        assert street_named(idx, "יסוד המעלה", *HERE) is False
+        assert street_named(idx, "רחוב הנמל", *HERE) is False
