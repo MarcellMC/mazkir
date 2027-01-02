@@ -222,7 +222,7 @@ def test_no_folder_is_empty(tmp_path):
 def test_get_by_alias_and_ambiguity(tmp_path):
     write_card(tmp_path, "people/Dani.md", {"type": "card", "category": "person", "name": "Dani",
                "status": "active", "aliases": ["דני", "LCD guy"]})
-    write_card(tmp_path, "people/Dana.md", {"type": "card", "category": "person", "name": "Dana",
+    write_card(tmp_path, "people/Robin.md", {"type": "card", "category": "person", "name": "Robin",
                "status": "active", "aliases": ["LCD guy"]})
     idx = CardIndex(tmp_path)
     assert idx.get("dani").name == "Dani" and idx.get("דני").name == "Dani"

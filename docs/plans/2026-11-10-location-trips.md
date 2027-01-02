@@ -227,10 +227,10 @@ git add -A apps/vault-server && git commit -m "feat(location): settings, an even
 ```python
 def test_coordinates_round_trip_and_old_entries_still_load(tmp_path):
     p = tmp_path / "places.json"
-    p.write_text('{"places":[{"id":"abullafia","name":"Abullafia","aliases":[],"kind":null}]}')
-    place, conflict = learn_place(p, "Alex's", 32.08, 34.78, spread_m=20)
+    p.write_text('{"places":[{"id":"lumen","name":"Lumen","aliases":[],"kind":null}]}')
+    place, conflict = learn_place(p, "Sam's", 32.08, 34.78, spread_m=20)
     loaded = load_places(p)
-    assert [x.id for x in loaded] == ["abullafia", "alex-s"]
+    assert [x.id for x in loaded] == ["lumen", "sam-s"]
     assert loaded[1].lat == 32.08 and loaded[1].radius_m == 60 and conflict is False
     assert "lat" not in json.loads(p.read_text())["places"][0]
 
@@ -241,8 +241,8 @@ def test_nearest_picks_the_containing_place():
 
 def test_learn_place_far_from_its_namesake_is_a_conflict(tmp_path):
     p = tmp_path / "places.json"
-    learn_place(p, "Alex's", 32.08, 34.78, 20)
-    place, conflict = learn_place(p, "Alex's", 32.10, 34.78, 20)   # ~2.2 km away
+    learn_place(p, "Sam's", 32.08, 34.78, 20)
+    place, conflict = learn_place(p, "Sam's", 32.10, 34.78, 20)   # ~2.2 km away
     assert conflict is True and load_places(p)[0].lat == 32.08
 
 def test_radius_grows_but_is_capped(tmp_path):
@@ -392,7 +392,7 @@ def test_single_far_outlier_is_dropped():                     # rule 2 (the 385 
     # night at home, one fix 385 m away between two home fixes 30 s apart
     assert no LEFT and t.trip is None
 
-def test_one_minute_gap_does_not_split_a_stay():              # rule 8 (band practice)
+def test_one_minute_gap_does_not_split_a_stay():              # rule 8 (pottery class)
     # trip to 205 m, stay 11:28–17:34 with a 70 s gap at 12:31
     assert [e.kind for e in events].count("STOPPED") == 1
 
@@ -486,7 +486,7 @@ Run: `python -m pytest tests/test_location_tracker.py -q` → all pass.
 
 ```python
 def test_home_is_where_most_nights_are():
-    # 5 nights at A, 2 at B (Alex's), 1 night of scattered fixes
+    # 5 nights at A, 2 at B (Sam's), 1 night of scattered fixes
     assert haversine_m(*find_home(fixes, TZ, today), *A) < 10
 
 def test_no_home_with_fewer_than_three_nights():
@@ -545,9 +545,9 @@ Compare the trip count per day against spec §2.1, and write any mismatch in the
   ```json
   {"date": "2026-11-07", "trips": [{
      "start": "2026-11-07T07:54:00+02:00", "end": "2026-11-07T09:50:00+02:00",
-     "purpose": "Coffee at Gan Meir", "destination": "Gan Meir",
-     "blocks": [{"name": "Walk to Gan Meir", "start": "…", "end": "…"},
-                {"name": "Café at Gan Meir", "start": "…", "end": "…"},
+     "purpose": "Coffee at Elm Park", "destination": "Elm Park",
+     "blocks": [{"name": "Walk to Elm Park", "start": "…", "end": "…"},
+                {"name": "Café at Elm Park", "start": "…", "end": "…"},
                 {"name": "Walk home", "start": "…", "end": "…"}],
      "features": {"origin": "home", "mode": "walk", "distance_m": 0, "max_from_home_m": 1750, "stops": 1},
      "evidence": "logged café until 09:13; you described it"}]}
@@ -639,7 +639,7 @@ def test_needs_three_confirmed():
     assert score_history(trip, two_dog_walks, now, TZ) == []
 
 def test_morning_loop_ranks_the_twice_daily_purpose_first():
-    # 14 "Dog walk" at 07–10 and 19–21 from home on foot; 4 "Band practice" at 11:25 to a place
+    # 14 "Dog walk" at 07–10 and 19–21 from home on foot; 4 "Pottery class" at 11:25 to a place
     top = score_history(trip_leaving_home_0815_walk, confirmed, now_0820, TZ)[0]
     assert top.purpose == "Dog walk" and top.id == "h1" and "14 confirmed" in top.evidence
 
@@ -689,7 +689,7 @@ Run: `python -m pytest tests/test_location_history.py -q`
   ```
 
 - Lines are gathered by time only, and never interpreted:
-  - **Conversation:** messages from `conversations_dir/{date}/{chat_id}.md` for today and yesterday whose `### HH:MM [role]` stamp is within 24 h of `now`. The text is `"[yesterday 21:40] user: going to Alex's tonight"`. Both roles are included, newest 60 kept.
+  - **Conversation:** messages from `conversations_dir/{date}/{chat_id}.md` for today and yesterday whose `### HH:MM [role]` stamp is within 24 h of `now`. The text is `"[yesterday 21:40] user: going to Sam's tonight"`. Both roles are included, newest 60 kept.
   - **Todo:** today's open todos via `daily_tasks.parse_all_todos`.
   - **Task:** active tasks via `vault.list_active_tasks()` (name and due date).
   - **Block:** today's events from `events.get_events(today)`, as name, `HH:MM–HH:MM` and location name. Blocks with a `trip` field are skipped, since they are Mazkir's own guesses.
@@ -701,7 +701,7 @@ Run: `python -m pytest tests/test_location_history.py -q`
 ```python
 def test_conversation_window_is_24_hours(tmp_path):
     # yesterday 09:00 (excluded at now = today 10:00), yesterday 21:40 (included)
-    assert [l.text for l in lines if l.kind == "conversation"] == ["[yesterday 21:40] user: going to Alex's tonight"]
+    assert [l.text for l in lines if l.kind == "conversation"] == ["[yesterday 21:40] user: going to Sam's tonight"]
 
 def test_ids_are_sequential_and_unique():
     assert [l.id for l in lines] == [f"c{i}" for i in range(1, len(lines) + 1)]
@@ -772,9 +772,9 @@ def test_history_guess_takes_the_candidate_purpose():
     assert kept[0].purpose == "Dog walk"
 
 def test_new_purpose_must_cite_a_real_line():
-    kept, dropped = guess("stop", "…", [], [ContextLine("c1", "conversation", "…Dana's for dinner")],
-                          fake({"guesses": [g("Dinner at Dana's", cites=["c1"]), g("Gym", cites=[]), g("Bar", cites=["c9"])]}), **KW)
-    assert [k.purpose for k in kept] == ["Dinner at Dana's"]
+    kept, dropped = guess("stop", "…", [], [ContextLine("c1", "conversation", "…Robin's for dinner")],
+                          fake({"guesses": [g("Dinner at Robin's", cites=["c1"]), g("Gym", cites=[]), g("Bar", cites=["c9"])]}), **KW)
+    assert [k.purpose for k in kept] == ["Dinner at Robin's"]
     assert {d["reason"] for d in dropped} == {"cites nothing", "cites a line that does not exist"}
 
 def test_failure_is_no_guess():
@@ -918,7 +918,7 @@ def test_named_stop_inside_an_activity_overlaps_it():
     assert [s.part for s in specs] == ["trip", "stop:s2"] and specs[0].start < specs[1].start < specs[1].end < specs[0].end
 
 def test_travel_trip_becomes_legs_and_stops():           # 7 Nov morning
-    assert [s.name for s in plan_blocks(rec_gan_meir, places)] == ["Walk to Gan Meir", "Café at Gan Meir", "Walk home"]
+    assert [s.name for s in plan_blocks(rec_elm_park, places)] == ["Walk to Elm Park", "Café at Elm Park", "Walk home"]
 
 def test_short_leg_folds_into_the_shop():                # 9 Nov 20:29
     assert [s.name for s in plan_blocks(rec_shop, [])] == ["Convenience store"]
@@ -960,7 +960,7 @@ def test_pinned_fields_are_not_overwritten(tmp_path):            # Review Focus 
     assert e["start_time"].endswith("10:20:00") and e["end_time"].endswith(new_end)
 
 def test_cross_midnight_block_is_split(tmp_path):
-    # stop 20:10 → 07:54 next day (Alex's), named → two fragments sharing logical_id
+    # stop 20:10 → 07:54 next day (Sam's), named → two fragments sharing logical_id
 ```
 
 - [ ] **Step 2: Run, expect failure. Step 3: implement. Step 4: run, expect pass**
@@ -1205,7 +1205,7 @@ Expected: all pass.
 - Errors:
   - no runtime → `STATE_CONFLICT` "Location trips are off";
   - unknown trip or stop → `PATH_NOT_FOUND`;
-  - a place conflict is returned in `data.conflict`, so the agent can ask "Is this a different Alex's?".
+  - a place conflict is returned in `data.conflict`, so the agent can ask "Is this a different Sam's?".
 
 - [ ] **Step 1: Write the failing tests**
 

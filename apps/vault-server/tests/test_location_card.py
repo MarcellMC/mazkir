@@ -318,9 +318,9 @@ def test_an_answer_names_the_activity_and_its_place(tmp_path, monkeypatch):
     monkeypatch.setattr(act, "_near", lambda d, s: [])
     deps, _ = make_deps(tmp_path)
     rec = build(deps)
-    rec["stops"]["s1"] = {"status": "named", "name": "Coffee at Lev", "place": "Lev", "answered": True}
+    rec["stops"]["s1"] = {"status": "named", "name": "Coffee at Lumen", "place": "Lumen", "answered": True}
     p = card(rec, deps)["parts"][0]
-    assert (p["activity"], p["place"], p["place_how"]) == ("Coffee", "Lev", "at")
+    assert (p["activity"], p["place"], p["place_how"]) == ("Coffee", "Lumen", "at")
 
 
 def test_a_stop_named_for_the_trips_own_activity_is_on_its_route(tmp_path, monkeypatch):
@@ -347,7 +347,7 @@ def test_a_block_of_yours_inside_the_trip_nests_in_it(tmp_path, monkeypatch):
 
 
 def named(rec):
-    rec["stops"]["s1"] = {"status": "named", "name": "Coffee at Lev", "place": "Lev", "answered": True}
+    rec["stops"]["s1"] = {"status": "named", "name": "Coffee at Lumen", "place": "Lumen", "answered": True}
     rec["stops"]["s2"] = {"status": "named", "name": "Sauna", "place": "Sports club", "answered": True}
     return rec
 

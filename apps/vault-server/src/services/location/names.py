@@ -3,7 +3,7 @@
 "Dog walking", "dog walks" and "walking the dog" (a habit alias) are all
 "Dog walk" when that is what your history calls it, or the habit's name when
 there is no history. Only a name that means the same words is changed: an
-answer like "Walk to Barzilay" is kept as you wrote it.
+answer like "Walk to Lumen" is kept as you wrote it.
 """
 
 from __future__ import annotations
@@ -56,10 +56,10 @@ _WENT = re.compile(r"^(?:i\s+|i'm\s+|im\s+)?(?:went|go|going|been|was|am|is|stop
 
 
 def title_for(purpose: str | None, place: str | None) -> str | None:
-    """A block's title from an answer: "Went to Chaser bar" names the place, "Chaser bar".
+    """A block's title from an answer: "Went to Corner bar" names the place, "Corner bar".
 
     Only a sentence that says nothing but where you went is shortened; one
-    that adds anything ("Drinks with Alex at Chaser bar") is kept as written
+    that adds anything ("Drinks with Sam at Corner bar") is kept as written
     (2026-11-15: the agent passed the whole sentence through as the name).
     """
     if not purpose or not place:

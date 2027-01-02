@@ -14,7 +14,7 @@ def _mk_item(path: str, name: str):
 def vault():
     v = MagicMock()
     v.list_active_tasks.return_value = [
-        _mk_item("40-tasks/active/migdal-insurance.md", "Submit missing documents to Migdal Insurance"),
+        _mk_item("40-tasks/active/northwind-insurance.md", "Submit missing documents to Northwind Insurance"),
         _mk_item("40-tasks/active/order-phone.md", "Order phone from AliExpress"),
         _mk_item("40-tasks/active/walk-dog.md", "Walk the dog"),
     ]
@@ -36,9 +36,9 @@ def test_exact_name_match(vault):
 
 
 def test_substring_match(vault):
-    r = resolve_item("task", "migdal", vault)
+    r = resolve_item("task", "northwind", vault)
     assert r["ok"] is True
-    assert "migdal-insurance" in r["data"]["path"]
+    assert "northwind-insurance" in r["data"]["path"]
 
 
 def test_fuzzy_match_typo(vault):
@@ -56,10 +56,10 @@ def test_no_match_returns_path_not_found(vault):
 def test_ambiguous_returns_candidates():
     v = MagicMock()
     v.list_active_tasks.return_value = [
-        _mk_item("40-tasks/active/migdal-insurance.md", "Migdal Insurance docs"),
-        _mk_item("40-tasks/active/migdal-bank.md", "Migdal Bank statement"),
+        _mk_item("40-tasks/active/northwind-insurance.md", "Northwind Insurance docs"),
+        _mk_item("40-tasks/active/northwind-bank.md", "Northwind Bank statement"),
     ]
-    r = resolve_item("task", "migdal", v)
+    r = resolve_item("task", "northwind", v)
     assert r["ok"] is False
     assert r["error"]["code"] == "AMBIGUOUS_MATCH"
     assert len(r["error"]["details"]["candidates"]) >= 2

@@ -41,9 +41,9 @@ MIN_DAYS = 3
 ME = "Me"
 
 _WORD = r"[^\W\d_]+(?:-[^\W\d_]+)*"
-# "with Alex", "with Éva Cohen", "with Alex and Bob" (the group keeps up to two words).
+# "with Sam", "with Éva Cohen", "with Sam and Bob" (the group keeps up to two words).
 _WITH = re.compile(rf"(?<!\w)with\s+({_WORD}(?:\s+{_WORD})?)", re.IGNORECASE)
-# "Tali's place", "at Tali's place" (the group keeps up to two words before 's).
+# "Nina's place", "at Nina's place" (the group keeps up to two words before 's).
 _PLACE_OF = re.compile(rf"(?<!\w)((?:{_WORD}\s+)?{_WORD})['’]s\s+place\b", re.IGNORECASE)
 
 

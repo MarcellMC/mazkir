@@ -38,7 +38,7 @@ def test_empty_folder_is_empty(tmp_path):
 
 def test_get_by_alias_and_ambiguity(tmp_path):
     write_card(tmp_path, "people/Dani.md", person("Dani", aliases=["דני", "LCD guy"]))
-    write_card(tmp_path, "people/Dana.md", person("Dana", aliases=["LCD guy"]))
+    write_card(tmp_path, "people/Robin.md", person("Robin", aliases=["LCD guy"]))
     idx = CardIndex(tmp_path)
     assert idx.get("dani").name == "Dani" and idx.get("דני").name == "Dani"
     assert idx.get("LCD guy") is None and len(idx.candidates("lcd guy")) == 2
@@ -46,9 +46,9 @@ def test_get_by_alias_and_ambiguity(tmp_path):
 
 def test_ambiguous_alias_loads_both_from_text(tmp_path):
     write_card(tmp_path, "people/Dani.md", person("Dani", aliases=["LCD guy"]))
-    write_card(tmp_path, "people/Dana.md", person("Dana", aliases=["LCD guy"]))
+    write_card(tmp_path, "people/Robin.md", person("Robin", aliases=["LCD guy"]))
     idx = CardIndex(tmp_path)
-    assert sorted(c.name for c in idx.mentioned_in("called the LCD guy")) == ["Dana", "Dani"]
+    assert sorted(c.name for c in idx.mentioned_in("called the LCD guy")) == ["Dani", "Robin"]
 
 
 def test_mentions_whole_words_and_hebrew_prefix(tmp_path):

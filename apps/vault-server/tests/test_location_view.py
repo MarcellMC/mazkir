@@ -22,7 +22,7 @@ from tests.test_location_edits import TRIP, closed_trip
 FIXTURE = Path(__file__).parent / "fixtures" / "map_small.osm"
 CHAT = 156175834
 LAT_M, LNG_M = 111195.0, 94300.0
-BARZILAY = (32.02, 34.80)
+LUMEN = (32.02, 34.80)
 
 
 @pytest.fixture(scope="module")
@@ -108,10 +108,10 @@ def test_map_places_at_a_stop_are_handles(tmp_path, index):
     handles = handles_for(tmp_path)
     out = get_trip(deps, handles, CHAT, trip_id=TRIP)
     seen = out["trips"][0]["stops"][0]["map"]
-    assert seen and seen[0]["label"] == "Super-Pharm"
+    assert seen and seen[0]["label"] == "CityPharm"
     assert re.fullmatch(r"m\d+", seen[0]["ref"])
     assert seen[0]["distance_m"] % 10 == 0
-    assert handles.resolve(CHAT, seen[0]["ref"])["label"] == "Super-Pharm"
+    assert handles.resolve(CHAT, seen[0]["ref"])["label"] == "CityPharm"
     assert_clean(out)
 
 
@@ -121,10 +121,10 @@ def test_find_place_returns_handles_not_ids(tmp_path, index):
     deps, _ = closed_trip(tmp_path)
     deps.map_index = index
     move_stop_to(deps, "s2", 32.05, 34.80)
-    out = find_place(deps, handles_for(tmp_path), CHAT, "super", near=f"stop:{TRIP}:s2")
+    out = find_place(deps, handles_for(tmp_path), CHAT, "cityph", near=f"stop:{TRIP}:s2")
     assert out["near"] == f"stop:{TRIP}:s2"
     [p] = out["places"]
-    assert p["label"] == "Super-Pharm" and re.fullmatch(r"m\d+", p["ref"])
+    assert p["label"] == "CityPharm" and re.fullmatch(r"m\d+", p["ref"])
     assert p["group"] == "place" and p["distance_m"] == 0
     assert_clean(out)
 
@@ -135,7 +135,7 @@ def test_find_place_default_near_is_the_latest_trip_farthest_stop(tmp_path, inde
     move_stop_to(deps, "s2", 32.05, 34.80)
     out = find_place(deps, handles_for(tmp_path), CHAT, "pharm")
     assert out["near"] == f"trip:{TRIP}"
-    assert [p["label"] for p in out["places"]] == ["Super-Pharm"]
+    assert [p["label"] for p in out["places"]] == ["CityPharm"]
 
 
 def test_user_place_outranks_a_map_place_of_the_same_name(tmp_path, index):
@@ -143,9 +143,9 @@ def test_user_place_outranks_a_map_place_of_the_same_name(tmp_path, index):
     deps.map_index = index
     move_stop_to(deps, "s2", 32.05, 34.80)
     save_places(deps.places_path, [*load_places(deps.places_path),
-                                   Place("super-pharm", "Super-Pharm", (), None, 32.0502, 34.80, 60.0)])
-    out = find_place(deps, handles_for(tmp_path), CHAT, "super-pharm", near=f"stop:{TRIP}:s2")
-    assert out["places"][0]["ref"] == "place:super-pharm"
+                                   Place("citypharm", "CityPharm", (), None, 32.0502, 34.80, 60.0)])
+    out = find_place(deps, handles_for(tmp_path), CHAT, "citypharm", near=f"stop:{TRIP}:s2")
+    assert out["places"][0]["ref"] == "place:citypharm"
     assert out["places"][0]["group"] == "yours"
     assert_clean(out)
 
@@ -162,10 +162,10 @@ def test_find_place_near_a_photo_anchor(tmp_path, index):
     deps.map_index = index
     handles = handles_for(tmp_path)
     handles.anchor(CHAT, "photo:img1.jpg", 32.05, 34.80, 12.0)
-    out = find_place(deps, handles, CHAT, "super", near="photo:img1.jpg")
-    assert [p["label"] for p in out["places"]] == ["Super-Pharm"]
+    out = find_place(deps, handles, CHAT, "cityph", near="photo:img1.jpg")
+    assert [p["label"] for p in out["places"]] == ["CityPharm"]
     with pytest.raises(KeyError, match="search again"):
-        find_place(deps, handles, CHAT, "super", near="photo:other.jpg")
+        find_place(deps, handles, CHAT, "cityph", near="photo:other.jpg")
     assert_clean(out)
 
 

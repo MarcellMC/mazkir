@@ -36,7 +36,7 @@ function part(over: Partial<TripCardPart> = {}): TripCardPart {
     id: "s1", kind: "stop", name: "Cafe", state: "pending",
     start: "2026-01-05T10:00:00+02:00", end: "2026-01-05T11:00:00+02:00",
     depth: 1, guesses: ["Coffee", "Bakery"], places: [], open: false,
-    activity: "Cafe", place: "Lev", place_how: "at", ...over,
+    activity: "Cafe", place: "Lumen", place_how: "at", ...over,
   };
 }
 const ask = (id: string, h: number) => part({ id, name: null, activity: null, state: "asked",
@@ -144,7 +144,7 @@ describe("the card's new taps", () => {
     api.tripEdit.mockResolvedValue({ ok: true, card: c, toast: "Named" });
     await fire("tc:abcdef12:3:a0:s1");
     expect(api.tripEdit).toHaveBeenCalledWith("abcdef12", expect.objectContaining({
-      op: "name_stop", args: { name: "Coffee", place: "Lev" } }));
+      op: "name_stop", args: { name: "Coffee", place: "Lumen" } }));
   });
 
   it("a place merely nearby is not sent with the answer", async () => {

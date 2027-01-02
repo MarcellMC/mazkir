@@ -75,7 +75,7 @@ You get:
 
 Return at most 3 guesses, most likely first. For each:
 - purpose: a short name for what the user was doing, as they would log it
-  ("Dog walk", "Coffee at Gan Meir", "Dinner at Dana's").
+  ("Dog walk", "Coffee at Elm Park", "Dinner at Robin's").
 - likelihood: "strong" only when the evidence leaves little doubt; "plausible" when it
   is a real possibility; "unlikely" otherwise.
 - history_id: the id of the HISTORY purpose this is, or null for a new purpose.

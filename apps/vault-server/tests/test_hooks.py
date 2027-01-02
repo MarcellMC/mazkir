@@ -108,7 +108,7 @@ def test_validate_schema_rejects_missing_required():
 
 
 def test_validate_schema_rejects_additional_props():
-    """The Migdal failure mode: passing extra fields not in schema."""
+    """The Northwind failure mode: passing extra fields not in schema."""
     ctx = {
         "tool": {
             "schema": {

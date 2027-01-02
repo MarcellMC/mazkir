@@ -71,11 +71,11 @@ def test_off_answers_404_and_writes_nothing(client_off, tmp_path):
 
 
 def test_a_check_in_keeps_its_venue_title(client, tmp_path):
-    body = {**BODY, "kind": "check_in", "venue_title": "Superpharm"}
+    body = {**BODY, "kind": "check_in", "venue_title": "CityPharm"}
     del body["live_period"], body["heading"]
     assert client.post("/locations/points", json=body).status_code == 200
     [line], _ = load_points(tmp_path, date(2026, 11, 6))
-    assert line["kind"] == "check_in" and line["venue_title"] == "Superpharm"
+    assert line["kind"] == "check_in" and line["venue_title"] == "CityPharm"
 
 
 def test_a_field_telegram_did_not_send_is_not_stored(client, tmp_path):
