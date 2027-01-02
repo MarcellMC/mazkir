@@ -5,8 +5,8 @@ import NoteMarkdown from '../components/NoteMarkdown'
 
 describe('NoteMarkdown', () => {
   it('renders prose and a wikilink chip', () => {
-    render(<NoteMarkdown noteId="2026-05-21" markdown="Hi [[Mount Carmel]]" onToggle={() => {}} />)
-    const chip = screen.getByText('Mount Carmel')
+    render(<NoteMarkdown noteId="2026-05-21" markdown="Hi [[Elm Hill]]" onToggle={() => {}} />)
+    const chip = screen.getByText('Elm Hill')
     expect(chip).toBeInTheDocument()
     expect(chip).toHaveClass('tm-wikilink')
   })

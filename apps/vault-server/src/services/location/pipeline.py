@@ -202,7 +202,7 @@ def _on_stopped(rec: dict, ev: TrackerEvent, deps: TripDeps, places) -> None:
         guesses, dropped, history = _guess("stop", trip, stop, deps, places,
                                            trip_purpose=(rec.get("purpose") or {}).get("name"), visits=visits,
                                            map_places=mapped if deps.map_index is not None else None)
-    # A street is context for the model, never a button: "what's this?" [Yesod HaMa'ala] answers nothing.
+    # A street is context for the model, never a button: "what's this?" [Harbour Street] answers nothing.
     places_only = [m for m in mapped if m.group == "place"]
     close = [m for m in places_only if m.distance_m <= MAP_CLOSE_M][:3] or places_only[:1]
     map_options = [Option(m.label, m.label, m.osm) for m in close]
@@ -547,7 +547,7 @@ def _answer(trip_id: str, stop_id: str | None, purpose: str | None, place: str |
             own = rec.get("purpose") or {}
             if (place and purpose and name_key(purpose) != name_key(place) and own.get("source") in (None, "guess")
                     and MOVING.search(purpose)):
-                # "Dog walk" at Dog park Electra: a movement is the trip's, the
+                # "Dog walk" at Dog park Bramble: a movement is the trip's, the
                 # place is the stop's (2026-12-02). Anything else you did there
                 # names the stop, its place a detail (trip activities, 2026-12-19).
                 rec["purpose"] = {"name": purpose, "destination": None, "source": "stop_answer"}

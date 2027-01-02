@@ -222,7 +222,7 @@ class TestEventSpanAndAlerts:
 
     def test_duration_minutes_sets_the_end(self):
         body = self._svc()._build_event(
-            "Give Matia Milpro pill", "2026-10-11", "22:00", duration_minutes=5,
+            "Give the dog a pill", "2026-10-11", "22:00", duration_minutes=5,
         )
         assert body["start"]["dateTime"].startswith("2026-10-11T22:00:00")
         assert body["end"]["dateTime"].startswith("2026-10-11T22:05:00")

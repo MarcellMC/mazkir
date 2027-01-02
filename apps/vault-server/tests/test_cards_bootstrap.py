@@ -48,28 +48,28 @@ def as_map(cands):
 
 
 def test_candidates_from_notes_and_ledger(vault, events):
-    note(vault, "Dana", ["people", "family"])
+    note(vault, "Robin", ["people", "family"])
     note(vault, "Recipe", ["food"])
-    note(vault, "Gil", ["person"])
-    ledger(events, "2026-12-01", "Shabat at Tali's place", "Gym")
-    ledger(events, "2026-12-05", "Visit with Alex", "Tali's place")
-    ledger(events, "2026-12-09", "Coffee with Alex and Bob", "Dinner at Tali's Place")
-    ledger(events, "2026-12-10", "Lunch with Alex")
+    note(vault, "Kim", ["person"])
+    ledger(events, "2026-12-01", "Shabat at Nina's place", "Gym")
+    ledger(events, "2026-12-05", "Visit with Sam", "Nina's place")
+    ledger(events, "2026-12-09", "Coffee with Sam and Bob", "Dinner at Nina's Place")
+    ledger(events, "2026-12-10", "Lunch with Sam")
     ledger(events, "2026-12-11", "Call with bob")  # lowercase: skipped
 
     got = as_map(_script().candidates(vault.vault_path, events))
 
-    assert set(got) == {"Dana", "Gil", "Tali", "Alex"}
+    assert set(got) == {"Robin", "Kim", "Nina", "Sam"}
     assert all(c.category == "person" for c in got.values())
-    assert got["Dana"].evidence == ["60-knowledge/notes/Dana.md"]
-    assert got["Tali"].evidence == ["2026-12-01", "2026-12-05", "2026-12-09"]
-    assert got["Alex"].evidence == ["2026-12-05", "2026-12-09", "2026-12-10"]
+    assert got["Robin"].evidence == ["60-knowledge/notes/Robin.md"]
+    assert got["Nina"].evidence == ["2026-12-01", "2026-12-05", "2026-12-09"]
+    assert got["Sam"].evidence == ["2026-12-05", "2026-12-09", "2026-12-10"]
 
 
 def test_ledger_name_needs_three_distinct_days(vault, events):
     # Three mentions, but on two days.
-    ledger(events, "2026-12-01", "Lunch with Alex", "Coffee with Alex")
-    ledger(events, "2026-12-02", "Lunch with Alex")
+    ledger(events, "2026-12-01", "Lunch with Sam", "Coffee with Sam")
+    ledger(events, "2026-12-02", "Lunch with Sam")
     # Same day twice does not make three.
     ledger(events, "2026-12-03", "Walk with Noa", "Dinner with Noa", "Tea with Noa")
 
@@ -87,23 +87,23 @@ def test_name_extraction_rules(vault, events):
 
 def test_existing_card_not_proposed(vault, events):
     vault.write_file(
-        "20-cards/people/Alexander.md",
-        {"type": "card", "category": "person", "name": "Alexander", "aliases": ["Alex"], "status": "active"},
+        "20-cards/people/Samuel.md",
+        {"type": "card", "category": "person", "name": "Samuel", "aliases": ["Sam"], "status": "active"},
         "",
     )
     vault.write_file(
-        "20-cards/people/Dana.md",
-        {"type": "card", "category": "person", "name": "Dana", "status": "active"},
+        "20-cards/people/Robin.md",
+        {"type": "card", "category": "person", "name": "Robin", "status": "active"},
         "",
     )
-    note(vault, "Dana", ["people"])
-    note(vault, "Gil", ["people"])
+    note(vault, "Robin", ["people"])
+    note(vault, "Kim", ["people"])
     for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
-        ledger(events, day, "Lunch with Alex")
+        ledger(events, day, "Lunch with Sam")
 
     got = as_map(_script().candidates(vault.vault_path, events))
 
-    assert set(got) == {"Gil"}
+    assert set(got) == {"Kim"}
 
 
 def test_no_sources_means_no_candidates(vault, tmp_path):
@@ -119,7 +119,7 @@ def snapshot(root: Path) -> dict[str, bytes]:
 
 
 def test_dry_run_writes_nothing(vault, events, capsys):
-    note(vault, "Dana", ["people"])
+    note(vault, "Robin", ["people"])
     before = snapshot(vault.vault_path)
 
     assert _script().main(_args(vault, events)) == 0
@@ -127,7 +127,7 @@ def test_dry_run_writes_nothing(vault, events, capsys):
     assert snapshot(vault.vault_path) == before
     assert not (vault.vault_path / "20-cards").exists()
     out = capsys.readouterr().out
-    assert "Dana" in out and "Me" in out
+    assert "Robin" in out and "Me" in out
 
 
 def test_write_creates_me_once(vault, events):
@@ -149,20 +149,20 @@ def test_write_creates_me_once(vault, events):
 
 
 def test_write_creates_candidates_as_guesses(vault, events):
-    note(vault, "Dana", ["people"])
+    note(vault, "Robin", ["people"])
     for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
-        ledger(events, day, "Visit with Alex")
+        ledger(events, day, "Visit with Sam")
 
     assert _script().main(_args(vault, events, "--write")) == 0
 
-    dana = frontmatter.load(vault.vault_path / "20-cards" / "people" / "Dana.md")
-    assert dana["inferred"] == ["name"]
-    assert dana["category"] == "person" and dana["status"] == "active"
-    assert dana.content.strip() == "Seeded from: 60-knowledge/notes/Dana.md"
-    alex = frontmatter.load(vault.vault_path / "20-cards" / "people" / "Alex.md")
-    assert alex.content.strip() == "Seeded from: 2026-12-01, 2026-12-02, 2026-12-03"
+    robin = frontmatter.load(vault.vault_path / "20-cards" / "people" / "Robin.md")
+    assert robin["inferred"] == ["name"]
+    assert robin["category"] == "person" and robin["status"] == "active"
+    assert robin.content.strip() == "Seeded from: 60-knowledge/notes/Robin.md"
+    sam = frontmatter.load(vault.vault_path / "20-cards" / "people" / "Sam.md")
+    assert sam.content.strip() == "Seeded from: 2026-12-01, 2026-12-02, 2026-12-03"
 
     # A second run proposes nothing new and writes no duplicate.
     assert _script().main(_args(vault, events, "--write")) == 0
-    assert sorted(p.name for p in (vault.vault_path / "20-cards" / "people").glob("*.md")) == ["Alex.md", "Dana.md"]
+    assert sorted(p.name for p in (vault.vault_path / "20-cards" / "people").glob("*.md")) == ["Robin.md", "Sam.md"]
     assert CardIndex(vault.vault_path).problems == {}

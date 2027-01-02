@@ -54,10 +54,10 @@ from src.services.fast_lane.places import (
 
 def test_coordinates_round_trip_and_old_entries_still_load(tmp_path):
     p = tmp_path / "places.json"
-    p.write_text('{"places":[{"id":"abullafia","name":"Abullafia","aliases":[],"kind":null}]}')
-    place, conflict = learn_place(p, "Alex's", 32.08, 34.78, spread_m=20)
+    p.write_text('{"places":[{"id":"juno","name":"Juno","aliases":[],"kind":null}]}')
+    place, conflict = learn_place(p, "Sam's", 32.08, 34.78, spread_m=20)
     loaded = load_places(p)
-    assert [x.id for x in loaded] == ["abullafia", "alex-s"]
+    assert [x.id for x in loaded] == ["juno", "sam-s"]
     assert loaded[1].lat == 32.08 and loaded[1].radius_m == 60 and conflict is False
     assert "lat" not in json.loads(p.read_text())["places"][0]
 
@@ -77,8 +77,8 @@ def test_nearest_prefers_the_closer_centre():
 
 def test_learn_place_far_from_its_namesake_is_a_conflict(tmp_path):
     p = tmp_path / "places.json"
-    learn_place(p, "Alex's", 32.08, 34.78, 20)
-    place, conflict = learn_place(p, "Alex's", 32.10, 34.78, 20)   # ~2.2 km away
+    learn_place(p, "Sam's", 32.08, 34.78, 20)
+    place, conflict = learn_place(p, "Sam's", 32.10, 34.78, 20)   # ~2.2 km away
     assert conflict is True and load_places(p)[0].lat == 32.08
 
 

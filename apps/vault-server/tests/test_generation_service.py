@@ -53,8 +53,8 @@ class TestGenerationService:
     def test_build_prompt_for_keyframe_scene(self, gen_service):
         request = GenerationRequest(
             type="keyframe_scene",
-            event_name="Café Xoho",
-            location_name="Dizengoff Street, Tel Aviv",
+            event_name="Café Lumen",
+            location_name="Main Street, Tel Aviv",
             style=StyleConfig(preset="tel-aviv"),
         )
         prompt = gen_service.build_prompt(request)

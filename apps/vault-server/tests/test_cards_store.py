@@ -108,7 +108,7 @@ def test_system_field_must_fit_the_category(store):
 def test_create_rejects_taken_name_and_alias(store, vault):
     seed(vault, "people/Dani.md", person("Dani", aliases=["LCD guy"]))
     with pytest.raises(CardWriteError) as e:
-        store.create("person", "Dana", {"aliases": ["LCD guy"]}, today=TODAY)
+        store.create("person", "Robin", {"aliases": ["LCD guy"]}, today=TODAY)
     assert code_of(e) == ErrorCode.STATE_CONFLICT
     with pytest.raises(CardWriteError) as e:
         store.create("group", "dani", {}, today=TODAY)
@@ -173,7 +173,7 @@ def test_unset_refuses_required_field(store, vault):
 
 def test_update_rejects_name_and_category_changes(store, vault):
     seed(vault, "people/Dani.md", person("Dani"))
-    for field, value in (("name", "Dana"), ("category", "group")):
+    for field, value in (("name", "Robin"), ("category", "group")):
         with pytest.raises(CardWriteError) as e:
             store.update("Dani", set_fields={field: value}, today=TODAY)
         assert code_of(e) == ErrorCode.SCHEMA_INVALID and field in e.value.message
@@ -188,9 +188,9 @@ def test_update_rejects_bad_status(store, vault):
 
 def test_update_rejects_taken_alias_but_keeps_own(store, vault):
     seed(vault, "people/Dani.md", person("Dani", aliases=["LCD guy"]))
-    seed(vault, "people/Dana.md", person("Dana"))
+    seed(vault, "people/Robin.md", person("Robin"))
     with pytest.raises(CardWriteError) as e:
-        store.update("Dana", set_fields={"aliases": ["LCD guy"]}, today=TODAY)
+        store.update("Robin", set_fields={"aliases": ["LCD guy"]}, today=TODAY)
     assert code_of(e) == ErrorCode.STATE_CONFLICT
     store.update("Dani", set_fields={"aliases": ["LCD guy", "Dan"]}, today=TODAY)
 
@@ -261,19 +261,19 @@ def test_rename_to_own_alias_drops_it_from_aliases(store, vault):
 
 def test_update_ambiguous_lists_candidates(store, vault):
     seed(vault, "people/Dani.md", person("Dani", aliases=["LCD guy"]))
-    seed(vault, "people/Dana.md", person("Dana", aliases=["LCD guy"]))
+    seed(vault, "people/Robin.md", person("Robin", aliases=["LCD guy"]))
     with pytest.raises(CardWriteError) as e:
         store.update("LCD guy", history="x", today=TODAY)
     assert code_of(e) == ErrorCode.AMBIGUOUS_MATCH
-    assert "Dani" in e.value.message and "Dana" in e.value.message
+    assert "Dani" in e.value.message and "Robin" in e.value.message
 
 
 def test_link_fields_normalised(store):
     card = store.create("activity", "Band practice", {"with": "Dani", "place": "Studio"}, today=TODAY)
     assert card.meta["with"] == ["[[Dani]]"] and card.meta["place"] == "[[Studio]]"
-    card = store.update("Band practice", set_fields={"with": ["Dani", "[[Dana]]"]}, today=TODAY)
-    assert card.meta["with"] == ["[[Dani]]", "[[Dana]]"]
-    assert card.links["with"] == ("Dani", "Dana")
+    card = store.update("Band practice", set_fields={"with": ["Dani", "[[Robin]]"]}, today=TODAY)
+    assert card.meta["with"] == ["[[Dani]]", "[[Robin]]"]
+    assert card.links["with"] == ("Dani", "Robin")
 
 
 def test_delete_removes_file_and_index_entry(store, vault, index):
@@ -286,7 +286,7 @@ def test_delete_removes_file_and_index_entry(store, vault, index):
 
 def test_delete_unknown_and_ambiguous(store, vault):
     seed(vault, "people/Dani.md", person("Dani", aliases=["x"]))
-    seed(vault, "people/Dana.md", person("Dana", aliases=["x"]))
+    seed(vault, "people/Robin.md", person("Robin", aliases=["x"]))
     with pytest.raises(CardWriteError) as e:
         store.delete("x")
     assert code_of(e) == ErrorCode.AMBIGUOUS_MATCH

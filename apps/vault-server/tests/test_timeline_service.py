@@ -14,8 +14,8 @@ SAMPLE_LEGACY_DATA = {
                 "location": {
                     "latitudeE7": 321078900,
                     "longitudeE7": 346818400,
-                    "name": "Holmes Place Dizengoff",
-                    "address": "Dizengoff St 123, Tel Aviv",
+                    "name": "City Gym Main Street",
+                    "address": "123 Main St",
                     "placeId": "ChIJtest123",
                     "locationConfidence": 85.0,
                 },
@@ -125,7 +125,7 @@ class TestTimelineServiceLegacy:
     def test_get_visits_for_date(self, timeline_service):
         visits = timeline_service.get_visits(date(2026, 2, 27))
         assert len(visits) == 1
-        assert visits[0]["name"] == "Holmes Place Dizengoff"
+        assert visits[0]["name"] == "City Gym Main Street"
         assert visits[0]["lat"] == pytest.approx(32.10789, abs=0.001)
         assert visits[0]["lng"] == pytest.approx(34.68184, abs=0.001)
 

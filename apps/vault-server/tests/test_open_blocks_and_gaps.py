@@ -81,9 +81,9 @@ class TestOpenBlocksStayOutOfGoogle:
         assert stored(agent, "2026-12-18")[0]["source_ids"] == {}
 
     def test_a_reminder_is_still_synced(self, agent):
-        """The Milpro fix (2026-09-12) stands: a start ahead with no end."""
+        """The reminder fix (2026-09-12) stands: a start ahead with no end."""
         result = agent._tool_create_event({
-            "name": "Give Matia the Milpro pill", "date": "2027-01-18",
+            "name": "Give the dog the pill", "date": "2027-01-18",
             "start_time": "22:00",
         })
         assert result["data"]["calendar_sync"]["attempted"] is True

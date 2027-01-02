@@ -1,4 +1,4 @@
-"""A block still going on is drawn up to now (2026-11-15, the Chaser bar night).
+"""A block still going on is drawn up to now (2026-11-15, the Corner bar night).
 
 A trip's stop and an open fast-lane block have a start and no end until they
 end. /day listed them under "Needs a time", and the next day — when the stay
@@ -23,7 +23,7 @@ NOW = TZ.localize(dt.datetime(2026, 11, 15, 2, 26))
 
 
 def bar(start="2026-11-14T23:57:40", **extra):
-    return {"id": "evt_bar", "name": "Chaser bar", "start_time": start, "end_time": None,
+    return {"id": "evt_bar", "name": "Corner bar", "start_time": start, "end_time": None,
             "source": "manual", "proposed": True, **extra}
 
 
@@ -39,7 +39,7 @@ def test_open_block_from_yesterday_carries_into_today():
     events = _with_ongoing([], [bar()], "2026-11-15", NOW)
     blocks, gaps, coverage = _build_blocks_and_coverage(events, "2026-11-15", 2 * 60 + 26)
     [b] = blocks
-    assert (b.start, b.end, b.ongoing, b.title) == ("00:00", "02:26", True, "Chaser bar")
+    assert (b.start, b.end, b.ongoing, b.title) == ("00:00", "02:26", True, "Corner bar")
     assert gaps == [] and coverage.unaccounted_minutes == 0
 
 
@@ -84,7 +84,7 @@ def test_approve_all_skips_an_ongoing_block(monkeypatch):
 
     day = DailyResponse(
         date="2026-11-15", tokens_today=0, tokens_total=0, gaps=[], todos=[], notes=[],
-        blocks=[DailyBlock(id="evt_bar", start="00:00", end="02:26", title="Chaser bar", source="manual",
+        blocks=[DailyBlock(id="evt_bar", start="00:00", end="02:26", title="Corner bar", source="manual",
                            type="event", state="pending", ongoing=True)],
         coverage=DayCoverage(covered_minutes=146, unaccounted_minutes=0, elapsed_minutes=146),
     )
@@ -130,4 +130,4 @@ def test_route_carries_yesterdays_open_block(monkeypatch):
             patch("src.api.routes.events.get_events_preview", side_effect=no_events):
         body = TestClient(app).get("/daily", params={"date": "2026-11-15"}).json()
     assert [(b["title"], b["start"], b["end"], b["ongoing"]) for b in body["blocks"]] == \
-        [("Chaser bar", "00:00", "02:26", True)]
+        [("Corner bar", "00:00", "02:26", True)]

@@ -107,11 +107,11 @@ describe("the /tasks list", () => {
   });
 
   it("a card under COMING UP for its follow-up offers › only when it is not a task", () => {
-    const call = item({ name: "Call Dana", slug: "Call Dana", reason: "follow_up", kind: "coming_up", task: false });
+    const call = item({ name: "Call Robin", slug: "Call Robin", reason: "follow_up", kind: "coming_up", task: false });
     const chase = item({ name: "Chase invoice", slug: "Chase invoice", reason: "follow_up", kind: "coming_up" });
     const h = html(buildTaskListRich(emptyBoard({ coming_up: [call, chase] })));
-    expect(h).toContain("<td>Call Dana<br/><sub>follow up</sub></td>");
-    expect(buttons(h).filter((b) => b.data.includes("Call Dana")).map((b) => b.data)).toEqual(["tb:o:Call Dana"]);
+    expect(h).toContain("<td>Call Robin<br/><sub>follow up</sub></td>");
+    expect(buttons(h).filter((b) => b.data.includes("Call Robin")).map((b) => b.data)).toEqual(["tb:o:Call Robin"]);
     // A task listed for its follow-up can still be done or dropped.
     expect(buttons(h).filter((b) => b.data.includes("Chase invoice")).map((b) => b.data))
       .toEqual(["tb:d:Chase invoice", "tb:x:Chase invoice", "tb:o:Chase invoice"]);
@@ -187,9 +187,9 @@ describe("the task screen", () => {
 
   it("task screen order: title, small line, state, quote, Links, actions, then one nav row (back left, pager right)", () => {
     const h = screen({
-      content: "Gather the forms.\nSee [[Tax forms|the forms]].\n\nAsk [[Dana]] about the deduction.\n- [ ]\nThird line\nFourth line",
+      content: "Gather the forms.\nSee [[Tax forms|the forms]].\n\nAsk [[Robin]] about the deduction.\n- [ ]\nThird line\nFourth line",
       state: { waiting_on: "Accountant", next: "Send receipts\nand more", follow_up: "2026-12-24" },
-      links: [{ target: "Tax forms", label: "the forms" }, { target: "Dana", label: "Dana" }],
+      links: [{ target: "Tax forms", label: "the forms" }, { target: "Robin", label: "Robin" }],
     });
     const at = (s: string) => {
       const i = h.indexOf(s);
@@ -204,7 +204,7 @@ describe("the task screen", () => {
       at("<blockquote>Gather the forms.<br/>Ask about the deduction.<br/>Third line</blockquote>"),
       at("<b>Links</b>"),
       at('data="tb:k:0:File taxes">the forms ›'),
-      at('data="tb:k:1:File taxes">Dana ›'),
+      at('data="tb:k:1:File taxes">Robin ›'),
       at("<p>&nbsp;</p>"),
       at('<td colspan="2" align="center"><tg-button-row><tg-button type="callback_data" data="tb:d:File taxes" style="success">✓ Done</tg-button><tg-button type="callback_data" data="tb:x:File taxes" style="danger">✕ Delete</tg-button></tg-button-row></td>'),
       at('data="tb:l">‹ Tasks'),
@@ -245,13 +245,13 @@ describe("the task screen", () => {
   });
 
   it("a card listed for its follow-up has ✓ and ✕ only when it is a task", () => {
-    const call = item({ name: "Call Dana", slug: "Call Dana", reason: "follow_up", kind: "coming_up", task: false });
+    const call = item({ name: "Call Robin", slug: "Call Robin", reason: "follow_up", kind: "coming_up", task: false });
     const chase = item({ name: "Chase invoice", slug: "Chase invoice", reason: "follow_up", kind: "coming_up" });
     const board = emptyBoard({ coming_up: [call, chase] });
-    const h = html(buildTaskScreenRich(board, detail({ name: "Call Dana", slug: "Call Dana", due_date: null, priority: 3 })));
+    const h = html(buildTaskScreenRich(board, detail({ name: "Call Robin", slug: "Call Robin", due_date: null, priority: 3 })));
     expect(buttons(h).map((b) => b.data)).toEqual(["tb:l", "noop", "tb:o:Chase invoice"]);
     const t = html(buildTaskScreenRich(board, detail({ name: "Chase invoice", slug: "Chase invoice", due_date: null, priority: 3 })));
-    expect(buttons(t).map((b) => b.data)).toEqual(["tb:d:Chase invoice", "tb:x:Chase invoice", "tb:l", "tb:o:Call Dana", "noop"]);
+    expect(buttons(t).map((b) => b.data)).toEqual(["tb:d:Chase invoice", "tb:x:Chase invoice", "tb:l", "tb:o:Call Robin", "noop"]);
   });
 });
 

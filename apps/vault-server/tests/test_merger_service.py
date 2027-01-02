@@ -11,7 +11,7 @@ def calendar_events():
     return [
         {
             "id": "cal-1",
-            "summary": "Gym — Holmes Place",
+            "summary": "Gym — City Gym",
             "start": "2026-02-27T16:00:00+02:00",
             "end": "2026-02-27T17:30:00+02:00",
             "completed": False,
@@ -34,8 +34,8 @@ def timeline_data():
     return {
         "visits": [
             {
-                "name": "Holmes Place Dizengoff",
-                "address": "Dizengoff St 123, Tel Aviv",
+                "name": "City Gym Main Street",
+                "address": "123 Main St",
                 "lat": 32.1079,
                 "lng": 34.6818,
                 "place_id": "ChIJtest123",
@@ -45,7 +45,7 @@ def timeline_data():
                 "confidence": "high",
             },
             {
-                "name": "Carmel Market",
+                "name": "Farmers' Market",
                 "lat": 32.0660,
                 "lng": 34.7678,
                 "place_id": "ChIJmarket",
@@ -99,10 +99,10 @@ class TestMergerService:
         )
 
         # Find the gym event
-        gym = next(e for e in events if "gym" in e.name.lower() or "holmes" in e.name.lower())
+        gym = next(e for e in events if "gym" in e.name.lower() or "city gym" in e.name.lower())
         assert gym.source == "merged"
         assert gym.location is not None
-        assert gym.location["name"] == "Holmes Place Dizengoff"
+        assert gym.location["name"] == "City Gym Main Street"
         assert gym.location["lat"] == pytest.approx(32.1079, abs=0.001)
 
     def test_unmatched_calendar_event_preserved(
@@ -131,7 +131,7 @@ class TestMergerService:
             habits=habits_data,
         )
 
-        market = next(e for e in events if "carmel" in e.name.lower())
+        market = next(e for e in events if "farmers" in e.name.lower())
         assert market.type == "unplanned_stop"
         assert market.source == "timeline"
 
@@ -162,7 +162,7 @@ class TestMergerService:
             habits=habits_data,
         )
 
-        gym = next(e for e in events if "gym" in e.name.lower() or "holmes" in e.name.lower())
+        gym = next(e for e in events if "gym" in e.name.lower() or "city gym" in e.name.lower())
         assert gym.habit is not None
         assert gym.habit["completed"] is True
         assert gym.habit["streak"] == 15
@@ -224,7 +224,7 @@ def test_idless_summaryless_event_hashes_the_same_whether_or_not_it_matches_a_vi
     persisted event."""
     cal = {"start": "2026-08-29T11:00", "end": "2026-08-29T12:00", "completed": False}
     matching_visit = {
-        "name": "Xoho", "start_time": "2026-08-29T11:05", "end_time": "2026-08-29T12:00",
+        "name": "Lumen", "start_time": "2026-08-29T11:05", "end_time": "2026-08-29T12:00",
         "duration_minutes": 55, "lat": 32.07, "lng": 34.78, "place_id": "p123",
     }
 
@@ -255,7 +255,7 @@ def test_explicit_none_id_falls_through_to_the_stable_hash():
 
 
 def test_unplanned_stop_source_id_is_stable_for_the_same_visit():
-    visit = {"name": "Xoho", "start_time": "2026-08-29T11:00", "end_time": "2026-08-29T12:00",
+    visit = {"name": "Lumen", "start_time": "2026-08-29T11:00", "end_time": "2026-08-29T12:00",
              "duration_minutes": 60, "lat": 32.07, "lng": 34.78, "place_id": "p123"}
     m = MergerService()
     a = m.merge(calendar_events=[], timeline_data={"visits": [visit], "activities": []})

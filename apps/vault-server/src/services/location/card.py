@@ -206,7 +206,7 @@ def card(rec: dict[str, Any], deps, fixes=None) -> dict[str, Any]:
             if state != "dismissed":
                 state = "route"
         elif name and (m := act.AT.match(name)):
-            activity = m.group(1).strip()        # "Coffee at Lev"
+            activity = m.group(1).strip()        # "Coffee at Lumen"
         parts.append((stop.start, {
             "id": stop.id, "kind": "stop", "name": name, "state": state,
             "start": _iso(stop.start, zone), "end": _iso(stop.end or horizon, zone),

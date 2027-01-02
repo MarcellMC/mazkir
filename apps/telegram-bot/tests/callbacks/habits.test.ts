@@ -100,7 +100,7 @@ describe("the habit:complete: callback", () => {
 
   it("a long name's key finds the habit by its name, then completes it", async () => {
     const { habitKey } = await import("../../src/formatters/habits-rich.js");
-    const long = "לטייל עם הכלב בפארק הירקון לפני העבודה";
+    const long = "לטייל עם הכלב בפארק העירוני לפני העבודה";
     vi.mocked(api.listHabits).mockResolvedValue([...HABITS, { name: long, frequency: "daily", streak: 0, completed_today: false }] as never);
 
     await dispatch(ctxFor(`habit:ch:${habitKey(long)}`));

@@ -20,7 +20,7 @@ describe("buildHabitsRich", () => {
   it("a name too long for Telegram's 64 bytes is sent as a short key, so the buttons survive", () => {
     // A long Hebrew name passed the limit, Telegram rejected the whole rich
     // message, and it fell back to plain text with no buttons at all.
-    const long = "לטייל עם הכלב בפארק הירקון לפני העבודה";
+    const long = "לטייל עם הכלב בפארק העירוני לפני העבודה";
     const out = html([habit({ name: long })]);
     const [data] = [...out.matchAll(/data="([^"]*)"/g)].map((m) => m[1]!);
     expect(data).toBe(`habit:ch:${habitKey(long)}`);

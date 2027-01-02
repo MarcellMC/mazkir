@@ -134,7 +134,7 @@ class TestKnowledgeCRUD:
     def test_save_knowledge_creates_note(self, memory_service, vault_path):
         result = memory_service.save_knowledge(
             name="Dentist location",
-            content="Dentist is on Av. Roma 1234, Dr. Garcia.",
+            content="Dentist is on 12 Elm Street, Dr. Rivera.",
             tags=["health", "locations"],
             links=[],
             source="conversation",
@@ -190,7 +190,7 @@ class TestKnowledgeCRUD:
     def test_search_knowledge_finds_by_name(self, memory_service):
         memory_service.save_knowledge(
             name="Dentist location",
-            content="Av. Roma 1234",
+            content="12 Elm Street",
             tags=["health"],
             links=[],
             source="conversation",
