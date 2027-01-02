@@ -40,7 +40,7 @@ def test_errors_and_leaving_delay():
 
 def test_one_trip_can_cover_two_labels():
     mod = _script()
-    m = mod.measures(mod.match_trips([trip(0, 50)], [label(0, 20, "Alex's"), label(20, 50, "Gan Meir")]))
+    m = mod.measures(mod.match_trips([trip(0, 50)], [label(0, 20, "Sam's"), label(20, 50, "Elm Park")]))
     assert (m["found"], m["missed"], m["invented"]) == (2, 0, 0)
 
 
@@ -59,7 +59,7 @@ def test_map_flag_prints_labels_not_coordinates(tmp_path):
         "legs": [], "back_at": t(14, 16, 46).isoformat(), "end_precision": "location",
         "distance_m": 1460.0, "max_from_home_m": 714.0})
     lines = mod.map_lines([trip], index, "Asia/Jerusalem")
-    assert lines == ["    11-14 16:23  stop s1  map: קפה ברזילי  area: -"]
+    assert lines == ["    11-14 16:23  stop s1  map: קפה לומן  area: -"]
     assert "32.02" not in "\n".join(lines) and "34.8" not in "\n".join(lines)
 
 

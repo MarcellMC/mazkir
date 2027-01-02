@@ -531,7 +531,7 @@ class AgentService:
                         "took the bus\"). It renames that trip's blocks; never create_event for "
                         "an answer. Times are corrected with update_event on the blocks "
                         "list_events shows for that trip. Give `place` only when the answer names "
-                        "a place (\"the café on Dizengoff\"): Mazkir learns where it is. If the "
+                        "a place (\"the café on Main Street\"): Mazkir learns where it is. If the "
                         "result has `conflict`, ask whether this is a different place of that name. "
                         "Also use it, without asking anything, when the user says what they are doing "
                         "while a trip is in progress (\"dog walking\", \"off to the pharmacy\"): "
@@ -544,7 +544,7 @@ class AgentService:
                             "stop_id": {"type": "string", "description": "s1, s2… — omit for the whole trip"},
                             "purpose": {"type": "string", "description": (
                                 "The block's title, as the user would log it — a short name, not their "
-                                "sentence: 'Went to Chaser bar' is 'Chaser bar'; 'Drinks with Alex' stays")},
+                                "sentence: 'Went to Corner bar' is 'Corner bar'; 'Drinks with Sam' stays")},
                             "place": {"type": "string", "description": "The place's name, when the answer names one"},
                             "_confidence": {"type": "number"},
                             "_reasoning": {"type": "string"},
@@ -1048,7 +1048,7 @@ class AgentService:
                         "Attach a saved photo or file to a daily note (today's by default). "
                         "Pass 'date' to target a different day's note. "
                         "Use after a photo has been saved to disk. "
-                        "Can include wikilinks (e.g. [[City Watch]]). A map link is added by the server "
+                        "Can include wikilinks (e.g. [[Street Art]]). A map link is added by the server "
                         "from where the photo was taken, or from `anchor` (a sent location); you never "
                         "give a position yourself."
                     ),
@@ -1066,7 +1066,7 @@ class AgentService:
                             "wikilinks": {
                                 "type": "array",
                                 "items": {"type": "string"},
-                                "description": "Wikilink targets to include, e.g. ['City Watch']",
+                                "description": "Wikilink targets to include, e.g. ['Street Art']",
                             },
                             "location": {
                                 "type": "object",
@@ -4377,7 +4377,7 @@ class AgentService:
             #
             # Having a start but no end used to land here too, as
             # reason="incomplete" — which is how "add a calendar reminder for
-            # the Milpro pill in a month" became a row that never reached
+            # the dog pill in a month" became a row that never reached
             # Google while the agent reported success (2026-09-11 03:22).
             # A reminder is a point in time by definition, so gating the sync
             # on an end time made reminders unsyncable in principle.

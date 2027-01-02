@@ -13,23 +13,23 @@ def agent(mock_services):
 
 def test_update_task_appends_note_to_body(agent):
     agent.vault.list_active_tasks.return_value = [
-        {"path": "40-tasks/active/migdal.md", "metadata": {"name": "Migdal docs"}}
+        {"path": "40-tasks/active/northwind.md", "metadata": {"name": "Northwind docs"}}
     ]
     agent.vault.read_file.return_value = {
-        "metadata": {"name": "Migdal docs", "priority": 2},
+        "metadata": {"name": "Northwind docs", "priority": 2},
         "content": "Existing body text.\n",
     }
     agent.vault.append_history_line = lambda body, line: body + f"HIST:{line}\n"
 
     result = agent._tool_update_task({
-        "name": "Migdal docs",
-        "append_note": "Got the missing-docs message from Migdal.",
+        "name": "Northwind docs",
+        "append_note": "Got the missing-docs message from Northwind.",
     })
 
     assert result["ok"] is True
     args, _ = agent.vault.write_file.call_args
     written_body = args[2]
-    assert "Got the missing-docs message from Migdal." in written_body
+    assert "Got the missing-docs message from Northwind." in written_body
 
 
 def test_update_task_changes_priority_and_logs_history(agent):
@@ -76,11 +76,11 @@ def test_update_task_priority_labels_min_and_max(agent):
 
 def test_update_task_returns_ambiguous_match_error(agent):
     agent.vault.list_active_tasks.return_value = [
-        {"path": "40-tasks/active/migdal-insurance.md", "metadata": {"name": "Migdal insurance"}},
-        {"path": "40-tasks/active/migdal-bank.md", "metadata": {"name": "Migdal bank"}},
+        {"path": "40-tasks/active/northwind-insurance.md", "metadata": {"name": "Northwind insurance"}},
+        {"path": "40-tasks/active/northwind-bank.md", "metadata": {"name": "Northwind bank"}},
     ]
 
-    result = agent._tool_update_task({"name": "migdal", "priority": 4})
+    result = agent._tool_update_task({"name": "northwind", "priority": 4})
 
     assert result["ok"] is False
     assert result["error"]["code"] == "AMBIGUOUS_MATCH"

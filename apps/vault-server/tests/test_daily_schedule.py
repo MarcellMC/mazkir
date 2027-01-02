@@ -33,13 +33,13 @@ def test_parse_empty_when_no_section():
 
 
 def test_parse_single_entry_with_end_and_text():
-    body = "## Schedule\n- 20:00–22:30 Pub meeting @ Shnitt brewery [[Momentick]]\n\n## Food\n"
+    body = "## Schedule\n- 20:00–22:30 Pub meeting @ Hopworks brewery [[Acme]]\n\n## Food\n"
     entries = parse_schedule_section(body)
     assert entries == [
         ScheduleEntry(
             start="20:00",
             end="22:30",
-            text="Pub meeting @ Shnitt brewery [[Momentick]]",
+            text="Pub meeting @ Hopworks brewery [[Acme]]",
         )
     ]
 
@@ -51,9 +51,9 @@ def test_parse_entry_without_end():
 
 def test_render_includes_header_and_dash_range():
     section = render_schedule_section(
-        [ScheduleEntry(start="20:00", end="22:30", text="Pub meeting @ Shnitt brewery")]
+        [ScheduleEntry(start="20:00", end="22:30", text="Pub meeting @ Hopworks brewery")]
     )
-    assert section == "## Schedule\n- 20:00–22:30 Pub meeting @ Shnitt brewery\n"
+    assert section == "## Schedule\n- 20:00–22:30 Pub meeting @ Hopworks brewery\n"
 
 
 def test_render_omits_end_when_absent():
@@ -62,7 +62,7 @@ def test_render_omits_end_when_absent():
 
 
 def test_round_trip_preserves_entries():
-    body = "## Schedule\n- 09:00 Standup\n- 20:00–22:30 Pub meeting [[Momentick]]\n"
+    body = "## Schedule\n- 09:00 Standup\n- 20:00–22:30 Pub meeting [[Acme]]\n"
     entries = parse_schedule_section(body)
     assert render_schedule_section(entries) == body
 

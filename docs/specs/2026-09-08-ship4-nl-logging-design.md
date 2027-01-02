@@ -65,7 +65,7 @@ One new persisted field on every event:
   "start_time": "2026-09-08T10:15:00",
   "end_time": null,
   "source": "calendar",
-  "source_ids": { "calendar_id": "b59k4aen6c897prakg3nuirb64" },
+  "source_ids": { "calendar_id": "abc123examplecalendarid" },
   "user_set": { "name": "Standup", "start_time": "2026-09-08T10:15:00" }
 }
 ```

@@ -3,8 +3,8 @@
     python scripts/location_rebuild.py --from 2026-11-05 --to 2026-11-10   # first
     python scripts/location_seed_labels.py
 
-You don't label by hand: the rows below are your own description of those
-days, as the spec records it. Each row is matched to the rebuilt trip that
+You don't label by hand: the rows below are the spec's table, with made-up
+names because the repo is public. A day already seeded is left as it is. Each row is matched to the rebuilt trip that
 overlaps it most, which fills in its `features` (origin, mode, distance) for
 the history scoring. A row no trip overlaps is written with `features: null`
 and printed as MISSED.
@@ -40,20 +40,20 @@ def _b(name, start, end):
 ROWS = [
     _row("2026-11-05T20:01", "2026-11-05T20:21", "Dog walk", evidence="you said so; one point at 131 m"),
     _row("2026-11-06T10:24", "2026-11-06T10:38", "Dog walk", evidence="logged 10:24–10:38"),
-    _row("2026-11-06T11:25", "2026-11-06T17:37", "Band practice", "Band practice",
-         [_b("Walk to band practice", "2026-11-06T11:25", "2026-11-06T11:28"),
-          _b("Band practice", "2026-11-06T11:28", "2026-11-06T17:34"),
+    _row("2026-11-06T11:25", "2026-11-06T17:37", "Pottery class", "Pottery class",
+         [_b("Walk to pottery class", "2026-11-06T11:25", "2026-11-06T11:28"),
+          _b("Pottery class", "2026-11-06T11:28", "2026-11-06T17:34"),
           _b("Walk home", "2026-11-06T17:34", "2026-11-06T17:37")], "logged 11:20–17:50"),
     # At or next to home, 10 m out: a stay, not a trip. Kept so the table is whole.
-    _row("2026-11-06T17:37", "2026-11-06T19:13", "Dinner at Leyman's", "Leyman's",
+    _row("2026-11-06T17:37", "2026-11-06T19:13", "Dinner at Jo's", "Jo's",
          evidence="logged, ends 19:13", not_a_trip=True),
     _row("2026-11-06T19:20", "2026-11-06T19:28", "Dog walk", evidence="logged 19:17"),
-    _row("2026-11-06T19:36", "2026-11-07T07:54", "Alex's birthday", "Alex's",
-         [_b("Bus to Alex's", "2026-11-06T19:36", "2026-11-06T20:10"),
-          _b("Alex's birthday", "2026-11-06T20:10", "2026-11-07T07:54")], "logged 19:40–20:00 and from 20:00"),
-    _row("2026-11-07T07:54", "2026-11-07T09:50", "Coffee at Gan Meir", "Gan Meir",
-         [_b("Walk to Gan Meir", "2026-11-07T07:54", "2026-11-07T08:04"),
-          _b("Café at Gan Meir", "2026-11-07T08:04", "2026-11-07T09:14"),
+    _row("2026-11-06T19:36", "2026-11-07T07:54", "Sam's birthday", "Sam's",
+         [_b("Bus to Sam's", "2026-11-06T19:36", "2026-11-06T20:10"),
+          _b("Sam's birthday", "2026-11-06T20:10", "2026-11-07T07:54")], "logged 19:40–20:00 and from 20:00"),
+    _row("2026-11-07T07:54", "2026-11-07T09:50", "Coffee at Elm Park", "Elm Park",
+         [_b("Walk to Elm Park", "2026-11-07T07:54", "2026-11-07T08:04"),
+          _b("Café at Elm Park", "2026-11-07T08:04", "2026-11-07T09:14"),
           _b("Walk home", "2026-11-07T09:14", "2026-11-07T09:50")], "logged café until 09:13; you described it"),
     _row("2026-11-07T10:07", "2026-11-07T10:46", "Dog walk", evidence="logged 10:02"),
     _row("2026-11-07T21:00", "2026-11-07T21:20", "Dog walk", evidence="pattern"),
@@ -63,12 +63,12 @@ ROWS = [
     _row("2026-11-09T20:00", "2026-11-09T20:13", "Dog walk", evidence="pattern"),
     _row("2026-11-09T20:29", "2026-11-09T20:32", "Convenience store", "Convenience store",
          evidence="assumed; you don't remember it"),
-    _row("2026-11-09T23:08", "2026-11-10T04:31", "Bar", "the bar",
-         [_b("Walk to the bar", "2026-11-09T23:08", None), _b("Bar", None, None),
-          _b("Walk home", None, "2026-11-10T04:31")], "you said so"),
+    _row("2026-11-09T21:08", "2026-11-10T00:31", "Board-game night", "board-game café",
+         [_b("Walk to board-game night", "2026-11-09T21:08", None), _b("Board-game night", None, None),
+          _b("Walk home", None, "2026-11-10T00:31")], "you said so"),
     _row("2026-11-10T09:17", "2026-11-10T09:41", "Dog walk", evidence="pattern"),
-    _row("2026-11-10T10:16", None, "Coffee, then sauna", "café",
-         [_b("Walk to café", "2026-11-10T10:16", None), _b("Coffee, then sauna", None, None)], "you said so"),
+    _row("2026-11-10T10:16", None, "Coffee, then the library", "café",
+         [_b("Walk to café", "2026-11-10T10:16", None), _b("Coffee, then the library", None, None)], "you said so"),
 ]
 
 
@@ -130,7 +130,12 @@ def main() -> None:
         path = eval_dir / f"{day}.json"
         kept = []
         if path.exists():
-            kept = [r for r in json.loads(path.read_text(encoding="utf-8")).get("trips", []) if not r.get("seeded")]
+            existing = json.loads(path.read_text(encoding="utf-8")).get("trips", [])
+            if any(r.get("seeded") for r in existing):
+                # Seeded before the names below became stand-ins: those labels hold the real ones.
+                print(f"{day}  already seeded, left as is")
+                continue
+            kept = existing
         path.write_text(json.dumps({"date": day, "trips": rows + kept}, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"{day}  {len(rows)} seeded, {len(kept)} kept")
 

@@ -60,22 +60,22 @@ def test_unnamed_stops_get_no_block():
 
 def test_named_stop_inside_an_activity_overlaps_it():
     stops = [stop("s1", t(9, 8, 0), t(9, 8, 4)), stop("s2", t(9, 8, 10), t(9, 8, 25))]
-    rec = record(t(9, 7, 50), t(9, 9, 0), stops, purpose={"name": "Walk with Dana", "destination": None},
-                 named={"s2": ("Coffee at Gan Meir", "Gan Meir")})
+    rec = record(t(9, 7, 50), t(9, 9, 0), stops, purpose={"name": "Walk with Robin", "destination": None},
+                 named={"s2": ("Coffee at Elm Park", "Elm Park")})
     specs = plan_blocks(rec, [])
     assert [s.part for s in specs] == ["trip", "stop:s2"]
     assert specs[0].start < specs[1].start < specs[1].end < specs[0].end
-    assert specs[1].place_text == "Gan Meir"
+    assert specs[1].place_text == "Elm Park"
 
 
 def test_travel_trip_becomes_legs_and_stops():           # 7 Nov morning
-    s1 = stop("s1", t(7, 8, 4), t(7, 9, 14), 1750, place_id="gan-meir")
+    s1 = stop("s1", t(7, 8, 4), t(7, 9, 14), 1750, place_id="elm-park")
     legs = [Leg(t(7, 7, 54), t(7, 8, 4), 1750, "walk"), Leg(t(7, 9, 14), t(7, 9, 50), 1750, "walk")]
-    rec = record(t(7, 7, 54), t(7, 9, 50), [s1], legs, {"name": "Coffee at Gan Meir", "destination": "Gan Meir"},
-                 named={"s1": ("Café at Gan Meir", "Gan Meir")})
-    specs = plan_blocks(rec, [Place("gan-meir", "Gan Meir")])
-    assert [s.name for s in specs] == ["Walk to Gan Meir", "Café at Gan Meir", "Walk home"]
-    assert specs[1].place_id == "gan-meir"
+    rec = record(t(7, 7, 54), t(7, 9, 50), [s1], legs, {"name": "Coffee at Elm Park", "destination": "Elm Park"},
+                 named={"s1": ("Café at Elm Park", "Elm Park")})
+    specs = plan_blocks(rec, [Place("elm-park", "Elm Park")])
+    assert [s.name for s in specs] == ["Walk to Elm Park", "Café at Elm Park", "Walk home"]
+    assert specs[1].place_id == "elm-park"
     assert [s.part for s in specs] == ["leg:start-s1", "stop:s1", "leg:s1-home"]
 
 
@@ -83,8 +83,8 @@ def test_unnamed_stops_never_split_a_leg():
     s1 = stop("s1", t(6, 19, 50), t(6, 19, 55))
     s2 = stop("s2", t(6, 20, 10), None, 2400)
     rec = record(t(6, 19, 36), None, [s1, s2], [Leg(t(6, 19, 36), t(6, 20, 10), 2400, "vehicle")],
-                 {"name": "Alex's birthday", "destination": "Alex's"}, named={"s2": ("Alex's birthday", "Alex's")})
-    assert [s.name for s in plan_blocks(rec, [])] == ["Drive to Alex's", "Alex's birthday"]
+                 {"name": "Sam's birthday", "destination": "Sam's"}, named={"s2": ("Sam's birthday", "Sam's")})
+    assert [s.name for s in plan_blocks(rec, [])] == ["Drive to Sam's", "Sam's birthday"]
 
 
 def test_short_leg_folds_into_the_shop():                # 9 Nov 20:29
@@ -239,24 +239,24 @@ def test_parts_no_longer_planned_are_removed(store):
     legs = [Leg(t(7, 7, 54), t(7, 8, 4), 1750, "walk"), Leg(t(7, 9, 14), t(7, 9, 50), 1750, "walk")]
     rec = apply(record(t(7, 7, 54), t(7, 9, 50), [s1], legs), store)
     assert list(rec["blocks"]) == ["trip"]
-    rec["purpose"] = {"name": "Coffee at Gan Meir", "destination": "Gan Meir"}
-    rec["stops"]["s1"].update({"status": "named", "name": "Café at Gan Meir", "place": "Gan Meir"})
+    rec["purpose"] = {"name": "Coffee at Elm Park", "destination": "Elm Park"}
+    rec["stops"]["s1"].update({"status": "named", "name": "Café at Elm Park", "place": "Elm Park"})
     rec = apply(rec, store)
     assert sorted(rec["blocks"]) == ["leg:s1-home", "leg:start-s1", "stop:s1"]
-    assert sorted(e["name"] for e in events.get_events("2026-11-07")) == ["Café at Gan Meir", "Walk home", "Walk to Gan Meir"]
+    assert sorted(e["name"] for e in events.get_events("2026-11-07")) == ["Café at Elm Park", "Walk home", "Walk to Elm Park"]
 
 
 def test_cross_midnight_block_is_split(store):
     events, _ = store
     s1 = stop("s1", t(6, 20, 10), None, 2400)
     rec = record(t(6, 19, 36), None, [s1], [Leg(t(6, 19, 36), t(6, 20, 10), 2400, "vehicle")],
-                 {"name": "Alex's birthday", "destination": "Alex's"}, named={"s1": ("Alex's birthday", "Alex's")})
+                 {"name": "Sam's birthday", "destination": "Sam's"}, named={"s1": ("Sam's birthday", "Sam's")})
     rec = apply(rec, store)
     s1_end = t(7, 7, 54)
     rec["trip"]["stops"][0]["end"] = s1_end.isoformat()
     rec = apply(rec, store)
-    first = [e for e in events.get_events("2026-11-06") if e["name"] == "Alex's birthday"]
-    second = [e for e in events.get_events("2026-11-07") if e["name"] == "Alex's birthday"]
+    first = [e for e in events.get_events("2026-11-06") if e["name"] == "Sam's birthday"]
+    second = [e for e in events.get_events("2026-11-07") if e["name"] == "Sam's birthday"]
     assert len(first) == 1 and len(second) == 1
     assert first[0]["logical_id"] and first[0]["logical_id"] == second[0]["logical_id"]
 
@@ -318,7 +318,7 @@ def test_an_approved_open_block_still_gets_its_end(store):               # I-6b
     events, _ = store
     s1 = stop("s1", t(6, 20, 10), None, 2400)
     rec = record(t(6, 19, 36), None, [s1], [Leg(t(6, 19, 36), t(6, 20, 10), 2400, "vehicle")],
-                 {"name": "Alex's birthday", "destination": "Alex's"}, named={"s1": ("Alex's birthday", "Alex's")})
+                 {"name": "Sam's birthday", "destination": "Sam's"}, named={"s1": ("Sam's birthday", "Sam's")})
     rec = apply(rec, store)
     eid = rec["blocks"]["stop:s1"]["event_id"]
     events.update_event(date="2026-11-06", event_id=eid, updates={"state": "approved"})
@@ -357,7 +357,7 @@ def test_a_pinned_part_dropped_from_the_plan_is_kept(store):             # I-6e
 
 # --- legs only while moving (spec §6) ------------------------------------------
 
-TRAVEL = {"name": "Coffee", "destination": "Gan Meir", "source": "answer"}
+TRAVEL = {"name": "Coffee", "destination": "Elm Park", "source": "answer"}
 
 
 def _three_stops(s2_end):
@@ -368,7 +368,7 @@ def _three_stops(s2_end):
 def test_long_unnamed_stop_ends_a_leg():
     stops = _three_stops(t(7, 8, 50))
     rec = record(t(7, 7, 54), t(7, 10, 0), stops, purpose=TRAVEL,
-                 named={"s1": ("Café", "Gan Meir"), "s3": ("Bakery", "Bakery")})
+                 named={"s1": ("Café", "Elm Park"), "s3": ("Bakery", "Bakery")})
     specs = {s.part: s for s in plan_blocks(rec, [])}
     assert specs["leg:s1-s2"].end == stops[1].start
     assert specs["leg:s2-s3"].start == stops[1].end
@@ -378,7 +378,7 @@ def test_long_unnamed_stop_ends_a_leg():
 def test_short_unnamed_stop_stays_in_leg():
     stops = _three_stops(t(7, 8, 35))
     rec = record(t(7, 7, 54), t(7, 10, 0), stops, purpose=TRAVEL,
-                 named={"s1": ("Café", "Gan Meir"), "s3": ("Bakery", "Bakery")})
+                 named={"s1": ("Café", "Elm Park"), "s3": ("Bakery", "Bakery")})
     parts = [s.part for s in plan_blocks(rec, [])]
     assert parts == ["leg:start-s1", "stop:s1", "leg:s1-s3", "stop:s3", "leg:s3-home"]
 
@@ -393,7 +393,7 @@ def test_old_leg_keys_are_rekeyed(store):
     events, _ = store
     stops = [stop("s1", t(7, 8, 4), t(7, 8, 20), 900), stop("s3", t(7, 9, 20), t(7, 9, 40), 1700)]
     rec = record(t(7, 7, 54), t(7, 10, 0), stops, purpose=TRAVEL,
-                 named={"s1": ("Café", "Gan Meir"), "s3": ("Bakery", "Bakery")})
+                 named={"s1": ("Café", "Elm Park"), "s3": ("Bakery", "Bakery")})
     leg = events.create_event(date="2026-11-07", name="Walk to Bakery", start_time="2026-11-07T08:20:00",
                               end_time="2026-11-07T09:20:00", fields={"proposed": True, "state": "approved"})
     rec["blocks"] = {"leg:2": {"date": "2026-11-07", "event_id": leg["id"]}}
@@ -407,13 +407,13 @@ def test_photos_survive_recreate(store):
     events, _ = store
     s1 = stop("s1", t(6, 20, 10), None, 2400)
     rec = record(t(6, 19, 36), None, [s1], [Leg(t(6, 19, 36), t(6, 20, 10), 2400, "vehicle")],
-                 {"name": "Alex's birthday", "destination": "Alex's"}, named={"s1": ("Alex's birthday", "Alex's")})
+                 {"name": "Sam's birthday", "destination": "Sam's"}, named={"s1": ("Sam's birthday", "Sam's")})
     rec = apply(rec, store)
     eid = rec["blocks"]["stop:s1"]["event_id"]
     events.attach_photo("2026-11-06", eid, "/m/a.jpg")
     rec["trip"]["stops"][0]["end"] = t(7, 7, 54).isoformat()
     rec = apply(rec, store)
-    first = [e for e in events.get_events("2026-11-06") if e["name"] == "Alex's birthday"][0]
+    first = [e for e in events.get_events("2026-11-06") if e["name"] == "Sam's birthday"][0]
     assert [p["path"] for p in first.get("photos") or []] == ["/m/a.jpg"]
 
 
@@ -454,7 +454,7 @@ def test_photo_of_a_dropped_leg_moves_to_its_replacement(store):
     stops = [stop("s1", t(7, 8, 4), t(7, 8, 20), 900), stop("s2", t(7, 8, 30), t(7, 8, 35), 1200),
              stop("s3", t(7, 9, 20), t(7, 9, 40), 1700)]
     rec = record(t(7, 7, 54), t(7, 10, 0), stops, purpose=TRAVEL,
-                 named={"s1": ("Café", "Gan Meir"), "s3": ("Bakery", "Bakery")})
+                 named={"s1": ("Café", "Elm Park"), "s3": ("Bakery", "Bakery")})
     _leg_with_photo(store, rec, "leg:s1-s2", "2026-11-07T08:20:00", "2026-11-07T08:30:00")
     rec = apply(rec, store)
     new = next(e for e in events.get_events("2026-11-07") if e["id"] == rec["blocks"]["leg:s1-s3"]["event_id"])

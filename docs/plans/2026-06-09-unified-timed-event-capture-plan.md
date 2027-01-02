@@ -47,13 +47,13 @@ def test_parse_empty_when_no_section():
 
 
 def test_parse_single_entry_with_end_and_text():
-    body = "## Schedule\n- 20:00–22:30 Pub meeting @ Shnitt brewery [[Momentick]]\n\n## Food\n"
+    body = "## Schedule\n- 20:00–22:30 Pub meeting @ Hopworks brewery [[Acme]]\n\n## Food\n"
     entries = parse_schedule_section(body)
     assert entries == [
         ScheduleEntry(
             start="20:00",
             end="22:30",
-            text="Pub meeting @ Shnitt brewery [[Momentick]]",
+            text="Pub meeting @ Hopworks brewery [[Acme]]",
         )
     ]
 
@@ -65,9 +65,9 @@ def test_parse_entry_without_end():
 
 def test_render_includes_header_and_dash_range():
     section = render_schedule_section(
-        [ScheduleEntry(start="20:00", end="22:30", text="Pub meeting @ Shnitt brewery")]
+        [ScheduleEntry(start="20:00", end="22:30", text="Pub meeting @ Hopworks brewery")]
     )
-    assert section == "## Schedule\n- 20:00–22:30 Pub meeting @ Shnitt brewery\n"
+    assert section == "## Schedule\n- 20:00–22:30 Pub meeting @ Hopworks brewery\n"
 
 
 def test_render_omits_end_when_absent():
@@ -76,7 +76,7 @@ def test_render_omits_end_when_absent():
 
 
 def test_round_trip_preserves_entries():
-    body = "## Schedule\n- 09:00 Standup\n- 20:00–22:30 Pub meeting [[Momentick]]\n"
+    body = "## Schedule\n- 09:00 Standup\n- 20:00–22:30 Pub meeting [[Acme]]\n"
     entries = parse_schedule_section(body)
     assert render_schedule_section(entries) == body
 ```
@@ -95,7 +95,7 @@ Create `src/services/daily_schedule.py`:
 
 Format:
     ## Schedule
-    - 20:00–22:30 Pub meeting @ Shnitt brewery [[Momentick]]
+    - 20:00–22:30 Pub meeting @ Hopworks brewery [[Acme]]
     - 09:00 Standup
 
 Each line is `- HH:MM[–HH:MM] <text>`. The text (title, optional `@ location`,
@@ -194,8 +194,8 @@ Add to `tests/test_agent_service.py` (after `test_create_event_syncs_to_gcal`, ~
             "date": "2026-06-07",
             "start_time": "20:00",
             "end_time": "22:30",
-            "location": {"name": "Shnitt brewery"},
-            "wikilinks": ["Momentick"],
+            "location": {"name": "Hopworks brewery"},
+            "wikilinks": ["Acme"],
         })
 
         assert result["ok"] is True
@@ -203,7 +203,7 @@ Add to `tests/test_agent_service.py` (after `test_create_event_syncs_to_gcal`, ~
         written_date, written_body = vault.write_daily_note.call_args[0]
         assert written_date == "2026-06-07"
         assert "## Schedule" in written_body
-        assert "- 20:00–22:30 Pub meeting @ Shnitt brewery [[Momentick]]" in written_body
+        assert "- 20:00–22:30 Pub meeting @ Hopworks brewery [[Acme]]" in written_body
         # daily-note path is included in _items for audit
         assert any("2026-06-07" in str(p) for p in result["_items"])
 
@@ -447,8 +447,8 @@ Replace it with a version that names the event case, and add a worked example af
 - Classify the content: is it a task to do, a **timed event** (something that happened or will happen at a specific time / timeframe), an idea / fact worth remembering, a note for the daily log, or a new habit / goal to track?
 - **Timed events use `create_event`, not `save_knowledge`.** If the content is anchored to a clock time or a timeframe (e.g. "met X from 20:00 to 22:30", "lunch at noon", "dentist tomorrow 3pm"), call `create_event` with `name`, `start_time`, optional `end_time`, `location`, and `wikilinks`. This records it in the daily note's ## Schedule section and syncs it to the calendar. Reserve `save_knowledge` for timeless facts, ideas, and quotes with no time anchor.
 
-Example — user says "I attended a pub meeting with former colleagues from Momentick today between 20:00 to 22:30 at Shnitt brewery":
-→ `create_event(name="Pub meeting with Momentick colleagues", start_time="20:00", end_time="22:30", location={"name": "Shnitt brewery"}, wikilinks=["Momentick"])`
+Example — user says "I attended a pub meeting with former colleagues from Acme today between 20:00 to 22:30 at Hopworks brewery":
+→ `create_event(name="Pub meeting with Acme colleagues", start_time="20:00", end_time="22:30", location={"name": "Hopworks brewery"}, wikilinks=["Acme"])`
 ```
 
 - [ ] **Step 5: Run the test to verify it passes**
@@ -520,7 +520,7 @@ The classification behavior (capture choosing `create_event` over `save_knowledg
 decision, not covered by unit tests. After implementation, verify end-to-end:
 
 1. Start vault-server + bot (see CLAUDE.md Quick Commands).
-2. Send: *"I attended a pub meeting with former colleagues from Momentick today between 20:00 to 22:30 at Shnitt brewery."*
+2. Send: *"I attended a pub meeting with former colleagues from Acme today between 20:00 to 22:30 at Hopworks brewery."*
 3. Confirm: a `## Schedule` line appears in today's daily note, an event lands in `data/events/{today}.json`, and (if GCal is configured) a Mazkir calendar event is created.
 4. Send a timeless fact: *"Espresso has more caffeine per ml than drip coffee."* → confirm it still goes to `save_knowledge`, not `create_event`.
 5. Cross-check the Phoenix trace: `skill.capture` → `create_event` tool call.

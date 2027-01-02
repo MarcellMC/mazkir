@@ -480,7 +480,7 @@ class TestKnowledgeCRUD:
     def test_save_knowledge_creates_note(self, memory_service, vault_path):
         result = memory_service.save_knowledge(
             name="Dentist location",
-            content="Dentist is on Av. Roma 1234, Dr. Garcia.",
+            content="Dentist is on 12 Elm Street, Dr. Rivera.",
             tags=["health", "locations"],
             links=[],
             source="conversation",
@@ -536,7 +536,7 @@ class TestKnowledgeCRUD:
     def test_search_knowledge_finds_by_name(self, memory_service):
         memory_service.save_knowledge(
             name="Dentist location",
-            content="Av. Roma 1234",
+            content="12 Elm Street",
             tags=["health"],
             links=[],
             source="conversation",
@@ -3024,7 +3024,7 @@ Start vault-server, start telegram client, test these scenarios:
 2. "create task buy milk, high priority, due tomorrow" — should create
 3. "set it to due Friday instead" — should update (context recall)
 4. "done with groceries" — should complete with tokens
-5. "remember that the dentist is on Av. Roma" — should save knowledge
+5. "remember that the dentist is on Elm Street" — should save knowledge
 6. "what do you know about health?" — should search knowledge
 
 **Step 4: Final commit**

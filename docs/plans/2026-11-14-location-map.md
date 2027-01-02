@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A local copy of OpenStreetMap supplies the places at a stop, so a stop question
-offers real places such as [Café Barzilay] and [Dog park] as buttons.
+offers real places such as [Café Lumen] and [Dog park] as buttons.
 
 **Architecture:** A monthly download of Geofabrik's Israel `.osm.pbf` is kept whole in
 `data/map/`, and a SQLite index with an R*Tree is built from it. That index holds places,
@@ -137,12 +137,12 @@ with R*Tree (SQLite 3.50.4), httpx, pytest.
 - **Batches:** rows are written in transactions of 10,000.
 
 - [ ] **Step 1: Write the fixture.** It must contain:
-  - a café node named "קפה ברזילי" with `addr:street`;
+  - a café node named "קפה לומן" with `addr:street`;
   - a dog park closed way (about 30×30 m) inside a park closed way (about 120×120 m);
   - a 5 ha park closed way with a café node inside, 10 m from a test point;
   - an address-only node;
   - a bus stop;
-  - a `place=neighbourhood` node "נווה שאנן" with `name:en=Neve Sha'anan`;
+  - a `place=neighbourhood` node "העיר העתיקה" with `name:en=Old Town`;
   - a road way (`highway=residential`) and a node tagged only `building=yes`.
 - [ ] **Step 2: Write the failing tests:**
   - `test_classify_by_key_not_by_value`: a made-up `shop=pottery_studio` gives
@@ -154,7 +154,7 @@ with R*Tree (SQLite 3.50.4), httpx, pytest.
     none is a bare building.
   - `test_areas_have_outlines_and_size`: the dog park row has `rings`, an `area_m2` between
     700 and 1200, and an `osm` starting with `w`.
-  - `test_names_are_kept_as_written`: the café's `name` is `"קפה ברזילי"` and its `name_en`
+  - `test_names_are_kept_as_written`: the café's `name` is `"קפה לומן"` and its `name_en`
     is NULL.
 - [ ] **Step 3: Run** `python -m pytest tests/test_location_map_index.py -q`. Expected: FAIL
   (module missing).
@@ -210,9 +210,9 @@ with R*Tree (SQLite 3.50.4), httpx, pytest.
   - `test_addresses_only_when_no_place`.
   - `test_transit_and_areas_are_not_buttons`: no `transit_stop` or `area` rows appear in
     `map_near`.
-  - `test_labels`: an unnamed dog park is labelled "Dog park"; the café "קפה ברזילי"; an
+  - `test_labels`: an unnamed dog park is labelled "Dog park"; the café "קפה לומן"; an
     address shows its street only; `kind_words("pottery_studio") == "Pottery studio"`.
-  - `test_map_area_names_the_neighbourhood`: gives "Neve Sha'anan".
+  - `test_map_area_names_the_neighbourhood`: gives "Old Town".
   - `test_missing_or_corrupt_index_returns_nothing`: covers `None`, a missing path, and a
     file of garbage bytes.
   - `test_lookup_during_swap_sees_old_or_new`: build A, look up, `os.replace` B over it,
@@ -318,7 +318,7 @@ and prints the action and counts.
   - `apply_answer(..., osm: str | None = None)`.
 - **The prompt** (`SYSTEM_PROMPT`) adds that MAP lists what the map shows within a few
   metres of the stop. A stop guess should usually be one of them, citing its `map_id`. It
-  may be an activity at that place ("Coffee at Café Barzilay").
+  may be an activity at that place ("Coffee at Café Lumen").
 
 **Pipeline at STOPPED** (spec §5.1–§5.5):
 - **No user place found:**
@@ -355,9 +355,9 @@ and prints the action and counts.
   - `test_only_the_nearest_map_place_when_none_is_close`: the nearest place is 40 m away,
     giving exactly one option.
   - `test_a_guess_citing_the_map_keeps_the_place`: the model returns `map_id: "m1"` with no
-    cites, giving the option "Coffee at קפה ברזילי" with destination "קפה ברזילי".
+    cites, giving the option "Coffee at קפה לומן" with destination "קפה לומן".
   - `test_unknown_map_id_is_dropped`.
-  - `test_question_says_what_is_there`: "by Dog park" appears, and ", in Neve Sha'anan"
+  - `test_question_says_what_is_there`: "by Dog park" appears, and ", in Old Town"
     appears when the area is known.
   - `test_tapping_a_map_option_saves_the_place_with_its_osm_id`: `places.json` gets the
     entry with `osm`, and the next STOPPED there is named silently.
@@ -401,10 +401,10 @@ and prints the action and counts.
 - [ ] **Step 4: Rebuild derived and replay.** Run `python scripts/location_rebuild.py --from
   2026-11-05 --to 2026-11-14`, then `python scripts/location_replay.py --from 2026-11-05
   --to 2026-11-14 --map`. Pass: the right place is in the top 3 for at least 3 of these 4:
-  - 14 Nov ~16:23: Barzilay;
+  - 14 Nov ~16:23: Lumen;
   - 14 Nov ~16:05: Dog park;
   - 9 Nov ~20:29: a shop or convenience store;
-  - 7 Nov ~07:54: a café at Gan Meir.
+  - 7 Nov ~07:54: a café at Elm Park.
 
   Record the result in the ledger.
 - [ ] **Step 5: Full suites.** Run the server's `python -m pytest tests/ -q`, then the

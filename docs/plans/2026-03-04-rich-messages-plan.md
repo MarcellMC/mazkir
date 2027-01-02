@@ -1169,7 +1169,7 @@ class TestAttachToDaily:
         result = agent._tool_attach_to_daily({
             "vault_path": "data/media/2026-03-04/photo_2026-03-04_14-30-00.jpg",
             "caption": "Dog walk stop",
-            "wikilinks": ["City Watch"],
+            "wikilinks": ["Street Art"],
             "section": "Notes",
         })
 
@@ -1213,7 +1213,7 @@ In `_register_tools()` in `agent_service.py`, add after `save_knowledge` (before
         "description": (
             "Attach a saved photo or file to today's daily note. "
             "Use after a photo has been saved to disk. "
-            "Can include wikilinks (e.g. [[City Watch]]) and location coordinates."
+            "Can include wikilinks (e.g. [[Street Art]]) and location coordinates."
         ),
         "input_schema": {
             "type": "object",
@@ -1229,7 +1229,7 @@ In `_register_tools()` in `agent_service.py`, add after `save_knowledge` (before
                 "wikilinks": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Wikilink targets to include, e.g. ['City Watch']",
+                    "description": "Wikilink targets to include, e.g. ['Street Art']",
                 },
                 "location": {
                     "type": "object",

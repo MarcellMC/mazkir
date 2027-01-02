@@ -576,7 +576,7 @@ class TestAttachToDaily:
         result = agent._tool_attach_to_daily({
             "vault_path": "data/media/2026-03-04/photo_2026-03-04_14-30-00.jpg",
             "caption": "Dog walk stop",
-            "wikilinks": ["City Watch"],
+            "wikilinks": ["Street Art"],
             "section": "Notes",
         })
 
@@ -947,8 +947,8 @@ class TestEventTools:
             "date": "2026-06-07",
             "start_time": "20:00",
             "end_time": "22:30",
-            "location": {"name": "Shnitt brewery"},
-            "wikilinks": ["Momentick"],
+            "location": {"name": "Hopworks brewery"},
+            "wikilinks": ["Acme"],
         })
 
         assert result["ok"] is True
@@ -956,7 +956,7 @@ class TestEventTools:
         written_date, written_body = vault.write_daily_note.call_args[0]
         assert written_date == "2026-06-07"
         assert "## Schedule" in written_body
-        assert "- 20:00–22:30 Pub meeting @ Shnitt brewery [[Momentick]]" in written_body
+        assert "- 20:00–22:30 Pub meeting @ Hopworks brewery [[Acme]]" in written_body
         assert "10-daily/2026-06-07.md" in result["_items"]
 
     def test_create_event_appends_to_existing_schedule(self, agent, mock_services):
@@ -2656,7 +2656,7 @@ class TestCreateEventIntervals:
         assert result["data"]["complete"] is False
         # "no_start_time", not "incomplete": only a missing *start* leaves
         # Google nothing to be told. A start with no end is a reminder and
-        # now syncs, which is the Milpro fix.
+        # now syncs, which is the reminder fix.
         assert result["data"]["calendar_sync"]["reason"] == "no_start_time"
 
     def test_date_description_explains_the_overnight_anchor(self, agent):
@@ -3186,7 +3186,7 @@ class TestUpdateEventCalendarSync:
         """Deliberately inverted on 2026-09-12, and narrowed on 2026-12-20.
 
         This used to assert that a start-without-end block was NOT synced.
-        That is the shape of every reminder — "give Matia the pill at 22:00"
+        That is the shape of every reminder — "give the dog the pill at 22:00"
         has no end — and refusing to sync it is why two reminders asked for
         on 2026-09-11 never reached Google while the agent reported success.
         `_build_event` defaults a missing end to start + the default span, so
@@ -3547,7 +3547,7 @@ class TestSelectedDateInPromptTail:
 
 
 class TestReminderReachesTheCalendar:
-    """The 2026-09-11 Milpro regression, pinned.
+    """The 2026-09-11 reminder regression, pinned.
 
     "Add calendar reminder to give the next one after 1 month" produced two
     rows with `source_ids: {}` and `calendar_sync: {attempted: false, reason:
@@ -3565,7 +3565,7 @@ class TestReminderReachesTheCalendar:
         agent.calendar.create_event = AsyncMock(return_value="gcal_pill")
 
         result = agent._tool_create_event({
-            "name": "Give Matia Milpro pill",
+            "name": "Give the dog a pill",
             "date": "2026-10-11",
             "start_time": "22:00",
             "duration_minutes": 5,
@@ -3791,7 +3791,7 @@ def test_edit_trip_street_note_and_errors(agent, monkeypatch):
     monkeypatch.setattr("src.services.location.view.get_trip", lambda *a, **k: {"trips": [{"id": "x"}]})
     monkeypatch.setattr("src.services.location.edits.apply_edit",
                         MagicMock(return_value=_edit_result(street=True)))
-    args = {"trip_id": "1a2b3c4d", "op": "name_stop", "stop_id": "s1", "name": "Yesod", "_confidence": 0.9}
+    args = {"trip_id": "1a2b3c4d", "op": "name_stop", "stop_id": "s1", "name": "Harbour", "_confidence": 0.9}
     r = agent.run_tool("edit_trip", args)
     assert "saved as the street, not as a place of yours" in json.dumps(r["data"])
     for exc, code, text in [(KeyError("search again"), "PATH_NOT_FOUND", "search again"),
@@ -3834,13 +3834,13 @@ def test_edit_trip_street_note_without_mocks(agent, tmp_path, monkeypatch):     
     rec = rt.deps.records.get(TRIP)
     for s in rec["trip"]["stops"]:
         if s["id"] == "s1":
-            s["lat"], s["lng"] = 32.03, 34.80                  # on Ha'Yarkon in the fixture
+            s["lat"], s["lng"] = 32.03, 34.80                  # on Harbour Street in the fixture
     rt.deps.records.save(rec)
     r = agent.run_tool("edit_trip", {"trip_id": TRIP, "op": "name_stop", "stop_id": "s1", "name": "Walk",
-                                     "place": "Ha'Yarkon", "_confidence": 0.9})
+                                     "place": "Harbour Street", "_confidence": 0.9})
     assert r["ok"], r
     assert "saved as the street, not as a place of yours" in r["data"]["note"]
-    assert not (tmp_path / "places.json").exists() or "Yarkon" not in (tmp_path / "places.json").read_text()
+    assert not (tmp_path / "places.json").exists() or "Harbour" not in (tmp_path / "places.json").read_text()
     assert not re.search(r"\d+\.\d{4,}", json.dumps(r))
 
 
@@ -4063,9 +4063,9 @@ def test_forwarded_location_is_described_but_not_learned(agent, where_env):
                                       "lat": 31.0, "lng": 35.0, "radius_m": 60}])
     before = path.read_bytes()
     text = _text_of(agent._build_user_content(
-        "", [{"type": "location", "latitude": 32.0853, "longitude": 34.7818, "title": "Dana's", "message_id": 3}],
-        forwarded_from={"from_name": "Dana", "text": ""}))
-    assert '[Location (location:3) — "Dana\'s": where:' in text and not _COORD.search(text)
+        "", [{"type": "location", "latitude": 32.0853, "longitude": 34.7818, "title": "Robin's", "message_id": 3}],
+        forwarded_from={"from_name": "Robin", "text": ""}))
+    assert '[Location (location:3) — "Robin\'s": where:' in text and not _COORD.search(text)
     assert path.read_bytes() == before
 
 
@@ -4244,11 +4244,11 @@ def test_edit_daily_section_restores_hidden_map_links(agent, mock_services):    
     vault.read_daily_section.return_value = _NOTE_WITH_LINKS
     vault.replace_daily_section.return_value = {"path": "10-daily/x.md", "section": "Notes"}
     seen = hide_map_queries(_NOTE_WITH_LINKS)
-    edited = seen.replace("Lunch", "Lunch with Dana")
+    edited = seen.replace("Lunch", "Lunch with Robin")
     result = agent._tool_edit_daily_section({"section": "Notes", "content": edited})
     assert result["ok"] is True
     written = vault.replace_daily_section.call_args.kwargs["new_content"]
-    assert written == _NOTE_WITH_LINKS.replace("Lunch", "Lunch with Dana")
+    assert written == _NOTE_WITH_LINKS.replace("Lunch", "Lunch with Robin")
     assert "(hidden)" not in written
 
 
@@ -4308,9 +4308,9 @@ def test_own_location_far_from_the_open_stop_is_looked_up(agent, where_env, tmp_
 def test_forwarded_location_during_an_open_stop_is_not_your_stop(agent, where_env, tmp_path, monkeypatch):
     monkeypatch.setattr("src.services.location.runtime._runtime", _runtime_with_open_stop(tmp_path, (32.1, 34.9)))
     text = _text_of(agent._build_user_content(
-        "", [{"type": "location", "latitude": 32.1, "longitude": 34.9, "title": "Dana's", "message_id": 8}],
-        forwarded_from={"from_name": "Dana", "text": ""}))
-    assert '[Location (location:8) — "Dana\'s": where:' in text and "at stop" not in text
+        "", [{"type": "location", "latitude": 32.1, "longitude": 34.9, "title": "Robin's", "message_id": 8}],
+        forwarded_from={"from_name": "Robin", "text": ""}))
+    assert '[Location (location:8) — "Robin\'s": where:' in text and "at stop" not in text
 
 
 def test_attach_to_daily_reads_no_sidecar_outside_the_media_folder(agent, mock_services, where_env, tmp_path):

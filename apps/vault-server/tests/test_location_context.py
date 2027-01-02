@@ -30,11 +30,11 @@ def gather(tmp_path, v=None, events=None, now=None):
 
 def test_conversation_window_is_24_hours(tmp_path):
     conversation(tmp_path / "conv", "2026-11-12",
-                 "### 09:00 [user]\nold plan\n\n### 21:40 [user]\ngoing to Alex's tonight\n\n"
+                 "### 09:00 [user]\nold plan\n\n### 21:40 [user]\ngoing to Sam's tonight\n\n"
                  "### 21:41 [assistant]\nHave fun!\n")
     lines = gather(tmp_path)
     assert [l.text for l in lines if l.kind == "conversation"] == [
-        "[yesterday 21:40] user: going to Alex's tonight", "[yesterday 21:41] assistant: Have fun!"]
+        "[yesterday 21:40] user: going to Sam's tonight", "[yesterday 21:41] assistant: Have fun!"]
 
 
 def test_todos_tasks_blocks_and_habits(tmp_path):

@@ -169,14 +169,14 @@ def test_pause_answer_makes_a_pause_spot_and_no_block(tmp_path):
 def test_a_stop_answer_names_it_and_learns_the_place(tmp_path):
     deps, clock = make_deps(tmp_path)
     run(deps, clock, events_for(loop_with_a_stop()))
-    apply_answer("1a2b3c4d", "s1", "Sauna", "Sauna on Ben Yehuda", deps)
+    apply_answer("1a2b3c4d", "s1", "Sauna", "Sauna on Main Street", deps)
     rec = deps.records.get("1a2b3c4d")
     # What you did there names the stop; where is its detail (trip activities, 2026-12-19).
     assert (rec.get("purpose") or {}).get("source") != "stop_answer"
     assert rec["stops"]["s1"]["status"] == "named" and rec["stops"]["s1"]["name"] == "Sauna"
-    assert rec["stops"]["s1"]["place"] == "Sauna on Ben Yehuda"
+    assert rec["stops"]["s1"]["place"] == "Sauna on Main Street"
     assert "stop:s1" in rec["blocks"]
-    assert any(p.name == "Sauna on Ben Yehuda" and p.lat for p in load_places(deps.places_path))
+    assert any(p.name == "Sauna on Main Street" and p.lat for p in load_places(deps.places_path))
 
 
 def test_a_stop_answer_without_a_place_names_only_the_stop(tmp_path):
@@ -193,7 +193,7 @@ def test_a_stop_answer_never_overrides_your_trip_answer(tmp_path):
     deps, clock = make_deps(tmp_path)
     run(deps, clock, events_for(loop_with_a_stop()))
     apply_answer("1a2b3c4d", None, "Errands", None, deps)
-    apply_answer("1a2b3c4d", "s1", "Coffee", "Café Xoho", deps)
+    apply_answer("1a2b3c4d", "s1", "Coffee", "Café Lumen", deps)
     rec = deps.records.get("1a2b3c4d")
     assert rec["purpose"]["name"] == "Errands" and rec["stops"]["s1"]["name"] == "Coffee"
 

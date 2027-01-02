@@ -61,15 +61,15 @@ def test_the_trips_own_activity_never_names_a_stop(tmp_path):
 
 def test_a_strong_guess_about_the_place_is_offered_not_named(tmp_path):
     deps, clock = make_deps(tmp_path)
-    deps.vault.read_daily_note.return_value = {"content": "- [ ] coffee with Dana\n"}
-    deps.claude.by_subject = {"stop": [guess("Coffee with Dana", cites=["c1"], destination="Café")]}
+    deps.vault.read_daily_note.return_value = {"content": "- [ ] coffee with Robin\n"}
+    deps.claude.by_subject = {"stop": [guess("Coffee with Robin", cites=["c1"], destination="Café")]}
     rec = run(deps, clock, events_for(walk_with_a_stop())[:2])
     assert rec["stops"]["s1"]["status"] == "asked"
-    assert rec["stops"]["s1"]["options"][0] == {"name": "Coffee with Dana", "destination": "Café", "osm": None}
+    assert rec["stops"]["s1"]["options"][0] == {"name": "Coffee with Robin", "destination": "Café", "osm": None}
 
 
 def test_a_guess_naming_a_place_of_yours_somewhere_else_is_not_offered(tmp_path):
-    # 2 Dec: band practice, 160 m from home, was offered "Dog walk · Dog park Electra".
+    # Band practice, 160 m from home, was offered "Dog walk · Dog park Bramble".
     from src.services.fast_lane.places import learn_place
     deps, clock = make_deps(tmp_path)
     learn_place(deps.places_path, "Dog park", HOME[0], HOME[1], 20.0)       # 700 m from the stop
@@ -93,8 +93,8 @@ def test_history_is_never_a_button_at_a_stop(tmp_path):
 
 def test_a_stop_left_unanswered_stays_unnamed_with_no_block(tmp_path):
     deps, clock = make_deps(tmp_path)
-    deps.vault.read_daily_note.return_value = {"content": "- [ ] coffee with Dana\n"}
-    deps.claude.by_subject = {"stop": [guess("Coffee with Dana", cites=["c1"], destination="Café")]}
+    deps.vault.read_daily_note.return_value = {"content": "- [ ] coffee with Robin\n"}
+    deps.claude.by_subject = {"stop": [guess("Coffee with Robin", cites=["c1"], destination="Café")]}
     rec = run(deps, clock, events_for(walk_with_a_stop()))
     assert rec["stops"]["s1"]["status"] == "later"      # asked, never answered, left
     parts = [(b.get("trip") or {}).get("part") for b in deps.events.get_events("2026-11-13")]
@@ -218,8 +218,8 @@ def test_an_answer_naming_the_trip_takes_the_usual_name_but_nothing_else_changes
     run(deps, clock, evs)
     apply_answer("1a2b3c4d", None, "walking the dog", None, deps)
     assert deps.records.get("1a2b3c4d")["purpose"]["name"] == "Dog Walk"
-    apply_answer("1a2b3c4d", None, "Walk to Barzilay", None, deps)
-    assert deps.records.get("1a2b3c4d")["purpose"]["name"] == "Walk to Barzilay"
+    apply_answer("1a2b3c4d", None, "Walk to Lumen", None, deps)
+    assert deps.records.get("1a2b3c4d")["purpose"]["name"] == "Walk to Lumen"
 
 
 # 5. An open trip is visible to the agent ---------------------------------------------------
@@ -250,15 +250,15 @@ def test_an_answer_saying_where_you_went_names_the_stop_after_the_place(tmp_path
     deps, clock = make_deps(tmp_path)
     rec = run(deps, clock, events_for(walk_with_a_stop())[:2])
     assert rec["stops"]["s1"]["status"] == "asked"
-    apply_answer("1a2b3c4d", "s1", "Went to Chaser bar", "Chaser bar", deps)
-    assert deps.records.get("1a2b3c4d")["stops"]["s1"]["name"] == "Chaser bar"
+    apply_answer("1a2b3c4d", "s1", "Went to Corner bar", "Corner bar", deps)
+    assert deps.records.get("1a2b3c4d")["stops"]["s1"]["name"] == "Corner bar"
 
 
 def test_a_purpose_that_says_more_than_the_place_is_kept(tmp_path):
     from src.services.location.names import title_for
 
-    assert title_for("Went to Chaser bar", "Chaser bar") == "Chaser bar"
-    assert title_for("at chaser bar", "Chaser bar") == "Chaser bar"
-    assert title_for("I'm at Chaser bar", "Chaser bar") == "Chaser bar"
-    assert title_for("Drinks with Alex at Chaser bar", "Chaser bar") == "Drinks with Alex at Chaser bar"
-    assert title_for("Went to Chaser bar", None) == "Went to Chaser bar"
+    assert title_for("Went to Corner bar", "Corner bar") == "Corner bar"
+    assert title_for("at corner bar", "Corner bar") == "Corner bar"
+    assert title_for("I'm at Corner bar", "Corner bar") == "Corner bar"
+    assert title_for("Drinks with Sam at Corner bar", "Corner bar") == "Drinks with Sam at Corner bar"
+    assert title_for("Went to Corner bar", None) == "Went to Corner bar"

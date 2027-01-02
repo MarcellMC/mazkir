@@ -314,7 +314,7 @@ def place_for_card(path: Path, name: str) -> Place | None:
 
     Only an exact name links an existing entry (normalised as `match_place`
     does, against the entry's name, never its aliases): "Dog park" is not "Dog
-    park Electra" because the latter has the alias "dog park". The entry's
+    park Bramble" because the latter has the alias "dog park". The entry's
     JSON name and aliases go onto the card before the link (`ensure_card`), so
     the save that then strips them from the JSON loses nothing. Otherwise the
     card gets an entry of its own, under its own id. None when cards are not
@@ -354,7 +354,7 @@ def learn_place(path: Path, name: str, lat: float, lng: float, spread_m: float,
 
     A new name becomes a place; a named place without coordinates gains them.
     A place whose centre is farther than its radius is a conflict ("is this a
-    different Alex's?") and nothing changes. Otherwise its radius grows to
+    different Sam's?") and nothing changes. Otherwise its radius grows to
     cover what was seen, up to the cap.
     """
     with _write_lock:

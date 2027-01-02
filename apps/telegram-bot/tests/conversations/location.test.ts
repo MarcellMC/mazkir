@@ -96,9 +96,9 @@ describe("location ingest", () => {
 
   it("a venue is a check_in carrying its title", async () => {
     const venueLoc = { latitude: 32.07, longitude: 34.79 };
-    const next = await fire(msg({ location: venueLoc, venue: { location: venueLoc, title: "Superpharm", address: "x" } }));
+    const next = await fire(msg({ location: venueLoc, venue: { location: venueLoc, title: "CityPharm", address: "x" } }));
     expect(api.postLocationPoint).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "check_in", venue_title: "Superpharm", lat: 32.07 }),
+      expect.objectContaining({ kind: "check_in", venue_title: "CityPharm", lat: 32.07 }),
     );
     expect(next).toHaveBeenCalledOnce();
   });
@@ -137,7 +137,7 @@ describe("location ingest", () => {
     const next = await fire(msg({
       location: venueLoc,
       venue: { location: venueLoc, title: "Trattoria", address: "Rome" },
-      forward_origin: { type: "user", date: 1762400000, sender_user: { id: 5, is_bot: false, first_name: "Dana" } },
+      forward_origin: { type: "user", date: 1762400000, sender_user: { id: 5, is_bot: false, first_name: "Robin" } },
     }));
     expect(api.postLocationPoint).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledOnce();

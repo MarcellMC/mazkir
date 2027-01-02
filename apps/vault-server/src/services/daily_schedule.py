@@ -2,7 +2,7 @@
 
 Format:
     ## Schedule
-    - 20:00–22:30 Pub meeting @ Shnitt brewery [[Momentick]]
+    - 20:00–22:30 Pub meeting @ Hopworks brewery [[Acme]]
     - 09:00 Standup
 
 Each line is `- HH:MM[–HH:MM] <text>`. The text (title, optional `@ location`,
