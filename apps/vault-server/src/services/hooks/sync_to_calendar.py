@@ -26,6 +26,8 @@ _CARDS_PREFIX = "20-cards/"
 
 _DELETE_TOOLS = {"delete_task", "delete_habit", "archive_task", "archive_goal"}
 _COMPLETE_TOOLS = {"complete_task", "complete_habit"}
+# The generic card tools only cancel or restore a habit's or task's event; they never re-sync it.
+_CARD_TOOLS = {"update_card", "delete_card"}
 
 
 def _record(output: dict, **fields) -> None:
@@ -125,6 +127,9 @@ def _uncancel_reopened(output: dict, calendar: Any) -> None:
 def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
     """Post-hook: push changes to Google Calendar (best-effort)."""
     try:
+        card_tool = ((ctx or {}).get("tool") or {}).get("schema", {}).get("name") in _CARD_TOOLS
+        if card_tool and not (_data_field(output, "cancel_event_id") or _data_field(output, "reopened_event_id")):
+            return   # a card edit with no Google entry to touch says nothing about the calendar
         calendar = (ctx or {}).get("calendar")
         if calendar is None or not getattr(calendar, "is_initialized", False):
             _record(
@@ -138,6 +143,12 @@ def sync_to_calendar(params: dict, output: dict, ctx: Any) -> None:
 
         if tool_name in _DELETE_TOOLS:
             _cancel(output, calendar)
+            return
+        if tool_name in _CARD_TOOLS:
+            if _data_field(output, "reopened_event_id"):
+                _uncancel_reopened(output, calendar)
+            else:
+                _cancel(output, calendar)
             return
         _uncancel_reopened(output, calendar)
 
